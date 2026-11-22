@@ -1264,12 +1264,16 @@ input:focus, select:focus {
 
 .shape-load-pane .btn-delete-view {
   align-self: center;
-  opacity: 0;
-  transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
+  margin-left: 8px;
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
 }
 
-.shape-load-pane .saved-view-item:hover .btn-delete-view {
-  opacity: 1;
+.shape-load-pane .btn-delete-view:hover {
+  color: #ef4444;
+  border-color: rgba(239, 68, 68, 0.4);
+  background: rgba(239, 68, 68, 0.12);
 }
 
 .view-item-thumb {
@@ -1296,7 +1300,7 @@ input:focus, select:focus {
   background-size: 8px 8px;
 }
 
-/* 100x100 Thumbnail Hover Preview */
+/* 142x142 Thumbnail Hover Preview (2x area of 100x100) */
 .thumb-hover-preview {
   position: fixed;
   z-index: 2000;
@@ -1307,8 +1311,8 @@ input:focus, select:focus {
 }
 
 .thumb-hover-img {
-  width: 100px;
-  height: 100px;
+  width: 142px;
+  height: 142px;
   border-radius: 5px;
   display: block;
   object-fit: cover;

@@ -537,7 +537,7 @@ export class ShapeToolbar {
       </div>
 
       <div class="glass-panel thumb-hover-preview" style="display: none;">
-        <img class="thumb-hover-img" alt="Shape preview" width="100" height="100" />
+        <img class="thumb-hover-img" alt="Shape preview" width="142" height="142" />
       </div>
 
       <div class="glass-panel save-name-popover" style="display: none;">
@@ -1452,7 +1452,7 @@ export class ShapeToolbar {
   async captureAndAttachPreview(viewId, bbox, polygon) {
     if (!viewId || !bbox) return;
     const [thumbnail, location] = await Promise.all([
-      captureShapeThumbnail(bbox, polygon, 100),
+      captureShapeThumbnail(bbox, polygon, 142),
       lookupShapeLocation(bbox)
     ]);
     const idx = this.savedViews.findIndex(v => v.id === viewId);
@@ -1508,14 +1508,17 @@ export class ShapeToolbar {
         : '';
 
       item.innerHTML = `
+        <button class="btn btn-sm btn-square-icon btn-delete-view" title="Delete saved shape">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+          </svg>
+        </button>
         <div class="view-item-info">
           <div class="view-item-name"></div>
           <div class="view-item-location"></div>
         </div>
-        <div class="view-item-actions">
-          <button class="btn-delete-view" title="Delete saved shape">&times;</button>
-          <div class="view-item-thumb"></div>
-        </div>
+        <div class="view-item-thumb"></div>
       `;
 
       item.querySelector('.view-item-name').textContent = view.name;
