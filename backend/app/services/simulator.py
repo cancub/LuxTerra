@@ -1509,9 +1509,9 @@ class SimulationOrchestrator:
                 dhi_eff = np.array([ir.dhi_w_m2 for ir in daylight_irradiance], dtype=np.float32)
                 eff_direct_sum = float(np.sum(bhi_eff))
                 eff_diffuse_sum = float(np.sum(dhi_eff))
-                eff_total = max(1e-6, eff_direct_sum + eff_diffuse_sum)
+                cs_total = max(1e-6, total_bhi_cs + float(np.sum(dhi_cs)))
                 potential_grid = np.clip(
-                    (eff_direct_sum * direct_ratio_grid + eff_diffuse_sum * diffuse_svf_grid) / eff_total,
+                    (eff_direct_sum * direct_ratio_grid + eff_diffuse_sum * diffuse_svf_grid) / cs_total,
                     0.0,
                     1.0,
                 )

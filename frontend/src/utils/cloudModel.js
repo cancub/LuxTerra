@@ -257,9 +257,8 @@ export function computeCloudWeightedSolarPotential(solarPotential, cloudCover = 
 
   const dirEff = csDirect * cloudDirectTransmittance(c);
   const difEff = Math.max(0.0, csGhi * cloudGhiTransmittance(c) - dirEff);
-  const totEff = Math.max(1e-6, dirEff + difEff);
-  const wDir = dirEff / totEff;
-  const wDif = difEff / totEff;
+  const wDir = dirEff / csGhi;
+  const wDif = difEff / csGhi;
 
   const n = directBytes.length;
   const out = new Uint8Array(n);

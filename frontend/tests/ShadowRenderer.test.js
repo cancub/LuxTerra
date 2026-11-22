@@ -108,7 +108,7 @@ test('SOLAR_POTENTIAL_LUT and SOLAR_POTENTIAL_COLORBLIND_LUT map 0->blue, 100->r
   const b50 = (w50Cb >>> 16) & 0xFF;
   assert.ok(Math.abs(r50 - g50) < 20 && Math.abs(g50 - b50) < 20, 'colorblind midpoint must be neutral');
 
-  // Cloud cover re-weighting shifts from direct-dominated at 0% clouds to pure diffuse SVF at 100% clouds
+  // Cloud cover re-weighting scales relative to 0% cloud-cover clear-sky GHI (T_GHI(1.0) = 0.18)
   const sp = {
     direct_ratio_u8_b64: Buffer.from([100, 0, 255]).toString('base64'),
     diffuse_svf_u8_b64: Buffer.from([50, 80, 255]).toString('base64'),
@@ -121,7 +121,7 @@ test('SOLAR_POTENTIAL_LUT and SOLAR_POTENTIAL_COLORBLIND_LUT map 0->blue, 100->r
   assert.equal(clearGrid[0], 90);
   assert.equal(clearGrid[1], 16);
   assert.equal(clearGrid[2], 255);
-  assert.equal(overcastGrid[0], 50);
-  assert.equal(overcastGrid[1], 80);
+  assert.equal(overcastGrid[0], 9);  // 0.18 * 50% SVF = 9
+  assert.equal(overcastGrid[1], 14); // round(0.18 * 80%) = 14
   assert.equal(overcastGrid[2], 255);
 });
