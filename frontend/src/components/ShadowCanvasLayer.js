@@ -204,6 +204,11 @@ export class ShadowCanvasLayer {
     this._flushCanvasToMap();
   }
 
+  renderComposite(options) {
+    this.shadowRenderer.renderComposite(options);
+    this._flushCanvasToMap();
+  }
+
   clear() {
     this.shadowRenderer.clear();
     this._flushCanvasToMap();

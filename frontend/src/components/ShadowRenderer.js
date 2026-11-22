@@ -7,6 +7,9 @@ import {
   decodeBitmaskToImageData,
   decodeDualBitmasksToImageData,
   decodeSolarPotentialToImageData,
+  GEOLOGY_LUT,
+  CANOPY_HEIGHT_LUT,
+  blendWordOver,
   TERRAIN_SHADOW_WORD
 } from '../utils/maskDecoder.js';
 
@@ -257,6 +260,134 @@ export class ShadowRenderer {
     this.currentCanopyBase64 = null;
     this.lastDecodedMasks = null;
     return this.canvas;
+  }
+
+  /**
+   * Composites any combination of Geology relief underlay, Canopy CHM overlay, and
+   * terrain/canopy Shadows onto the offscreen canvas.
+   */
+  renderComposite({
+    rows,
+    cols,
+    geologyBytes = null,
+    chmBytes = null,
+    shadowBase64 = null,
+    canopyBase64 = null,
+    panelShadowBytes = null,
+    canopyShadeBase64 = null,
+    shadowOpacity = 1.0,
+    isFullShade = false,
+    polygonCoords = null,
+    patchBounds = null
+  }) {
+    if (rows <= 0 || cols <= 0) {
+      this.clear();
+      return this.canvas;
+    }
+
+    const hasGeology = Boolean(geologyBytes && geologyBytes.length >= rows * cols);
+    const hasCanopyOverlay = Boolean(chmBytes && chmBytes.length >= rows * cols);
+    const hasShadows = Boolean(shadowBase64 || isFullShade);
+
+    if (!hasGeology && !hasCanopyOverlay && !hasShadows) {
+      this.clear();
+      return this.canvas;
+    }
+
+    // Fast path: Shadows only
+    if (!hasGeology && !hasCanopyOverlay) {
+      if (isFullShade && !shadowBase64) {
+        return this.renderFullShade(rows, cols, polygonCoords, patchBounds);
+      }
+      return this.renderMask(shadowBase64, rows, cols, canopyBase64, panelShadowBytes, canopyShadeBase64);
+    }
+
+    if (this.canvas && (this.canvas.width !== cols || this.canvas.height !== rows)) {
+      this.canvas.width = cols;
+      this.canvas.height = rows;
+      this.rows = rows;
+      this.cols = cols;
+    }
+
+    const totalPixels = rows * cols;
+    const imgData = this._getScratchImageData(rows, cols) || {
+      width: cols,
+      height: rows,
+      data: new Uint8ClampedArray(totalPixels * 4)
+    };
+    const data32 = new Uint32Array(imgData.data.buffer);
+    data32.fill(0);
+
+    if (hasGeology) {
+      for (let i = 0; i < totalPixels; i++) {
+        data32[i] = GEOLOGY_LUT[geologyBytes[i]];
+      }
+    }
+
+    if (hasCanopyOverlay) {
+      for (let i = 0; i < totalPixels; i++) {
+        const val = chmBytes[i];
+        if (val > 0) {
+          data32[i] = CANOPY_HEIGHT_LUT[val];
+        }
+      }
+    }
+
+    if (hasShadows && shadowOpacity > 0.005) {
+      if (shadowBase64) {
+        if (!this._decodedTerrain || this._decodedTerrain.length !== totalPixels) {
+          this._decodedTerrain = new Uint8Array(totalPixels);
+        }
+        if (canopyBase64 && (!this._decodedCanopy || this._decodedCanopy.length !== totalPixels)) {
+          this._decodedCanopy = new Uint8Array(totalPixels);
+        }
+        if (canopyShadeBase64 && (!this._decodedCanopyShade || this._decodedCanopyShade.length !== totalPixels)) {
+          this._decodedCanopyShade = new Uint8Array(totalPixels);
+        }
+        const outMasks = {
+          terrain: this._decodedTerrain,
+          canopy: canopyBase64 ? this._decodedCanopy : null,
+          canopyShade: (canopyBase64 && canopyShadeBase64) ? this._decodedCanopyShade : null
+        };
+        if (!this._shadowScratchImg || this._shadowScratchImg.width !== cols || this._shadowScratchImg.height !== rows) {
+          this._shadowScratchImg = this.ctx ? this.ctx.createImageData(cols, rows) : {
+            width: cols,
+            height: rows,
+            data: new Uint8ClampedArray(totalPixels * 4)
+          };
+        }
+        const shadowImg = canopyBase64
+          ? decodeDualBitmasksToImageData(shadowBase64, canopyBase64, rows, cols, this.ctx, panelShadowBytes, canopyShadeBase64, outMasks, this._shadowScratchImg)
+          : decodeBitmaskToImageData(shadowBase64, rows, cols, this.ctx, panelShadowBytes, this._decodedTerrain, this._shadowScratchImg);
+        const s32 = new Uint32Array(shadowImg.data.buffer);
+        for (let i = 0; i < totalPixels; i++) {
+          const sw = s32[i];
+          if (sw !== 0) {
+            data32[i] = blendWordOver(data32[i], sw, shadowOpacity);
+          }
+        }
+        this.lastDecodedMasks = {
+          terrain: outMasks.terrain,
+          canopy: outMasks.canopy,
+          canopyShade: outMasks.canopyShade,
+          rows,
+          cols
+        };
+      } else if (isFullShade) {
+        for (let i = 0; i < totalPixels; i++) {
+          data32[i] = blendWordOver(data32[i], TERRAIN_SHADOW_WORD, shadowOpacity);
+        }
+      }
+    } else if (!hasShadows && shadowBase64) {
+      // Still keep lastDecodedMasks decoded if needed? Caller calls updateSunPosition independently.
+    }
+
+    if (this.ctx) {
+      this.ctx.putImageData(imgData, 0, 0);
+    }
+    this.currentMaskBase64 = '__COMPOSITE__';
+    this.currentCanopyBase64 = null;
+    return this.canvas || imgData;
   }
 
   clear() {

@@ -72,6 +72,64 @@ function buildPotentialLut(stops) {
 export const SOLAR_POTENTIAL_LUT = buildPotentialLut(RAINBOW_POTENTIAL_STOPS);
 export const SOLAR_POTENTIAL_COLORBLIND_LUT = buildPotentialLut(COLORBLIND_POTENTIAL_STOPS);
 
+export const GEOLOGY_LUT = (() => {
+  const lut = new Uint32Array(256);
+  for (let v = 0; v < 255; v++) {
+    const t = v / 254.0;
+    const r = Math.round(78 + t * 142);  // #4e -> #dc (warm stone/ochre)
+    const g = Math.round(68 + t * 118);  // #44 -> #ba
+    const b = Math.round(62 + t * 84);   // #3e -> #92
+    const a = 192;
+    lut[v] = rgbaWord(r, g, b, a);
+  }
+  lut[255] = SUN_PIXEL_WORD; // Outside Shadow Box sentinel -> transparent
+  return lut;
+})();
+
+export const CANOPY_HEIGHT_LUT = (() => {
+  const lut = new Uint32Array(256);
+  lut[0] = SUN_PIXEL_WORD;
+  for (let val = 1; val < 256; val++) {
+    const t = Math.min(1, val / 30); // 0..15m+
+    const r = Math.round(16 + 18 * (1 - t));
+    const g = Math.round(185 + 50 * t);
+    const b = Math.round(80 + 40 * (1 - t));
+    const a = Math.round(135 + 85 * t);
+    lut[val] = rgbaWord(r, g, b, a);
+  }
+  return lut;
+})();
+
+/**
+ * Alpha-blends srcWord (little-endian RGBA) over dstWord, optionally scaling src alpha by srcAlphaScale (0..1).
+ */
+export function blendWordOver(dstWord, srcWord, srcAlphaScale = 1.0) {
+  const saRaw = (srcWord >>> 24) & 0xFF;
+  if (saRaw === 0 || srcAlphaScale <= 0) return dstWord;
+  const sa = Math.min(255, Math.round(saRaw * srcAlphaScale));
+  if (sa === 0) return dstWord;
+  if (dstWord === 0) {
+    return ((sa << 24) | (srcWord & 0x00FFFFFF)) >>> 0;
+  }
+  const da = (dstWord >>> 24) & 0xFF;
+  const sr = srcWord & 0xFF;
+  const sg = (srcWord >>> 8) & 0xFF;
+  const sb = (srcWord >>> 16) & 0xFF;
+  const dr = dstWord & 0xFF;
+  const dg = (dstWord >>> 8) & 0xFF;
+  const db = (dstWord >>> 16) & 0xFF;
+
+  const aSrc = sa / 255.0;
+  const aDst = da / 255.0;
+  const aOut = aSrc + aDst * (1.0 - aSrc);
+  if (aOut <= 1e-6) return 0;
+  const or = Math.round((sr * aSrc + dr * aDst * (1.0 - aSrc)) / aOut);
+  const og = Math.round((sg * aSrc + dg * aDst * (1.0 - aSrc)) / aOut);
+  const ob = Math.round((sb * aSrc + db * aDst * (1.0 - aSrc)) / aOut);
+  const oa = Math.round(aOut * 255.0);
+  return rgbaWord(or, og, ob, oa);
+}
+
 /**
  * Decodes a 1-byte-per-pixel solar potential grid (0..100, 255=outside) into ImageData
  * using either the colorblind-safe Blue-Neutral-Red scale or classic rainbow scale.

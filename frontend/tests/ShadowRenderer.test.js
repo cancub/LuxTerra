@@ -8,6 +8,8 @@ import {
   SUN_PIXEL_WORD,
   SOLAR_POTENTIAL_LUT,
   SOLAR_POTENTIAL_COLORBLIND_LUT,
+  GEOLOGY_LUT,
+  CANOPY_HEIGHT_LUT,
   decodeSolarPotentialToImageData
 } from '../src/utils/maskDecoder.js';
 import { computeCloudWeightedSolarPotential } from '../src/utils/cloudModel.js';
@@ -129,4 +131,32 @@ test('SOLAR_POTENTIAL_LUT and SOLAR_POTENTIAL_COLORBLIND_LUT map 0->blue, 100->r
   assert.equal(overcastGrid[0], 18);
   assert.equal(overcastGrid[1], 5);
   assert.equal(overcastGrid[2], 255);
+});
+
+test('ShadowRenderer renderComposite stacks Geology, Canopy CHM, and Shadows cleanly', () => {
+  const renderer = new ShadowRenderer();
+  const geo = new Uint8Array([0, 128, 254, 255]); // 255 outside Shadow Box
+  const chm = new Uint8Array([0, 20, 0, 0]);
+  // 2x2 bitmask: first row shaded (0,0), second row unshaded (1,1) -> 0b00110000 = 0x30
+  const maskB64 = Buffer.from([0b00110000]).toString('base64');
+
+  const out = renderer.renderComposite({
+    rows: 2,
+    cols: 2,
+    geologyBytes: geo,
+    chmBytes: chm,
+    shadowBase64: maskB64,
+    shadowOpacity: 0.7
+  });
+  const words = new Uint32Array(out.data.buffer);
+  // Pixel 2 is unshaded geology without canopy -> exact GEOLOGY_LUT[254]
+  assert.equal(words[2], GEOLOGY_LUT[254]);
+  // Pixel 3 is outside Shadow Box (255) and unshaded -> transparent (0)
+  assert.equal(words[3], 0);
+  // Pixel 0 is shaded geology -> darkened relative to pure GEOLOGY_LUT[0]
+  assert.notEqual(words[0], GEOLOGY_LUT[0]);
+  assert.notEqual(words[0], 0);
+  // Pixel 1 has canopy (chm=20) + shadow -> green-shaded composite != pure CANOPY_HEIGHT_LUT[20]
+  assert.notEqual(words[1], CANOPY_HEIGHT_LUT[20]);
+  assert.notEqual(words[1], 0);
 });
