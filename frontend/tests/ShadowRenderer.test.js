@@ -7,6 +7,7 @@ import {
   CANOPY_SHADOW_WORD,
   SUN_PIXEL_WORD,
   SOLAR_POTENTIAL_LUT,
+  SOLAR_POTENTIAL_COLORBLIND_LUT,
   decodeSolarPotentialToImageData
 } from '../src/utils/maskDecoder.js';
 import { computeCloudWeightedSolarPotential } from '../src/utils/cloudModel.js';
@@ -78,23 +79,34 @@ test('ShadowCanvasLayer toggles visibility and preserves state across layer atta
   assert.equal(layoutProps['shadow-canvas-layer:visibility'], 'visible');
 });
 
-test('SOLAR_POTENTIAL_LUT and computeCloudWeightedSolarPotential map 0->blue, 100->red, 255->transparent', () => {
-  // 0 = deep blue (B > R), 100 = bright red (R > B), 255 = transparent (0)
-  const w0 = SOLAR_POTENTIAL_LUT[0];
-  const w100 = SOLAR_POTENTIAL_LUT[100];
-  assert.equal(SOLAR_POTENTIAL_LUT[255], 0);
-  const r0 = w0 & 0xFF;
-  const b0 = (w0 >>> 16) & 0xFF;
-  const r100 = w100 & 0xFF;
-  const b100 = (w100 >>> 16) & 0xFF;
-  assert.ok(b0 > r0, 'score 0 must be blue-dominant');
-  assert.ok(r100 > b100, 'score 100 must be red-dominant');
+test('SOLAR_POTENTIAL_LUT and SOLAR_POTENTIAL_COLORBLIND_LUT map 0->blue, 100->red, 255->transparent', () => {
+  for (const [name, lut, scale] of [
+    ['rainbow', SOLAR_POTENTIAL_LUT, 'rainbow'],
+    ['colorblind', SOLAR_POTENTIAL_COLORBLIND_LUT, 'colorblind']
+  ]) {
+    const w0 = lut[0];
+    const w100 = lut[100];
+    assert.equal(lut[255], 0);
+    const r0 = w0 & 0xFF;
+    const b0 = (w0 >>> 16) & 0xFF;
+    const r100 = w100 & 0xFF;
+    const b100 = (w100 >>> 16) & 0xFF;
+    assert.ok(b0 > r0, `${name} score 0 must be blue-dominant`);
+    assert.ok(r100 > b100, `${name} score 100 must be red-dominant`);
 
-  const imgData = decodeSolarPotentialToImageData(new Uint8Array([0, 50, 100, 255]), 2, 2);
-  const words = new Uint32Array(imgData.data.buffer);
-  assert.equal(words[0], w0);
-  assert.equal(words[2], w100);
-  assert.equal(words[3], 0);
+    const imgData = decodeSolarPotentialToImageData(new Uint8Array([0, 50, 100, 255]), 2, 2, null, null, scale);
+    const words = new Uint32Array(imgData.data.buffer);
+    assert.equal(words[0], w0);
+    assert.equal(words[2], w100);
+    assert.equal(words[3], 0);
+  }
+
+  // Colorblind midpoint (50) must be neutral/achromatic (R ~= G ~= B) rather than green-dominant
+  const w50Cb = SOLAR_POTENTIAL_COLORBLIND_LUT[50];
+  const r50 = w50Cb & 0xFF;
+  const g50 = (w50Cb >>> 8) & 0xFF;
+  const b50 = (w50Cb >>> 16) & 0xFF;
+  assert.ok(Math.abs(r50 - g50) < 20 && Math.abs(g50 - b50) < 20, 'colorblind midpoint must be neutral');
 
   // Cloud cover re-weighting shifts from direct-dominated at 0% clouds to pure diffuse SVF at 100% clouds
   const sp = {

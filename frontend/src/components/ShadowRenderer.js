@@ -151,7 +151,7 @@ export class ShadowRenderer {
   /**
    * Renders a daily solar potential heatmap (0=blue -> 100=red, 255=transparent) onto the canvas.
    */
-  renderSolarPotential(potentialBytes, rows, cols) {
+  renderSolarPotential(potentialBytes, rows, cols, scale = 'colorblind') {
     if (!potentialBytes || rows <= 0 || cols <= 0) {
       this.clear();
       return this.canvas;
@@ -167,7 +167,7 @@ export class ShadowRenderer {
     }
 
     const scratchImg = this._getScratchImageData(rows, cols);
-    const imgData = decodeSolarPotentialToImageData(potentialBytes, rows, cols, this.ctx, scratchImg);
+    const imgData = decodeSolarPotentialToImageData(potentialBytes, rows, cols, this.ctx, scratchImg, scale);
     if (this.ctx) {
       this.ctx.putImageData(imgData, 0, 0);
     }

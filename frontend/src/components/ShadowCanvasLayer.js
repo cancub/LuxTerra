@@ -195,12 +195,12 @@ export class ShadowCanvasLayer {
     }
   }
 
-  renderSolarPotential(potentialBytes, rows, cols) {
+  renderSolarPotential(potentialBytes, rows, cols, scale = 'colorblind') {
     if (!potentialBytes || rows <= 0 || cols <= 0) {
       this.clear();
       return;
     }
-    this.shadowRenderer.renderSolarPotential(potentialBytes, rows, cols);
+    this.shadowRenderer.renderSolarPotential(potentialBytes, rows, cols, scale);
     this._flushCanvasToMap();
   }
 

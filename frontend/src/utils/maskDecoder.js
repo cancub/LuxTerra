@@ -25,7 +25,7 @@ export const CANOPY_SHADE_WORDS = [
 
 export const SUN_PIXEL_WORD = 0x00000000; // 100% transparent
 
-const POTENTIAL_STOPS = [
+const RAINBOW_POTENTIAL_STOPS = [
   { p: 0, r: 30, g: 64, b: 175, a: 200 },   // Deep Blue (#1e40af)
   { p: 25, r: 6, g: 182, b: 212, a: 200 },  // Cyan (#06b6d4)
   { p: 50, r: 34, g: 197, b: 94, a: 200 },  // Green (#22c55e)
@@ -33,15 +33,24 @@ const POTENTIAL_STOPS = [
   { p: 100, r: 239, g: 68, b: 68, a: 208 }, // Bright Red (#ef4444)
 ];
 
-export const SOLAR_POTENTIAL_LUT = (() => {
+// ColorBrewer RdBu (reversed): Blue -> Pale Neutral -> Red (deuteranopia/protanopia/tritanopia safe)
+const COLORBLIND_POTENTIAL_STOPS = [
+  { p: 0, r: 30, g: 58, b: 138, a: 208 },    // Deep Blue (#1e3a8a)
+  { p: 25, r: 59, g: 130, b: 246, a: 202 },  // Medium Blue (#3b82f6)
+  { p: 50, r: 226, g: 232, b: 240, a: 145 }, // Pale Neutral (#e2e8f0)
+  { p: 75, r: 248, g: 113, b: 113, a: 202 }, // Coral / Light Red (#f87171)
+  { p: 100, r: 220, g: 38, b: 38, a: 210 },  // Deep Red (#dc2626)
+];
+
+function buildPotentialLut(stops) {
   const lut = new Uint32Array(256);
   for (let v = 0; v <= 100; v++) {
-    let s0 = POTENTIAL_STOPS[0];
-    let s1 = POTENTIAL_STOPS[POTENTIAL_STOPS.length - 1];
-    for (let k = 0; k < POTENTIAL_STOPS.length - 1; k++) {
-      if (v >= POTENTIAL_STOPS[k].p && v <= POTENTIAL_STOPS[k + 1].p) {
-        s0 = POTENTIAL_STOPS[k];
-        s1 = POTENTIAL_STOPS[k + 1];
+    let s0 = stops[0];
+    let s1 = stops[stops.length - 1];
+    for (let k = 0; k < stops.length - 1; k++) {
+      if (v >= stops[k].p && v <= stops[k + 1].p) {
+        s0 = stops[k];
+        s1 = stops[k + 1];
         break;
       }
     }
@@ -58,13 +67,16 @@ export const SOLAR_POTENTIAL_LUT = (() => {
   }
   lut[255] = SUN_PIXEL_WORD; // Outside context_polygon sentinel -> transparent
   return lut;
-})();
+}
+
+export const SOLAR_POTENTIAL_LUT = buildPotentialLut(RAINBOW_POTENTIAL_STOPS);
+export const SOLAR_POTENTIAL_COLORBLIND_LUT = buildPotentialLut(COLORBLIND_POTENTIAL_STOPS);
 
 /**
  * Decodes a 1-byte-per-pixel solar potential grid (0..100, 255=outside) into ImageData
- * using the 0 (blue) -> 100 (red) SOLAR_POTENTIAL_LUT.
+ * using either the colorblind-safe Blue-Neutral-Red scale or classic rainbow scale.
  */
-export function decodeSolarPotentialToImageData(potentialBytes, rows, cols, ctx = null, scratchImageData = null) {
+export function decodeSolarPotentialToImageData(potentialBytes, rows, cols, ctx = null, scratchImageData = null, scale = 'colorblind') {
   const totalPixels = rows * cols;
   let imgData;
   if (scratchImageData && scratchImageData.width === cols && scratchImageData.height === rows) {
@@ -81,11 +93,12 @@ export function decodeSolarPotentialToImageData(potentialBytes, rows, cols, ctx 
     };
   }
 
+  const lut = scale === 'rainbow' ? SOLAR_POTENTIAL_LUT : SOLAR_POTENTIAL_COLORBLIND_LUT;
   const bytes = typeof potentialBytes === 'string' ? base64ToBytes(potentialBytes) : potentialBytes;
   const data32 = new Uint32Array(imgData.data.buffer);
   const len = Math.min(totalPixels, bytes ? bytes.length : 0);
   for (let i = 0; i < len; i++) {
-    data32[i] = SOLAR_POTENTIAL_LUT[bytes[i]];
+    data32[i] = lut[bytes[i]];
   }
   for (let i = len; i < totalPixels; i++) {
     data32[i] = SUN_PIXEL_WORD;
