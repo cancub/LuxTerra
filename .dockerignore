@@ -12,5 +12,9 @@ backend/tests
 data/dtm/*.tif
 data/dsm/*.tif
 data/dtm/tmp
+data/dtm/manifest.json
+scripts/deploy*.sh
+k8s
+.env*
 .idea
 .vscode

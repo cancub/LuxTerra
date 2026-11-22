@@ -5,6 +5,7 @@ Automatically detects GPU hardware and falls back gracefully to NumPy CPU.
 
 import logging
 from ...interfaces.occlusion_engine import OcclusionEngine
+from ...telemetry import occlusion_engine_counter
 from .numpy_raymarch import NumPyOcclusionEngine
 
 logger = logging.getLogger(__name__)
@@ -27,10 +28,14 @@ def get_best_occlusion_engine(prefer_gpu: bool = True) -> OcclusionEngine:
         try:
             from .cupy_raymarch import CuPyOcclusionEngine
             engine = CuPyOcclusionEngine()
+            occlusion_engine_counter.add(1, {"engine": "gpu", "fallback": "false"})
             logger.info("Initialized CuPyOcclusionEngine with NVIDIA GPU acceleration.")
             return engine
         except Exception as e:
+            occlusion_engine_counter.add(1, {"engine": "cpu", "fallback": "true"})
             logger.warning(f"Failed to initialize CuPyOcclusionEngine: {e}. Falling back to NumPy CPU engine.")
+            return NumPyOcclusionEngine()
 
+    occlusion_engine_counter.add(1, {"engine": "cpu", "fallback": "false"})
     logger.info("Initialized NumPyOcclusionEngine (CPU fallback).")
     return NumPyOcclusionEngine()

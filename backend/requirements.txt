@@ -10,6 +10,7 @@ shapely>=2.0.3
 
 # Solar Modeling
 pvlib>=0.10.4
+pandas>=2.1.0
 numpy>=2.0.0,<2.6.0
 
 # GPU Acceleration (including CUDA headers/ctk for runtime compilation)
@@ -17,3 +18,11 @@ cupy-cuda12x[ctk]>=13.0.0
 
 # Networking & HTTP
 requests>=2.31.0
+
+# Observability (OpenTelemetry + Kafka OTLP exporter)
+opentelemetry-api>=1.25.0
+opentelemetry-sdk>=1.25.0
+opentelemetry-exporter-otlp-proto-common>=1.25.0
+opentelemetry-instrumentation-fastapi>=0.46b0
+opentelemetry-instrumentation-requests>=0.46b0
+kafka-python-ng>=2.2.2

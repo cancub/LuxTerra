@@ -2,8 +2,9 @@
 FastAPI router for solar potential and terrain occlusion simulation.
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
 import logging
+import time
+from fastapi import APIRouter, Depends, HTTPException, status
 
 from ..schemas.simulate import SimulateRequest, SimulateResponse
 from ..interfaces.elevation_source import ElevationProvider
@@ -16,6 +17,13 @@ from ..dependencies import (
     get_occlusion_engine,
 )
 from ..services.simulator import SimulationOrchestrator
+from ..telemetry import (
+    record_span_exception,
+    set_active_span_attributes,
+    simulation_area_histogram,
+    simulation_duration_histogram,
+    simulations_counter,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -47,22 +55,40 @@ def simulate(
         occlusion_engine=occlusion_engine,
     )
 
+    start_ms = time.perf_counter() * 1000.0
+    leaf_mode = str(getattr(request, "leaf_mode", "auto") or "auto")
     try:
         response = orchestrator.run_simulation(request)
+        duration_ms = time.perf_counter() * 1000.0 - start_ms
+        area_m2 = float(getattr(response.metadata, "area_m2", 0.0) or 0.0)
+        simulations_counter.add(1, {"outcome": "success", "leaf_mode": leaf_mode})
+        simulation_duration_histogram.record(duration_ms, {"outcome": "success", "leaf_mode": leaf_mode})
+        if area_m2 > 0:
+            simulation_area_histogram.record(area_m2, {"leaf_mode": leaf_mode})
+        set_active_span_attributes({
+            "luxterra.simulation.area_m2": area_m2,
+            "luxterra.simulation.leaf_mode": leaf_mode,
+            "luxterra.simulation.cloud_cover": float(request.cloud_cover),
+            "luxterra.simulation.duration_ms": round(duration_ms, 2),
+        })
         return response
     except FileNotFoundError as e:
+        simulations_counter.add(1, {"outcome": "not_found", "leaf_mode": leaf_mode})
         logger.warning(f"Elevation data not found: {e}")
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(e)
         )
     except ValueError as e:
+        simulations_counter.add(1, {"outcome": "validation_error", "leaf_mode": leaf_mode})
         logger.warning(f"Validation error in simulation request: {e}")
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(e)
         )
     except Exception as e:
+        simulations_counter.add(1, {"outcome": "error", "leaf_mode": leaf_mode})
+        record_span_exception(e)
         logger.error(f"Unexpected error during simulation: {e}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

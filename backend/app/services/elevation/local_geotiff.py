@@ -4,6 +4,7 @@ Performs windowed extraction of LiDAR DTM rasters with perimeter buffering.
 """
 
 from collections import OrderedDict
+import hashlib
 import logging
 import threading
 from typing import Dict, Any, List, Optional, Tuple
@@ -15,7 +16,7 @@ from shapely.geometry import box
 
 from ...interfaces.elevation_source import ElevationProvider
 from .tile_cache import TileCacheManager
-from .geo_utils import buffer_bounding_box_meters, transform_geometry
+from .geo_utils import buffer_bounding_box_meters
 
 logger = logging.getLogger(__name__)
 
@@ -29,18 +30,18 @@ def _reproject_raster_to_grid(
     dst_crs: Any,
     desired_h: int,
     desired_w: int,
-    floor_grid: Optional[np.ndarray] = None
-) -> Tuple[np.ndarray, bool]:
+    floor_grid: Optional[np.ndarray] = None,
+    return_invalid: bool = False,
+):
     """
     Reprojects band 1 of a GeoTIFF raster into a target (desired_h, desired_w) metric UTM grid.
     Handles nodata, NaN, and out-of-bounds elevation clamping.
     If floor_grid is provided, clamps output values to be >= floor_grid and fills invalid cells from floor_grid.
-    Returns (grid, is_valid).
     """
     if not raster_path.exists():
-        if floor_grid is not None:
-            return floor_grid.copy(), False
-        return np.zeros((desired_h, desired_w), dtype=np.float32), False
+        empty_inv = np.ones((desired_h, desired_w), dtype=bool)
+        out = floor_grid.copy() if floor_grid is not None else np.zeros((desired_h, desired_w), dtype=np.float32)
+        return (out, False, empty_inv) if return_invalid else (out, False)
 
     with rasterio.open(raster_path) as src:
         nodata_val = src.nodata if src.nodata is not None else -9999.0
@@ -59,7 +60,7 @@ def _reproject_raster_to_grid(
         )
 
         invalid = (~np.isfinite(grid)) | (grid == nodata_val) | (grid < -500.0) | (grid > 10000.0)
-        if np.any(invalid):
+        if not return_invalid and np.any(invalid):
             if floor_grid is not None:
                 grid[invalid] = floor_grid[invalid]
             else:
@@ -68,8 +69,14 @@ def _reproject_raster_to_grid(
                 grid[invalid] = fallback_elev
 
         if floor_grid is not None:
-            grid = np.maximum(floor_grid, grid)
+            if return_invalid:
+                valid = ~invalid
+                grid[valid] = np.maximum(floor_grid[valid], grid[valid])
+            else:
+                grid = np.maximum(floor_grid, grid)
 
+        if return_invalid:
+            return grid, True, invalid
         return grid, True
 
 
@@ -142,7 +149,8 @@ class LocalGeoTIFFProvider(ElevationProvider):
         min_lat: float,
         max_lon: float,
         max_lat: float,
-        buffer_meters: float = 1000.0
+        buffer_meters: float = 1000.0,
+        skip_dtm: bool = False,
     ) -> Tuple[Optional[Path], Optional[Path]]:
         """
         Dynamically discovers and acquires a 1m LiDAR DTM and paired DSM raster from official NRCan STAC & S3 COG catalog
@@ -178,16 +186,21 @@ class LocalGeoTIFFProvider(ElevationProvider):
             center_lon = (min_lon + max_lon) / 2.0
             center_lat = (min_lat + max_lat) / 2.0
             buf_tag = int(round(buffer_meters))
-            dtm_filename = f"dtm_auto_{center_lat:.3f}_{center_lon:.3f}_b{buf_tag}.tif"
-            dsm_filename = f"dsm_auto_{center_lat:.3f}_{center_lon:.3f}_b{buf_tag}.tif"
+            bounds_sig = hashlib.sha1(
+                f"{wgs84_buffered[0]:.4f},{wgs84_buffered[1]:.4f},{wgs84_buffered[2]:.4f},{wgs84_buffered[3]:.4f}".encode()
+            ).hexdigest()[:6]
+            dtm_filename = f"dtm_auto_{center_lat:.3f}_{center_lon:.3f}_b{buf_tag}_{bounds_sig}.tif"
+            dsm_filename = f"dsm_auto_{center_lat:.3f}_{center_lon:.3f}_b{buf_tag}_{bounds_sig}.tif"
 
-            logger.info(f"Extracting on-demand LiDAR DTM window for [{center_lat:.4f}, {center_lon:.4f}] from {dtm_url}...")
-            cached_dtm = self.cache_manager.extract_cog_window(
-                cog_url=dtm_url,
-                wgs84_bbox=list(wgs84_buffered),
-                filename=dtm_filename,
-                layer="dtm"
-            )
+            cached_dtm = None
+            if not skip_dtm:
+                logger.info(f"Extracting on-demand LiDAR DTM window for [{center_lat:.4f}, {center_lon:.4f}] from {dtm_url}...")
+                cached_dtm = self.cache_manager.extract_cog_window(
+                    cog_url=dtm_url,
+                    wgs84_bbox=list(wgs84_buffered),
+                    filename=dtm_filename,
+                    layer="dtm"
+                )
 
             cached_dsm = None
             if dsm_url:
@@ -258,13 +271,28 @@ class LocalGeoTIFFProvider(ElevationProvider):
 
         b_min_lon, b_min_lat, b_max_lon, b_max_lat = geo_info["buffered_bounds_wgs84"]
         tile_pairs = self.cache_manager.get_tile_pairs(b_min_lon, b_min_lat, b_max_lon, b_max_lat)
-        dtm_path, dsm_path = tile_pairs[0] if tile_pairs else (None, None)
+        # Ensure cached tiles actually cover the inner target patch (not merely grazing the 1km buffer)
+        inner_box = box(min_lon, min_lat, max_lon, max_lat)
+        inner_covered = False
+        if tile_pairs:
+            manifest = self.cache_manager.load_manifest()
+            cached_names = {p[0].name for p in tile_pairs if p[0]}
+            for t in manifest.get("tiles", []):
+                if t.get("filename") in cached_names and box(*t["bounds_wgs84"]).intersects(inner_box):
+                    inner_covered = True
+                    break
+
+        dtm_path, dsm_path = tile_pairs[0] if (tile_pairs and inner_covered) else (None, None)
         if not dtm_path or not dsm_path:
             logger.info(
                 f"Local elevation coverage incomplete (dtm={dtm_path is not None}, dsm={dsm_path is not None}) "
                 f"for [{min_lon:.4f}, {min_lat:.4f}, {max_lon:.4f}, {max_lat:.4f}]. Attempting on-demand acquisition..."
             )
-            acq_dtm, acq_dsm = self.acquire_covering_tile_pair(min_lon, min_lat, max_lon, max_lat, buffer_meters=buffer_meters)
+            acq_dtm, acq_dsm = self.acquire_covering_tile_pair(
+                min_lon, min_lat, max_lon, max_lat,
+                buffer_meters=buffer_meters,
+                skip_dtm=bool(dtm_path),
+            )
             if not dtm_path and acq_dtm:
                 dtm_path = acq_dtm
             if not dsm_path and acq_dsm:
@@ -289,18 +317,20 @@ class LocalGeoTIFFProvider(ElevationProvider):
             b_min_x, b_min_y, b_max_x, b_max_y, desired_w, desired_h
         )
 
-        # 1. Reproject bare-earth DTM (compositing multiple intersecting tiles if needed)
-        buffered_elevation, _ = _reproject_raster_to_grid(
-            dtm_path, dst_transform, target_crs, desired_h, desired_w
+        # 1. Reproject bare-earth DTM (compositing multiple intersecting tiles before median fallback)
+        buffered_elevation, _, dtm_invalid = _reproject_raster_to_grid(
+            dtm_path, dst_transform, target_crs, desired_h, desired_w, return_invalid=True
         )
 
         # 2. Reproject surface DSM (clamped to bare DTM floor)
         buffered_dsm = None
+        dsm_invalid = None
         has_canopy = False
         if dsm_path and dsm_path.exists():
             try:
-                buffered_dsm, success = _reproject_raster_to_grid(
-                    dsm_path, dst_transform, target_crs, desired_h, desired_w, floor_grid=buffered_elevation
+                buffered_dsm, success, dsm_invalid = _reproject_raster_to_grid(
+                    dsm_path, dst_transform, target_crs, desired_h, desired_w,
+                    floor_grid=buffered_elevation, return_invalid=True
                 )
                 has_canopy = success
             except Exception as e:
@@ -308,27 +338,39 @@ class LocalGeoTIFFProvider(ElevationProvider):
 
         # Composite any additional intersecting tiles to fill boundary gaps
         for extra_dtm, extra_dsm in tile_pairs[1:]:
-            if not extra_dtm or not extra_dtm.exists():
+            if not extra_dtm or not extra_dtm.exists() or not np.any(dtm_invalid):
                 continue
             try:
-                extra_elev, _ = _reproject_raster_to_grid(
-                    extra_dtm, dst_transform, target_crs, desired_h, desired_w
+                extra_elev, _, extra_inv = _reproject_raster_to_grid(
+                    extra_dtm, dst_transform, target_crs, desired_h, desired_w, return_invalid=True
                 )
-                # Only fill where primary tile had nodata/zero edge fallback
-                fill_mask = (buffered_elevation == 0.0) & (extra_elev != 0.0)
+                fill_mask = dtm_invalid & (~extra_inv)
                 if np.any(fill_mask):
                     buffered_elevation[fill_mask] = extra_elev[fill_mask]
+                    dtm_invalid[fill_mask] = False
                     if extra_dsm and extra_dsm.exists() and buffered_dsm is not None:
-                        extra_dsm_grid, extra_ok = _reproject_raster_to_grid(
-                            extra_dsm, dst_transform, target_crs, desired_h, desired_w, floor_grid=buffered_elevation
+                        extra_dsm_grid, extra_ok, extra_dsm_inv = _reproject_raster_to_grid(
+                            extra_dsm, dst_transform, target_crs, desired_h, desired_w,
+                            floor_grid=buffered_elevation, return_invalid=True
                         )
                         if extra_ok:
-                            buffered_dsm[fill_mask] = extra_dsm_grid[fill_mask]
+                            dsm_fill = fill_mask & (~extra_dsm_inv)
+                            buffered_dsm[dsm_fill] = extra_dsm_grid[dsm_fill]
+                            if dsm_invalid is not None:
+                                dsm_invalid[dsm_fill] = False
                             has_canopy = True
             except Exception as e:
                 logger.debug(f"Skipping boundary composite tile {extra_dtm.name}: {e}")
+
+        # Apply median fallback only after all intersecting tiles are composited
+        if np.any(dtm_invalid):
+            valid_pixels = buffered_elevation[~dtm_invalid]
+            fallback_elev = float(np.median(valid_pixels)) if valid_pixels.size > 0 else 100.0
+            buffered_elevation[dtm_invalid] = fallback_elev
         if buffered_dsm is None:
             buffered_dsm = buffered_elevation.copy()
+        elif dsm_invalid is not None and np.any(dsm_invalid):
+            buffered_dsm[dsm_invalid] = buffered_elevation[dsm_invalid]
 
         # 3. Compute Canopy Height Model (CHM)
         raw_chm = buffered_dsm - buffered_elevation
@@ -337,11 +379,11 @@ class LocalGeoTIFFProvider(ElevationProvider):
 
         h, w = buffered_elevation.shape
 
-        # Compute pixel coordinates of the inner target patch
-        y_start = max(0, int(round((b_max_y - p_max_y) / target_resolution_m)))
-        y_end = min(h, int(round((b_max_y - p_min_y) / target_resolution_m)))
-        x_start = max(0, int(round((p_min_x - b_min_x) / target_resolution_m)))
-        x_end = min(w, int(round((p_max_x - b_min_x) / target_resolution_m)))
+        # Compute pixel coordinates of the inner target patch (guaranteed >= 1x1)
+        y_start = min(h - 1, max(0, int(round((b_max_y - p_max_y) / target_resolution_m))))
+        y_end = min(h, max(y_start + 1, int(round((b_max_y - p_min_y) / target_resolution_m))))
+        x_start = min(w - 1, max(0, int(round((p_min_x - b_min_x) / target_resolution_m))))
+        x_end = min(w, max(x_start + 1, int(round((p_max_x - b_min_x) / target_resolution_m))))
 
         patch_slice_y = slice(y_start, y_end)
         patch_slice_x = slice(x_start, x_end)

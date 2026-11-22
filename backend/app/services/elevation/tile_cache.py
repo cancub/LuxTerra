@@ -15,6 +15,7 @@ from rasterio.windows import from_bounds
 from shapely.geometry import box
 
 from .geo_utils import transform_geometry
+from ...telemetry import tile_cache_counter, with_span
 
 logger = logging.getLogger(__name__)
 
@@ -49,19 +50,37 @@ class TileCacheManager:
     def _get_target_dir(self, layer: str = "dtm") -> Path:
         return self.dsm_dir if layer.lower() == "dsm" else self.cache_dir
 
+    def _safe_tile_path(self, target_dir: Path, filename: str) -> Path:
+        base = target_dir.resolve()
+        candidate = (base / filename).resolve()
+        if not candidate.is_relative_to(base) or candidate == base:
+            raise ValueError(f"Invalid tile filename (path traversal rejected): {filename!r}")
+        return candidate
+
+    def _get_download_lock(self, key: str) -> threading.Lock:
+        with self._lock:
+            locks = getattr(self, "_download_locks", None)
+            if locks is None:
+                locks = {}
+                self._download_locks = locks
+            lock = locks.get(key)
+            if lock is None:
+                lock = threading.Lock()
+                locks[key] = lock
+            return lock
+
     def is_tile_cached(self, filename: str, layer: str = "dtm") -> bool:
         """Check if a tile exists on disk in the target layer directory and is a valid readable GeoTIFF."""
         with self._lock:
             target_dir = self._get_target_dir(layer)
-            filepath = target_dir / filename
+            filepath = self._safe_tile_path(target_dir, filename)
             if not filepath.exists() or filepath.stat().st_size == 0:
                 return False
 
-            # Fast-path: check if already verified in the manifest
-            if self._manifest_cache:
+            # Fast-path: check if already verified in the manifest (for DTM only; DSM width may differ)
+            if layer.lower() != "dsm" and self._manifest_cache:
                 for tile in self._manifest_cache.get("tiles", []):
-                    fn_key = "dsm_filename" if layer.lower() == "dsm" else "filename"
-                    if tile.get(fn_key) == filename and tile.get("width", 0) > 0:
+                    if tile.get("filename") == filename and tile.get("width", 0) > 0:
                         return True
 
             try:
@@ -69,48 +88,6 @@ class TileCacheManager:
                     return src.width > 0 and src.height > 0
             except Exception:
                 return False
-
-    def download_tile(self, url: str, filename: str, layer: str = "dtm", timeout: int = 60) -> Path:
-        """
-        Downloads a GeoTIFF tile from a remote URL to the local cache directory for the specified layer.
-        Downloads to a temporary file first and atomically renames upon validation.
-        """
-        target_dir = self._get_target_dir(layer)
-        final_path = target_dir / filename
-        if self.is_tile_cached(filename, layer=layer):
-            logger.info(f"{layer.upper()} tile {filename} is already cached. Skipping download.")
-            return final_path
-
-        temp_path = target_dir / f"{filename}.{uuid.uuid4().hex}.tmp"
-        logger.info(f"Downloading {layer.upper()} from {url} to {temp_path}...")
-
-        headers = {"User-Agent": "LuxTerra-ElevationClient/1.0"}
-        try:
-            response = requests.get(url, stream=True, timeout=timeout, headers=headers)
-            response.raise_for_status()
-
-            with open(temp_path, "wb") as f:
-                for chunk in response.iter_content(chunk_size=1024 * 1024):
-                    if chunk:
-                        f.write(chunk)
-
-            # Validate that the downloaded file is a readable raster
-            with rasterio.open(temp_path) as src:
-                logger.info(
-                    f"Validated {layer.upper()} {filename}: {src.width}x{src.height}, CRS={src.crs}, res={src.res}"
-                )
-
-            # Atomic move
-            temp_path.replace(final_path)
-        except Exception as e:
-            if temp_path.exists():
-                temp_path.unlink(missing_ok=True)
-            if isinstance(e, requests.RequestException):
-                raise
-            raise ValueError(f"Downloaded file from {url} is not a valid GeoTIFF raster: {e}") from e
-
-        self.update_manifest()
-        return final_path
 
     def extract_cog_window(
         self,
@@ -124,56 +101,60 @@ class TileCacheManager:
         via GDAL virtual filesystem (/vsicurl/) without downloading the entire massive tile.
         """
         target_dir = self._get_target_dir(layer)
-        final_path = target_dir / filename
-        if self.is_tile_cached(filename, layer=layer):
-            logger.info(f"{layer.upper()} tile {filename} already exists in cache. Skipping COG extraction.")
+        final_path = self._safe_tile_path(target_dir, filename)
+        with self._get_download_lock(f"{layer}:{filename}"):
+            if self.is_tile_cached(filename, layer=layer):
+                tile_cache_counter.add(1, {"hit": "true", "layer": layer})
+                logger.info(f"{layer.upper()} tile {filename} already exists in cache. Skipping COG extraction.")
+                return final_path
+
+            tile_cache_counter.add(1, {"hit": "false", "layer": layer})
+            min_lon, min_lat, max_lon, max_lat = wgs84_bbox
+            vsi_url = f"/vsicurl/{cog_url}" if not cog_url.startswith("/vsi") else cog_url
+
+            temp_path = target_dir / f"{filename}.{uuid.uuid4().hex}.tmp"
+            logger.info(f"Streaming windowed extraction from COG: {cog_url} for bbox {wgs84_bbox} into {layer.upper()}...")
+            with with_span("luxterra.tile_cache.extract_cog_window", {"tile.layer": layer, "tile.filename": filename}):
+                try:
+                    with rasterio.Env(
+                        CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
+                        GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
+                        GDAL_HTTP_TIMEOUT="30",
+                        GDAL_HTTP_MAX_RETRY="3"
+                    ):
+                        with rasterio.open(vsi_url) as src:
+                            src_crs_str = src.crs.to_string() if hasattr(src.crs, 'to_string') else str(src.crs)
+                            patch_wgs84 = box(min_lon, min_lat, max_lon, max_lat)
+                            patch_native = transform_geometry(patch_wgs84, "EPSG:4326", src_crs_str)
+
+                            nodata_val = src.nodata if src.nodata is not None else -9999.0
+                            window = from_bounds(*patch_native.bounds, src.transform)
+                            data = src.read(1, window=window, boundless=True, fill_value=nodata_val)
+                            window_transform = rasterio.windows.transform(window, src.transform)
+
+                            with rasterio.open(
+                                temp_path,
+                                'w',
+                                driver='GTiff',
+                                height=data.shape[0],
+                                width=data.shape[1],
+                                count=1,
+                                dtype=data.dtype,
+                                crs=src.crs,
+                                transform=window_transform,
+                                nodata=nodata_val,
+                                compress='lzw'
+                            ) as dst:
+                                dst.write(data, 1)
+
+                    temp_path.replace(final_path)
+                except Exception:
+                    if temp_path.exists():
+                        temp_path.unlink(missing_ok=True)
+                    raise
+            logger.info(f"Extracted and saved local {layer.upper()} COG tile: {final_path} ({data.shape[1]}x{data.shape[0]})")
+            self.upsert_manifest_tile(final_path, layer=layer)
             return final_path
-
-        min_lon, min_lat, max_lon, max_lat = wgs84_bbox
-        vsi_url = f"/vsicurl/{cog_url}" if not cog_url.startswith("/vsi") else cog_url
-        
-        temp_path = target_dir / f"{filename}.{uuid.uuid4().hex}.tmp"
-        logger.info(f"Streaming windowed extraction from COG: {cog_url} for bbox {wgs84_bbox} into {layer.upper()}...")
-        try:
-            with rasterio.Env(
-                CPL_VSIL_CURL_ALLOWED_EXTENSIONS=".tif",
-                GDAL_DISABLE_READDIR_ON_OPEN="EMPTY_DIR",
-                GDAL_HTTP_TIMEOUT="30",
-                GDAL_HTTP_MAX_RETRY="3"
-            ):
-                with rasterio.open(vsi_url) as src:
-                    src_crs_str = src.crs.to_string() if hasattr(src.crs, 'to_string') else str(src.crs)
-                    patch_wgs84 = box(min_lon, min_lat, max_lon, max_lat)
-                    patch_native = transform_geometry(patch_wgs84, "EPSG:4326", src_crs_str)
-
-                    nodata_val = src.nodata if src.nodata is not None else -9999.0
-                    window = from_bounds(*patch_native.bounds, src.transform)
-                    data = src.read(1, window=window, boundless=True, fill_value=nodata_val)
-                    window_transform = rasterio.windows.transform(window, src.transform)
-
-                    with rasterio.open(
-                        temp_path,
-                        'w',
-                        driver='GTiff',
-                        height=data.shape[0],
-                        width=data.shape[1],
-                        count=1,
-                        dtype=data.dtype,
-                        crs=src.crs,
-                        transform=window_transform,
-                        nodata=nodata_val,
-                        compress='lzw'
-                    ) as dst:
-                        dst.write(data, 1)
-
-            temp_path.replace(final_path)
-        except Exception:
-            if temp_path.exists():
-                temp_path.unlink(missing_ok=True)
-            raise
-        logger.info(f"Extracted and saved local {layer.upper()} COG tile: {final_path} ({data.shape[1]}x{data.shape[0]})")
-        self.upsert_manifest_tile(final_path, layer=layer)
-        return final_path
 
     def get_tile_pairs(
         self,
@@ -211,7 +192,8 @@ class TileCacheManager:
                     if dsm_p.exists():
                         dsm_candidate = dsm_p
                 elif tile.get("dsm_path"):
-                    dsm_p = Path(tile["dsm_path"])
+                    raw_dsm_p = Path(tile["dsm_path"])
+                    dsm_p = raw_dsm_p if raw_dsm_p.is_absolute() else (self.dsm_dir.parent / raw_dsm_p)
                     if dsm_p.exists():
                         dsm_candidate = dsm_p
                 else:
@@ -361,7 +343,7 @@ class TileCacheManager:
                 return self.update_manifest()
 
             try:
-                current_mtime = self.manifest_path.stat().st_mtime
+                current_mtime = self.manifest_path.stat().st_mtime_ns
                 if self._manifest_cache is not None and self._manifest_mtime == current_mtime:
                     return self._manifest_cache
 

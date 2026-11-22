@@ -2,6 +2,7 @@
 FastAPI application entrypoint for LuxTerra.
 """
 
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 from fastapi import FastAPI, Depends
@@ -13,14 +14,26 @@ from .config import AppConfig, get_config
 from .services.occlusion.factory import is_gpu_available
 from .routers.simulate import router as simulate_router
 from .routers.elevation import router as elevation_router
+from .routers.telemetry import router as telemetry_router
+from .telemetry import init_telemetry, shutdown_telemetry
 
 cfg = get_config()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    shutdown_telemetry()
+
 
 app = FastAPI(
     title=cfg.app_title,
     version=cfg.app_version,
-    description="High-resolution Quebec solar potential and geological terrain-shadow simulation API."
+    description="High-resolution Quebec solar potential and geological terrain-shadow simulation API.",
+    lifespan=lifespan,
 )
+
+init_telemetry(app)
 
 app.add_middleware(GZipMiddleware, minimum_size=4096, compresslevel=1)
 app.add_middleware(
@@ -33,6 +46,7 @@ app.add_middleware(
 
 app.include_router(simulate_router)
 app.include_router(elevation_router)
+app.include_router(telemetry_router)
 
 
 @lru_cache(maxsize=1)

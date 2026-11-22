@@ -10,11 +10,16 @@ from ..schemas.elevation import (
     ElevationLocationsResponse,
     ElevationManifestResponse,
     ElevationStatusResponse,
-    ElevationTileInfo
+    ElevationTileInfo,
+    CanopyObjectSelectRequest,
+    CanopyObjectSelectResponse,
 )
 from ..constants import TEST_LOCATION_PRESETS
+from ..interfaces.elevation_source import ElevationProvider
 from ..services.elevation.tile_cache import TileCacheManager
-from ..dependencies import get_tile_cache_manager
+from ..services.elevation.object_selector import select_canopy_object
+from ..dependencies import get_tile_cache_manager, get_elevation_provider
+from ..telemetry import wand_selections_counter
 
 router = APIRouter(prefix="/api/elevation", tags=["Elevation"])
 
@@ -86,3 +91,36 @@ def get_status(cache_manager: TileCacheManager = Depends(get_tile_cache_manager)
         locations=locations,
         tiles=tiles
     )
+
+
+@router.post(
+    "/select-object",
+    response_model=CanopyObjectSelectResponse,
+    summary="Auto-Select Canopy or Building Object",
+    description="Region-grows an elevated object from DSM - DTM around a clicked coordinate and returns its polygon boundary."
+)
+def select_object(
+    request: CanopyObjectSelectRequest,
+    elevation_provider: ElevationProvider = Depends(get_elevation_provider),
+) -> CanopyObjectSelectResponse:
+    """
+    Detect and return the polygon boundary of a distinct elevated object (e.g. house, shed, tree) at (lon, lat).
+    """
+    try:
+        res = select_canopy_object(
+            elevation_provider=elevation_provider,
+            lon=request.lon,
+            lat=request.lat,
+            max_radius_m=request.max_radius_m,
+            min_height_m=request.min_height_m,
+            aggressiveness=request.aggressiveness,
+            expand_px=request.expand_px,
+        )
+        wand_selections_counter.add(1, {"outcome": "found" if res.found else "not_found"})
+        return res
+    except FileNotFoundError as exc:
+        wand_selections_counter.add(1, {"outcome": "not_found"})
+        return CanopyObjectSelectResponse(
+            found=False,
+            reason=str(exc),
+        )

@@ -15,9 +15,8 @@ def encode_mask_bitmask(mask: np.ndarray) -> str:
     """
     if mask.size == 0:
         return ""
-    # Ensure boolean/binary uint8
-    binary_arr = (mask > 0).astype(np.uint8).ravel()
-    packed = np.packbits(binary_arr)
+    # np.packbits accepts bool directly without an intermediate uint8 copy
+    packed = np.packbits((mask > 0).ravel())
     return base64.b64encode(packed.tobytes()).decode("ascii")
 
 
