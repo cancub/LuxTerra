@@ -221,6 +221,7 @@ export function applyCloudCoverToSimulation(simData, cloudCover) {
     },
     daily_summary: dailySummary,
     timeseries,
+    clear_sky_timeseries: simData.timeseries,
   };
 }
 

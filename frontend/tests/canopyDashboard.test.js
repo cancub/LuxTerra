@@ -364,3 +364,25 @@ test('PVConfigPanel: modal mode opens body expanded with hidden inner header', (
   assert.equal(panel.body.style.display, 'flex');
   assert.equal(panel.header.style.display, 'none');
 });
+
+test('SparklineChart: keeps 100% clear-sky dotted blue curve + gradient and drops solid line under clouds', () => {
+  const container = createMockElement('div');
+  const chart = new SparklineChart(container);
+
+  const clearSky = [
+    { power_kw: 0.0, unshaded_power_kw: 0.0, canopy_loss_kw: 0.0 },
+    { power_kw: 50.0, unshaded_power_kw: 50.0, canopy_loss_kw: 0.0 },
+    { power_kw: 0.0, unshaded_power_kw: 0.0, canopy_loss_kw: 0.0 }
+  ];
+  const overcast = [
+    { power_kw: 0.0, unshaded_power_kw: 0.0, canopy_loss_kw: 0.0 },
+    { power_kw: 9.0, unshaded_power_kw: 9.0, canopy_loss_kw: 0.0 },
+    { power_kw: 0.0, unshaded_power_kw: 0.0, canopy_loss_kw: 0.0 }
+  ];
+
+  chart.setData(overcast, 1.0, clearSky);
+  assert.equal(chart.maxPowerKw, 50.0);
+  assert.equal(chart.clearSkyLine.style.display, 'block');
+  assert.ok(chart.area.getAttribute('points').includes(chart.clearSkyLine.getAttribute('points')));
+  assert.notEqual(chart.line.getAttribute('points'), chart.clearSkyLine.getAttribute('points'));
+});

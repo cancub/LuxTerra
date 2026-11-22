@@ -4,7 +4,7 @@
  */
 
 import { DEFAULT_TIMEZONE } from '../utils/stateStorage.js';
-import { CLOUD_LEVELS, clampCloudCover, cloudGhiTransmittance, getCloudLevelInfo } from '../utils/cloudModel.js';
+import { CLOUD_LEVELS, clampCloudCover, getCloudLevelInfo } from '../utils/cloudModel.js';
 
 const TORONTO_TIME_FMT = new Intl.DateTimeFormat('fr-CA', {
   timeZone: DEFAULT_TIMEZONE,
@@ -67,7 +67,6 @@ export class TimeScrubber {
             <span class="cloud-active-label">Clear Sky</span>
             <span class="cloud-active-pct">0%</span>
           </span>
-          <span class="cloud-transmittance-badge" title="Estimated clear-sky solar irradiance reaching the ground">100% sky</span>
         </div>
         <div class="cloud-slider-wrap">
           <div class="cloud-slider-track"></div>
@@ -92,7 +91,6 @@ export class TimeScrubber {
     this.cloudActiveIcon = this.element.querySelector('.cloud-active-icon');
     this.cloudActiveLabel = this.element.querySelector('.cloud-active-label');
     this.cloudActivePct = this.element.querySelector('.cloud-active-pct');
-    this.cloudTransmittanceBadge = this.element.querySelector('.cloud-transmittance-badge');
     this.cloudIndicatorBtns = Array.from(this.element.querySelectorAll('.cloud-indicator-btn'));
 
     this.cloudSlider.addEventListener('input', (e) => {
@@ -234,11 +232,9 @@ export class TimeScrubber {
 
   updateCloudUI() {
     const info = getCloudLevelInfo(this.cloudCover);
-    const skyPct = Math.round(cloudGhiTransmittance(this.cloudCover) * 100);
     if (this.cloudActiveIcon) this.cloudActiveIcon.innerHTML = info.icon;
     if (this.cloudActiveLabel) this.cloudActiveLabel.textContent = info.label;
     if (this.cloudActivePct) this.cloudActivePct.textContent = `${info.pct}%`;
-    if (this.cloudTransmittanceBadge) this.cloudTransmittanceBadge.textContent = `${skyPct}% sky`;
     if (this.cloudIndicatorBtns) {
       this.cloudIndicatorBtns.forEach((btn) => {
         const btnPct = parseInt(btn.dataset.cloudPct, 10);

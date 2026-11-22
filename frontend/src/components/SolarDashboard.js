@@ -333,6 +333,7 @@ export class SolarDashboard {
   setSimulationData(data, scaleFactor = 1.0) {
     if (!data) {
       this.timeseries = [];
+      this.clearSkyTimeseries = null;
       this.dailySummary = null;
       this.currentMetric = null;
       this.currentIndex = 0;
@@ -355,18 +356,19 @@ export class SolarDashboard {
       return;
     }
     this.timeseries = data.timeseries || [];
+    this.clearSkyTimeseries = Array.isArray(data.clear_sky_timeseries) ? data.clear_sky_timeseries : null;
     this.dailySummary = data.daily_summary || {};
     this.currentScaleFactor = scaleFactor;
     this.canopyTransmittance = data.canopy_transmittance !== undefined ? data.canopy_transmittance : 0.15;
 
     this.updateDailyMetrics(data);
-    this.chart.setData(this.timeseries, this.currentScaleFactor);
+    this.chart.setData(this.timeseries, this.currentScaleFactor, this.clearSkyTimeseries);
   }
 
   setScaleFactor(scaleFactor) {
     this.currentScaleFactor = scaleFactor;
     this.updateDailyMetrics();
-    this.chart.setData(this.timeseries, this.currentScaleFactor);
+    this.chart.setData(this.timeseries, this.currentScaleFactor, this.clearSkyTimeseries);
     if (this.currentMetric) {
       this.updateTelemetry(this.currentMetric, this.currentIndex);
     }

@@ -73,8 +73,11 @@ export class SparklineChart {
             <!-- Clear-Sky Potential Curve (Dashed Amber Reference) -->
             <polyline class="potential-line" points="" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="3,2" stroke-opacity="0.65" style="display: none;" />
 
-            <!-- Actual Generated Power Area -->
+            <!-- Actual / Clear-Sky Envelope Area -->
             <polygon class="chart-area" points="" fill="url(#powerGradient)" />
+
+            <!-- 100% Clear-Sky Reference Curve (Dotted Blue when clouded) -->
+            <polyline class="clear-sky-line" points="" fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3,2" stroke-opacity="0.75" style="display: none;" />
 
             <!-- Actual Generated Power Line -->
             <polyline class="chart-line" points="" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
@@ -104,6 +107,7 @@ export class SparklineChart {
     this.svg = this.element.querySelector('.sparkline-svg');
     this.area = this.element.querySelector('.chart-area');
     this.line = this.element.querySelector('.chart-line');
+    this.clearSkyLine = this.element.querySelector('.clear-sky-line');
     this.potentialLine = this.element.querySelector('.potential-line');
     this.canopyLossArea = this.element.querySelector('.canopy-loss-area');
     this.playheadLine = this.element.querySelector('.playhead-line');
@@ -138,13 +142,17 @@ export class SparklineChart {
     }
   }
 
-  setData(timeseries, scaleFactor = 1.0) {
+  setData(timeseries, scaleFactor = 1.0, clearSkyTimeseries = null) {
     this.timeseries = timeseries || [];
+    this.clearSkyTimeseries = (Array.isArray(clearSkyTimeseries) && clearSkyTimeseries.length === this.timeseries.length)
+      ? clearSkyTimeseries
+      : null;
     this.currentScaleFactor = scaleFactor;
 
     if (this.timeseries.length === 0) {
       this.line.setAttribute('points', '');
       this.area.setAttribute('points', '');
+      if (this.clearSkyLine) this.clearSkyLine.style.display = 'none';
       if (this.potentialLine) this.potentialLine.style.display = 'none';
       if (this.canopyLossArea) this.canopyLossArea.style.display = 'none';
       this.playheadLine.style.display = 'none';
@@ -162,11 +170,21 @@ export class SparklineChart {
     const canopyLosses = this.timeseries.map((d) => (d.canopy_loss_kw || 0.0) * scaleFactor);
     const selfLosses = this.timeseries.map((d) => (d.self_shading_loss_kw || 0.0) * scaleFactor);
 
+    const clearSkyPowers = this.clearSkyTimeseries
+      ? this.clearSkyTimeseries.map((d) => (d.power_kw || 0.0) * scaleFactor)
+      : null;
+    const clearSkyPotentials = this.clearSkyTimeseries
+      ? this.clearSkyTimeseries.map((d) => {
+          const rawPot = d.unshaded_power_kw !== undefined ? d.unshaded_power_kw : d.power_kw;
+          return (rawPot || 0.0) * scaleFactor;
+        })
+      : [];
+
     this.hasCanopyLoss = canopyLosses.some((loss) => loss > 0.05);
     this.hasSelfShadeLoss = selfLosses.some((loss) => loss > 0.05);
     const hasAnyLoss = this.hasCanopyLoss || this.hasSelfShadeLoss;
 
-    this.maxPowerKw = Math.max(1.0, ...potentials, ...powers);
+    this.maxPowerKw = Math.max(1.0, ...potentials, ...powers, ...clearSkyPotentials, ...(clearSkyPowers || []));
 
     const padTop = 6;
     const padBottom = 6;
@@ -176,6 +194,7 @@ export class SparklineChart {
     const actualPoints = [];
     const canopyTopPoints = [];
     const potentialPoints = [];
+    const clearSkyPoints = clearSkyPowers ? [] : null;
 
     for (let i = 0; i < n; i++) {
       const x = (i / Math.max(1, n - 1)) * this.width;
@@ -193,14 +212,30 @@ export class SparklineChart {
       const normYPot = potentials[i] / this.maxPowerKw;
       const yPot = this.height - padBottom - normYPot * usableH;
       potentialPoints.push(`${x.toFixed(1)},${yPot.toFixed(1)}`);
+
+      if (clearSkyPoints) {
+        const normYClear = clearSkyPowers[i] / this.maxPowerKw;
+        const yClear = this.height - padBottom - normYClear * usableH;
+        clearSkyPoints.push(`${x.toFixed(1)},${yClear.toFixed(1)}`);
+      }
     }
 
     const actualLineStr = actualPoints.join(' ');
     this.line.setAttribute('points', actualLineStr);
 
-    // Actual generation area
-    const actualAreaStr = `0,${this.height - 4} ${actualLineStr} ${this.width},${this.height - 4}`;
+    // Keep the blue gradient anchored between the 100% clear-sky curve (when clouded) and the x-axis
+    const areaTopStr = clearSkyPoints ? clearSkyPoints.join(' ') : actualLineStr;
+    const actualAreaStr = `0,${this.height - 4} ${areaTopStr} ${this.width},${this.height - 4}`;
     this.area.setAttribute('points', actualAreaStr);
+
+    if (this.clearSkyLine) {
+      if (clearSkyPoints) {
+        this.clearSkyLine.setAttribute('points', clearSkyPoints.join(' '));
+        this.clearSkyLine.style.display = 'block';
+      } else {
+        this.clearSkyLine.style.display = 'none';
+      }
+    }
 
     // Potential clear-sky line
     const potLineStr = potentialPoints.join(' ');
