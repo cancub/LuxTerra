@@ -164,6 +164,7 @@ if (appContainer) {
   let currentSimulationData = null;
   let currentCloudCover = savedState.cloudCover || 0.0;
   let currentChmBytes = null;
+  let currentGeologyBytes = null;
   let currentOutsideMaskBytes = null;
   let activeBaseLayer = savedState.layer === 'esri' ? 'esri' : 'osm';
   let baseSimulationConfig = {
@@ -176,9 +177,15 @@ if (appContainer) {
   let solarDashboard = null;
   let pendingRenderRafId = null;
   let latestScrubMetric = null;
+  let layerToggle = null;
+  let layerOverlays = {
+    geology: false,
+    canopy: false,
+    shadows: true,
+    potential: false
+  };
   let isSolarPotentialMode = false;
   let currentPotentialScale = 'colorblind';
-  let potentialToggleBtn = null;
   let potentialLegendEl = null;
 
   const setPotentialLegendVisible = (visible) => {
@@ -207,23 +214,24 @@ if (appContainer) {
     potentialLegendEl.style.display = 'flex';
   };
 
-  const syncPotentialButtonState = () => {
-    if (!potentialToggleBtn) return;
+  const syncLayerAvailability = () => {
+    const hasSim = Boolean(rawSimulationData);
     const hasPotential = Boolean(currentContextBbox && rawSimulationData && rawSimulationData.solar_potential);
     if (!hasPotential) {
       isSolarPotentialMode = false;
-      potentialToggleBtn.disabled = true;
-      potentialToggleBtn.classList.remove('active');
-      potentialToggleBtn.title = 'Add a Shadow Box and complete simulation to view Daily Solar Potential.';
-      setPotentialLegendVisible(false);
-    } else {
-      potentialToggleBtn.disabled = false;
-      potentialToggleBtn.classList.toggle('active', isSolarPotentialMode);
-      potentialToggleBtn.title = isSolarPotentialMode
-        ? 'Current: Daily Solar Potential Visible (0=Blue, 100=Red). Click to Hide.'
-        : 'Show Daily Solar Potential (0=Blue to 100=Red) across Shadow Box.';
-      setPotentialLegendVisible(isSolarPotentialMode);
     }
+    if (layerToggle && typeof layerToggle.setOverlayAvailability === 'function') {
+      layerToggle.setOverlayAvailability({
+        hasSim,
+        hasContextBox: Boolean(currentContextBbox),
+        hasCanopy: Boolean(currentChmBytes),
+        hasGeology: Boolean(currentGeologyBytes),
+        hasPotential
+      });
+      layerOverlays = layerToggle.getOverlays();
+      isSolarPotentialMode = Boolean(layerOverlays.potential && hasPotential);
+    }
+    setPotentialLegendVisible(isSolarPotentialMode);
   };
 
   const renderScrubFrame = () => {
@@ -239,8 +247,14 @@ if (appContainer) {
     if (!metric || !currentSimulationData) return;
 
     const meta = currentSimulationData.metadata;
+    const showPotential = Boolean(isSolarPotentialMode && rawSimulationData?.solar_potential);
+    const showGeology = Boolean(!showPotential && layerOverlays.geology && currentGeologyBytes);
+    const showCanopy = Boolean(!showPotential && layerOverlays.canopy && currentChmBytes);
+    const showShadows = Boolean(!showPotential && layerOverlays.shadows);
+    const hasUnderlay = showGeology || showCanopy;
+
     if (metric.is_daylight && metric.mask_index !== null && currentSimulationData.masks) {
-      shadowCanvasLayer.setShadowOpacity(cloudDirectTransmittance(currentCloudCover));
+      const effShadowOpacity = cloudDirectTransmittance(currentCloudCover);
       const isSatellite = activeBaseLayer === 'esri';
       const maskStr = isSatellite
         ? ((currentSimulationData.visual_masks && currentSimulationData.visual_masks[metric.mask_index]) || currentSimulationData.masks[metric.mask_index])
@@ -255,7 +269,7 @@ if (appContainer) {
           || (currentSimulationData.canopy_shade_levels ? currentSimulationData.canopy_shade_levels[metric.mask_index] : null));
 
       let panelShadowBytes = null;
-      if (solarPanel3DLayer.isVisible() && currentSimulationData.layout) {
+      if (!showPotential && showShadows && solarPanel3DLayer.isVisible() && currentSimulationData.layout) {
         const needed = meta.grid_rows * meta.grid_cols;
         if (!scratchPanelShadowBytes || scratchPanelShadowBytes.length !== needed) {
           scratchPanelShadowBytes = new Uint8Array(needed);
@@ -273,7 +287,31 @@ if (appContainer) {
         );
       }
 
-      shadowCanvasLayer.renderFrame(maskStr, meta.grid_rows, meta.grid_cols, canopyMaskStr, panelShadowBytes, canopyShadeStr);
+      if (!showPotential) {
+        if (!hasUnderlay && !showShadows) {
+          shadowCanvasLayer.setVisible(false);
+        } else {
+          shadowCanvasLayer.setVisible(true);
+          if (hasUnderlay) {
+            shadowCanvasLayer.setShadowOpacity(1.0);
+            shadowCanvasLayer.renderComposite({
+              rows: meta.grid_rows,
+              cols: meta.grid_cols,
+              geologyBytes: showGeology ? currentGeologyBytes : null,
+              chmBytes: showCanopy ? currentChmBytes : null,
+              shadowBase64: showShadows ? maskStr : null,
+              canopyBase64: showShadows ? canopyMaskStr : null,
+              panelShadowBytes: showShadows ? panelShadowBytes : null,
+              canopyShadeBase64: showShadows ? canopyShadeStr : null,
+              shadowOpacity: showShadows ? effShadowOpacity : 0.0
+            });
+          } else {
+            shadowCanvasLayer.setShadowOpacity(effShadowOpacity);
+            shadowCanvasLayer.renderFrame(maskStr, meta.grid_rows, meta.grid_cols, canopyMaskStr, panelShadowBytes, canopyShadeStr);
+          }
+        }
+      }
+
       solarPanel3DLayer.updateSunPosition(
         metric.solar_azimuth_deg,
         metric.solar_elevation_deg,
@@ -285,18 +323,36 @@ if (appContainer) {
         meta.grid_cols,
         metric,
         currentSimulationData.canopy_transmittance !== undefined ? currentSimulationData.canopy_transmittance : (meta.canopy_transmittance || 0.15),
-        shadowCanvasLayer.getLastDecodedMasks(),
+        (!showPotential && showShadows) ? shadowCanvasLayer.getLastDecodedMasks() : null,
         canopyShadeStr
       );
     } else if (currentSimulationData.night_mask) {
-      shadowCanvasLayer.setShadowOpacity(1.0);
-      // Nighttime: render 100% shade inside the user's selected shape (polygon or rectangle)
-      shadowCanvasLayer.renderFrame(
-        currentSimulationData.night_mask,
-        meta.grid_rows,
-        meta.grid_cols,
-        currentSimulationData.night_canopy_mask
-      );
+      if (!showPotential) {
+        if (!hasUnderlay && !showShadows) {
+          shadowCanvasLayer.setVisible(false);
+        } else {
+          shadowCanvasLayer.setVisible(true);
+          shadowCanvasLayer.setShadowOpacity(1.0);
+          if (hasUnderlay) {
+            shadowCanvasLayer.renderComposite({
+              rows: meta.grid_rows,
+              cols: meta.grid_cols,
+              geologyBytes: showGeology ? currentGeologyBytes : null,
+              chmBytes: showCanopy ? currentChmBytes : null,
+              shadowBase64: showShadows ? currentSimulationData.night_mask : null,
+              canopyBase64: showShadows ? currentSimulationData.night_canopy_mask : null,
+              shadowOpacity: showShadows ? 1.0 : 0.0
+            });
+          } else {
+            shadowCanvasLayer.renderFrame(
+              currentSimulationData.night_mask,
+              meta.grid_rows,
+              meta.grid_cols,
+              currentSimulationData.night_canopy_mask
+            );
+          }
+        }
+      }
       solarPanel3DLayer.updateSunPosition(
         metric.solar_azimuth_deg,
         metric.solar_elevation_deg,
@@ -309,8 +365,28 @@ if (appContainer) {
         metric
       );
     } else {
-      // Fallback: render shade masked to active polygon geometry
-      shadowCanvasLayer.renderFullShade(meta.grid_rows, meta.grid_cols, currentPolygon, meta.patch_bounds_wgs84);
+      if (!showPotential) {
+        if (!hasUnderlay && !showShadows) {
+          shadowCanvasLayer.setVisible(false);
+        } else {
+          shadowCanvasLayer.setVisible(true);
+          shadowCanvasLayer.setShadowOpacity(1.0);
+          if (hasUnderlay) {
+            shadowCanvasLayer.renderComposite({
+              rows: meta.grid_rows,
+              cols: meta.grid_cols,
+              geologyBytes: showGeology ? currentGeologyBytes : null,
+              chmBytes: showCanopy ? currentChmBytes : null,
+              isFullShade: showShadows,
+              shadowOpacity: showShadows ? 1.0 : 0.0,
+              polygonCoords: currentPolygon,
+              patchBounds: meta.patch_bounds_wgs84
+            });
+          } else {
+            shadowCanvasLayer.renderFullShade(meta.grid_rows, meta.grid_cols, currentPolygon, meta.patch_bounds_wgs84);
+          }
+        }
+      }
       solarPanel3DLayer.updateSunPosition(
         metric.solar_azimuth_deg,
         metric.solar_elevation_deg,
@@ -324,13 +400,13 @@ if (appContainer) {
       );
     }
 
-    if (isSolarPotentialMode && rawSimulationData?.solar_potential) {
+    if (showPotential) {
       shadowCanvasLayer.setVisible(true);
       shadowCanvasLayer.setShadowOpacity(1.0);
       const potBytes = computeCloudWeightedSolarPotential(rawSimulationData.solar_potential, currentCloudCover);
       shadowCanvasLayer.renderSolarPotential(potBytes, meta.grid_rows, meta.grid_cols, currentPotentialScale);
     }
-    recordFrameRenderMs(performance.now() - renderStartMs, isSolarPotentialMode ? 'solar_potential' : (metric.is_daylight ? 'daylight' : 'night'));
+    recordFrameRenderMs(performance.now() - renderStartMs, showPotential ? 'solar_potential' : (metric.is_daylight ? 'daylight' : 'night'));
   };
 
   const bottomDock = document.getElementById('bottom-dock');
@@ -574,6 +650,7 @@ if (appContainer) {
     const effectiveData = applyCloudCoverToSimulation(data, currentCloudCover);
     currentSimulationData = effectiveData;
     currentChmBytes = data.chm_base64 ? base64ToBytes(data.chm_base64) : null;
+    currentGeologyBytes = data.geology_u8_b64 ? base64ToBytes(data.geology_u8_b64) : null;
     currentOutsideMaskBytes = (data.night_mask && !currentContextBbox)
       ? decodeBitmask(data.night_mask, data.metadata.grid_rows, data.metadata.grid_cols)
       : null;
@@ -588,9 +665,9 @@ if (appContainer) {
 
     shadowCanvasLayer.setPatchBounds(data.metadata.patch_bounds_wgs84);
     solarPanel3DLayer.setLayout(effectiveData.layout);
-    syncPotentialButtonState();
+    syncLayerAvailability();
     if (!isSolarPotentialMode) {
-      shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);
+      shadowCanvasLayer.setVisible(Boolean(layerOverlays.shadows || layerOverlays.geology || layerOverlays.canopy));
     }
     solarDashboard.setSimulationData(effectiveData, 1.0);
     syncMobileKpis();
@@ -857,8 +934,7 @@ if (appContainer) {
       currentContextPolygon = selection.contextPolygon || null;
       if (!currentContextBbox && isSolarPotentialMode) {
         isSolarPotentialMode = false;
-        shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);
-        syncPotentialButtonState();
+        syncLayerAvailability();
       }
       updateSelectionState({
         bbox: selection.bbox,
@@ -892,9 +968,10 @@ if (appContainer) {
       rawSimulationData = null;
       currentSimulationData = null;
       currentChmBytes = null;
+      currentGeologyBytes = null;
       currentOutsideMaskBytes = null;
       isSolarPotentialMode = false;
-      syncPotentialButtonState();
+      syncLayerAvailability();
       if (timeScrubber) {
         timeScrubber.setTimeseries([]);
       }
@@ -1014,82 +1091,13 @@ if (appContainer) {
     }
   });
 
-  // Daily Solar Potential Heatmap Toggle Button (enabled when Shadow Box simulation is ready)
-  potentialToggleBtn = document.createElement('button');
-  potentialToggleBtn.id = 'potential-toggle-btn';
-  potentialToggleBtn.className = 'btn btn-sm panels-toggle-btn';
-  potentialToggleBtn.disabled = true;
-  potentialToggleBtn.title = 'Add a Shadow Box and complete simulation to view Daily Solar Potential.';
-  potentialToggleBtn.innerHTML = `
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <rect x="3" y="3" width="18" height="18" rx="2"></rect>
-      <circle cx="12" cy="12" r="4" fill="currentColor" opacity="0.45"></circle>
-      <line x1="12" y1="5" x2="12" y2="6.5"></line>
-      <line x1="12" y1="17.5" x2="12" y2="19"></line>
-      <line x1="5" y1="12" x2="6.5" y2="12"></line>
-      <line x1="17.5" y1="12" x2="19" y2="12"></line>
-    </svg>
-    <span class="panels-label-full">Potential</span>
-    <span class="panels-label-short">Pot</span>
-  `;
-  potentialToggleBtn.addEventListener('click', () => {
-    if (potentialToggleBtn.disabled) return;
-    isSolarPotentialMode = !isSolarPotentialMode;
-    syncPotentialButtonState();
-    if (isSolarPotentialMode) {
-      shadowCanvasLayer.setVisible(true);
-    } else {
-      shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);
-    }
-    if (latestScrubMetric && currentSimulationData) {
-      renderScrubFrame();
-    }
-    recordClientAction('toggle_solar_potential', { active: isSolarPotentialMode });
-  });
-
-  // Ground Shadows Toggle Button
-  const shadowsToggleBtn = document.createElement('button');
-  shadowsToggleBtn.id = 'shadows-toggle-btn';
-  shadowsToggleBtn.className = 'btn btn-sm panels-toggle-btn active';
-  shadowsToggleBtn.title = 'Current: Shadows Visible. Click to Hide.';
-  shadowsToggleBtn.innerHTML = `
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="9"></circle>
-      <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" opacity="0.45"></path>
-    </svg>
-    <span class="panels-label-full">Shadows</span>
-    <span class="panels-label-short">Sh</span>
-  `;
-  shadowsToggleBtn.addEventListener('click', () => {
-    if (isSolarPotentialMode) {
-      isSolarPotentialMode = false;
-      syncPotentialButtonState();
-    }
-    const isNowVisible = !overrideSavedShadowsVisible;
-    overrideSavedShadowsVisible = isNowVisible;
-    shadowCanvasLayer.setVisible(isNowVisible);
-    if (isNowVisible) {
-      shadowsToggleBtn.classList.add('active');
-      shadowsToggleBtn.title = 'Current: Shadows Visible. Click to Hide.';
-      if (latestScrubMetric && currentSimulationData) {
-        renderScrubFrame();
-      }
-    } else {
-      shadowsToggleBtn.classList.remove('active');
-      shadowsToggleBtn.title = 'Current: Shadows Hidden. Click to Show.';
-    }
-    recordClientAction('toggle_shadows', { visible: isNowVisible });
-  });
-
   if (topRightControls) {
-    topRightControls.appendChild(potentialToggleBtn);
-    topRightControls.appendChild(shadowsToggleBtn);
     topRightControls.appendChild(panelsToggleBtn);
   }
-  syncPotentialButtonState();
 
-  new LayerToggle(map, topRightControls, {
+  layerToggle = new LayerToggle(map, topRightControls, {
     initialLayer: savedState.layer,
+    initialOverlays: layerOverlays,
     onLayerChange: (layerId) => {
       activeBaseLayer = layerId;
       updateLayerState(layerId);
@@ -1097,6 +1105,17 @@ if (appContainer) {
         const curIdx = timeScrubber.currentIndex !== undefined ? timeScrubber.currentIndex : 0;
         timeScrubber.setStep(curIdx);
       }
+    },
+    onOverlaysChange: (overlays) => {
+      layerOverlays = { ...overlays };
+      overrideSavedShadowsVisible = Boolean(overlays.shadows || overlays.geology || overlays.canopy);
+      isSolarPotentialMode = Boolean(overlays.potential && currentContextBbox && rawSimulationData?.solar_potential);
+      setPotentialLegendVisible(isSolarPotentialMode);
+      if (latestScrubMetric && currentSimulationData) {
+        renderScrubFrame();
+      }
+      recordClientAction('toggle_layers_overlay', layerOverlays);
     }
   });
+  syncLayerAvailability();
 }
