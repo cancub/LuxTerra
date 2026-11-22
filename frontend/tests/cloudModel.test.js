@@ -100,4 +100,54 @@ test('applyCloudCoverToSimulation preserves clear sky, enhances diffuse at 50%, 
   const winter100 = applyCloudCoverToSimulation(shadedWinterSim, 1.0);
   assert.ok(winter50.timeseries[0].power_kw > 1.2 && winter50.timeseries[0].power_kw < 2.1);
   assert.ok(winter100.timeseries[0].power_kw < 1.2);
+
+  // Cloud-adaptive row tilts interpolate per-row tilt angles and update table geometry + optimal_tilt_deg
+  const simWithTilts = {
+    ...baseSim,
+    layout: {
+      total_panels: 20,
+      tables: [
+        {
+          table_id: 1,
+          row_index: 0,
+          panel_count: 10,
+          tilt_deg: 40.0,
+          slant_height_m: 4.56,
+          depth_m: 3.49,
+          center_wgs84: [-73.6175, 45.5032],
+          corners_wgs84: [
+            [-73.6176, 45.50318],
+            [-73.6174, 45.50318],
+            [-73.6174, 45.50322],
+            [-73.6176, 45.50322],
+          ],
+        },
+        {
+          table_id: 2,
+          row_index: 1,
+          panel_count: 10,
+          tilt_deg: 36.0,
+          slant_height_m: 4.56,
+          depth_m: 3.69,
+          center_wgs84: [-73.6175, 45.5033],
+          corners_wgs84: [
+            [-73.6176, 45.50328],
+            [-73.6174, 45.50328],
+            [-73.6174, 45.50332],
+            [-73.6176, 45.50332],
+          ],
+        },
+      ],
+      cloud_optimal_tilts: [
+        { cloud_cover: 0.0, row_tilts: { 0: 40.0, 1: 36.0 }, avg_tilt_deg: 38.0, diffuse_gain_factor: 1.0 },
+        { cloud_cover: 0.5, row_tilts: { 0: 24.0, 1: 20.0 }, avg_tilt_deg: 22.0, diffuse_gain_factor: 1.08 },
+        { cloud_cover: 1.0, row_tilts: { 0: 4.0, 1: 2.0 }, avg_tilt_deg: 3.0, diffuse_gain_factor: 1.18 },
+      ],
+    },
+  };
+  const adapted75 = applyCloudCoverToSimulation(simWithTilts, 0.75);
+  assert.equal(adapted75.daily_summary.optimal_tilt_deg, 12.5);
+  assert.equal(adapted75.layout.tables[0].tilt_deg, 14.0);
+  assert.equal(adapted75.layout.tables[1].tilt_deg, 11.0);
+  assert.ok(adapted75.layout.tables[0].depth_m > simWithTilts.layout.tables[0].depth_m);
 });

@@ -364,6 +364,9 @@ if (appContainer) {
     if (!rawSimulationData) return;
     const effectiveData = applyCloudCoverToSimulation(rawSimulationData, currentCloudCover);
     currentSimulationData = effectiveData;
+    if (effectiveData.layout) {
+      solarPanel3DLayer.setLayout(effectiveData.layout);
+    }
     const scaleFactor = solarDashboard ? (solarDashboard.currentScaleFactor || 1.0) : 1.0;
     if (solarDashboard) {
       solarDashboard.setSimulationData(effectiveData, scaleFactor);
@@ -584,7 +587,7 @@ if (appContainer) {
     };
 
     shadowCanvasLayer.setPatchBounds(data.metadata.patch_bounds_wgs84);
-    solarPanel3DLayer.setLayout(data.layout);
+    solarPanel3DLayer.setLayout(effectiveData.layout);
     syncPotentialButtonState();
     if (!isSolarPotentialMode) {
       shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);

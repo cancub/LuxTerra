@@ -127,6 +127,88 @@ export function computeTimestepCloudScales(metric, cloudCover) {
 }
 
 /**
+ * Interpolates cloud-adaptive optimal row tilt angles and diffuse sky-view capture gain
+ * for a given cloudCover in [0, 1] from layout.cloud_optimal_tilts.
+ */
+export function interpolateCloudOptimalLayout(layout, cloudCover) {
+  if (!layout || !Array.isArray(layout.cloud_optimal_tilts) || layout.cloud_optimal_tilts.length === 0) {
+    return { layout, avgTiltDeg: null, diffuseGainFactor: 1.0 };
+  }
+  const c = clampCloudCover(cloudCover);
+  const schedule = layout.cloud_optimal_tilts;
+  let e0 = schedule[0];
+  let e1 = schedule[schedule.length - 1];
+  for (let i = 0; i < schedule.length - 1; i++) {
+    if (c >= schedule[i].cloud_cover && c <= schedule[i + 1].cloud_cover) {
+      e0 = schedule[i];
+      e1 = schedule[i + 1];
+      break;
+    }
+  }
+  const span = Math.max(1e-6, e1.cloud_cover - e0.cloud_cover);
+  const t = Math.min(1.0, Math.max(0.0, (c - e0.cloud_cover) / span));
+
+  const avgTiltDeg = Math.round(((1.0 - t) * e0.avg_tilt_deg + t * e1.avg_tilt_deg) * 10) / 10;
+  const diffuseGainFactor = Math.max(
+    1.0,
+    (1.0 - t) * (e0.diffuse_gain_factor ?? 1.0) + t * (e1.diffuse_gain_factor ?? 1.0)
+  );
+
+  const rowTilts = {};
+  const keys = new Set([
+    ...Object.keys(e0.row_tilts || {}),
+    ...Object.keys(e1.row_tilts || {}),
+  ]);
+  for (const k of keys) {
+    const v0 = e0.row_tilts?.[k] ?? e1.row_tilts?.[k] ?? avgTiltDeg;
+    const v1 = e1.row_tilts?.[k] ?? e0.row_tilts?.[k] ?? avgTiltDeg;
+    rowTilts[k] = Math.round(((1.0 - t) * v0 + t * v1) * 10) / 10;
+  }
+
+  const tables = Array.isArray(layout.tables)
+    ? layout.tables.map((tbl) => {
+        const rKey = String(tbl.row_index);
+        const newTilt = rowTilts[rKey] ?? rowTilts[tbl.row_index] ?? avgTiltDeg ?? tbl.tilt_deg;
+        const slantH = tbl.slant_height_m || 4.56;
+        const cosTilt = Math.cos((newTilt * Math.PI) / 180.0);
+        const newDepth = Math.round(slantH * cosTilt * 100) / 100;
+        let newCorners = tbl.corners_wgs84;
+        if (
+          Array.isArray(tbl.corners_wgs84) &&
+          tbl.corners_wgs84.length === 4 &&
+          Array.isArray(tbl.center_wgs84) &&
+          tbl.center_wgs84.length >= 2
+        ) {
+          const cLat = tbl.center_wgs84[1];
+          const halfDLat = (0.5 * slantH * cosTilt) / 111320.0;
+          const [c0, c1, c2, c3] = tbl.corners_wgs84;
+          newCorners = [
+            [c0[0], Number((cLat - halfDLat).toFixed(7))],
+            [c1[0], Number((cLat - halfDLat).toFixed(7))],
+            [c2[0], Number((cLat + halfDLat).toFixed(7))],
+            [c3[0], Number((cLat + halfDLat).toFixed(7))],
+          ];
+        }
+        return {
+          ...tbl,
+          tilt_deg: newTilt,
+          depth_m: newDepth,
+          corners_wgs84: newCorners,
+        };
+      })
+    : layout.tables;
+
+  return {
+    layout: {
+      ...layout,
+      tables,
+    },
+    avgTiltDeg,
+    diffuseGainFactor,
+  };
+}
+
+/**
  * Applies physical cloud cover attenuation to a clear-sky SimulateResponse payload
  * without needing a backend round-trip. Returns a new simulation object with updated
  * timeseries and daily_summary while sharing immutable mask/layout references.
@@ -138,6 +220,8 @@ export function applyCloudCoverToSimulation(simData, cloudCover) {
   if (Math.abs(c - baseCloud) < 1e-6) {
     return simData;
   }
+
+  const { layout: adaptedLayout, avgTiltDeg, diffuseGainFactor } = interpolateCloudOptimalLayout(simData.layout, c);
 
   const baseTs = Array.isArray(simData.timeseries) ? simData.timeseries : [];
   const stepMin = simData.metadata?.time_step_minutes || 1;
@@ -168,7 +252,7 @@ export function applyCloudCoverToSimulation(simData, cloudCover) {
     const baseSelfLoss = m.self_shading_loss_kw || 0.0;
     const baseDirectReaching = Math.max(0.0, (m.power_kw || 0.0) - baseDiffuse);
     const dirTransmittance = baseIncident > 1e-6 ? Math.min(1.0, Math.max(0.0, baseDirectReaching / baseIncident)) : 1.0;
-    const effectiveDifScale = isoDifScale + dirTransmittance * circumDifScale;
+    const effectiveDifScale = (isoDifScale + dirTransmittance * circumDifScale) * diffuseGainFactor;
 
     const incidentKw = Math.round(baseIncident * dirScale * 1000) / 1000;
     const diffuseKw = Math.round(baseDiffuse * effectiveDifScale * 1000) / 1000;
@@ -220,13 +304,16 @@ export function applyCloudCoverToSimulation(simData, cloudCover) {
     peak_power_kw: Math.round(peakPowerKw * 1000) / 1000,
     unshaded_peak_kw: Math.round(unshadedPeakKw * 1000) / 1000,
     peak_time: peakTime || simData.daily_summary?.peak_time || null,
+    ...(avgTiltDeg !== null ? { optimal_tilt_deg: avgTiltDeg } : {}),
   };
 
   return {
     ...simData,
+    layout: adaptedLayout,
     metadata: {
       ...(simData.metadata || {}),
       cloud_cover: Math.round(c * 1000) / 1000,
+      ...(avgTiltDeg !== null ? { optimal_tilt_deg: avgTiltDeg } : {}),
     },
     daily_summary: dailySummary,
     timeseries,
