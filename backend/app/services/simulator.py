@@ -1558,13 +1558,46 @@ class SimulationOrchestrator:
             optimal_tilt_deg=seasonal_tilt
         )
 
-        # Quantize Canopy Height Model (CHM) in 0.5m units for front-end shadow ray-marching
+        # Quantize Canopy Height Model (CHM) in 0.5m units for front-end shadow ray-marching & Canopy overlay
         chm_base64 = None
         if has_canopy and "chm" in elev_data:
             patch_chm = elev_data["chm"][patch_slice_y, patch_slice_x]
             # Quantize to 0.5m units in uint8 (0..127.5m)
             chm_uint8 = np.clip(np.round(patch_chm * 2.0), 0, 255).astype(np.uint8)
+            if visual_clip_mask is not None:
+                chm_uint8[~visual_clip_mask] = 0
             chm_base64 = base64.b64encode(chm_uint8.tobytes()).decode("ascii")
+
+        # Compute shaded-relief Geology grid (0..254, 255=outside) from post-override dtm_grid
+        patch_dtm = dtm_grid[patch_slice_y, patch_slice_x].astype(np.float32)
+        if patch_dtm.size > 0 and patch_h >= 2 and patch_w >= 2:
+            res_m = max(0.25, float(request.resolution_m))
+            dz_dy, dz_dx = np.gradient(patch_dtm, res_m, res_m)
+            slope = np.arctan(np.hypot(dz_dx, dz_dy))
+            aspect = np.arctan2(-dz_dx, dz_dy)
+            # NW sun (azimuth 315 deg, altitude 45 deg) for natural cartographic hillshade
+            az_rad = np.radians(315.0)
+            alt_rad = np.radians(45.0)
+            hs = (
+                np.sin(alt_rad) * np.cos(slope)
+                + np.cos(alt_rad) * np.sin(slope) * np.cos(az_rad - aspect)
+            )
+            hs_norm = np.clip(0.5 * (hs + 1.0) if np.min(hs) < 0 else hs, 0.0, 1.0)
+            if visual_clip_mask is not None and np.any(visual_clip_mask):
+                dtm_vals = patch_dtm[visual_clip_mask]
+            else:
+                dtm_vals = patch_dtm
+            e_min = float(np.min(dtm_vals))
+            e_max = float(np.max(dtm_vals))
+            e_span = max(1.0, e_max - e_min)
+            elev_norm = np.clip((patch_dtm - e_min) / e_span, 0.0, 1.0)
+            rel_val = 0.65 * hs_norm + 0.35 * elev_norm
+            geology_u8 = np.clip(np.round(rel_val * 254.0), 0, 254).astype(np.uint8)
+        else:
+            geology_u8 = np.full((patch_h, patch_w), 128, dtype=np.uint8)
+        if visual_clip_mask is not None:
+            geology_u8[~visual_clip_mask] = 255
+        geology_u8_b64 = base64.b64encode(geology_u8.tobytes()).decode("ascii")
 
         # 9. Compute spatial daily solar potential map across the Shadow Box when context_bbox is active
         solar_potential: Optional[SolarPotentialSummary] = None
@@ -1655,5 +1688,6 @@ class SimulationOrchestrator:
             night_mask=encoded_night_mask,
             night_canopy_mask=encoded_night_canopy_mask,
             chm_base64=chm_base64,
+            geology_u8_b64=geology_u8_b64,
             solar_potential=solar_potential,
         )

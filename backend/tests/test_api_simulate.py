@@ -808,6 +808,11 @@ async def test_simulate_solar_potential_with_shadow_box():
         assert np.all(dif_arr[inside] <= 100)
         assert int(np.max(pot_arr[inside])) > 50
 
+        geo_arr = np.frombuffer(base64.b64decode(body["geology_u8_b64"]), dtype=np.uint8)
+        assert geo_arr.size == n_pixels
+        assert np.all(geo_arr[outside] == 255)
+        assert np.all(geo_arr[inside] <= 254)
+
 
 
 

@@ -355,6 +355,10 @@ class SimulateResponse(BaseModel):
     night_mask: Optional[str] = Field(default=None, description="Base64 bitmask for nighttime frames (shaded inside shape, transparent outside)")
     night_canopy_mask: Optional[str] = Field(default=None, description="Base64 bitmask for nighttime frames for canopy layer")
     chm_base64: Optional[str] = Field(default=None, description="Base64 encoded uint8 Canopy Height Model array in 0.5m units for the patch")
+    geology_u8_b64: Optional[str] = Field(
+        default=None,
+        description="Base64 encoded uint8 geology/bare-earth shaded relief grid (0..254, 255=outside Shadow Box)"
+    )
     solar_potential: Optional[SolarPotentialSummary] = Field(
         default=None,
         description="Spatial daily solar potential heatmap (0..100) across the Shadow Box when context_bbox is active"
