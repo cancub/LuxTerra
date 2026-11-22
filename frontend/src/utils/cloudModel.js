@@ -13,6 +13,9 @@ import { base64ToBytes } from './maskDecoder.js';
 export const CLOUD_GHI_COEFF = 0.82;
 export const CLOUD_GHI_EXP = 2.4;
 export const CLOUD_BEAM_EXP = 1.8;
+// Hay-Davies anisotropic split: 20% of cloud-scattered beam is redirected wide-angle
+// into the overhead isotropic sky dome; 80% remains circumsolar along the solar direction.
+export const CLOUD_DOME_SCATTER_EFF = 0.20;
 
 export const CLOUD_LEVELS = [
   {
@@ -99,7 +102,7 @@ function trapezoidKwh(values, stepMinutes) {
 export function computeTimestepCloudScales(metric, cloudCover) {
   const c = clampCloudCover(cloudCover);
   if (c <= 0.0) {
-    return { dirScale: 1.0, difScale: 1.0 };
+    return { dirScale: 1.0, difScale: 1.0, isoDifScale: 1.0, circumDifScale: 0.0 };
   }
   const tGhi = cloudGhiTransmittance(c);
   const kDir = cloudDirectTransmittance(c);
@@ -109,14 +112,18 @@ export function computeTimestepCloudScales(metric, cloudCover) {
   if (dniCs > 1e-6 || dhiCs > 1e-6) {
     const elRad = ((Number(metric?.solar_elevation_deg) || 0.0) * Math.PI) / 180.0;
     const sinEl = Math.max(0.0, Math.sin(elRad));
-    const ghiCs = dniCs * sinEl + dhiCs;
-    const dniC = dniCs * kDir;
-    const dhiC = Math.max(0.0, ghiCs * tGhi - dniC * sinEl);
+    const bhiCs = dniCs * sinEl;
+    const deltaCloud = Math.max(0.0, bhiCs * (tGhi - kDir));
+    const dhiIso = dhiCs * tGhi + CLOUD_DOME_SCATTER_EFF * deltaCloud;
+    const dhiCircum = (1.0 - CLOUD_DOME_SCATTER_EFF) * deltaCloud;
+    const dhiC = dhiIso + dhiCircum;
     const difScale = dhiCs > 1e-6 ? dhiC / dhiCs : tGhi;
-    return { dirScale: kDir, difScale };
+    const isoDifScale = dhiCs > 1e-6 ? dhiIso / dhiCs : tGhi;
+    const circumDifScale = dhiCs > 1e-6 ? dhiCircum / dhiCs : 0.0;
+    return { dirScale: kDir, difScale, isoDifScale, circumDifScale };
   }
 
-  return { dirScale: kDir, difScale: tGhi };
+  return { dirScale: kDir, difScale: tGhi, isoDifScale: tGhi, circumDifScale: 0.0 };
 }
 
 /**
@@ -153,16 +160,18 @@ export function applyCloudCoverToSimulation(simData, cloudCover) {
       return m;
     }
 
-    const { dirScale, difScale } = computeTimestepCloudScales(m, c);
+    const { dirScale, isoDifScale, circumDifScale } = computeTimestepCloudScales(m, c);
     const baseIncident = m.incident_power_kw || 0.0;
     const baseDiffuse = m.diffuse_power_kw || 0.0;
     const baseGeoLoss = m.geological_loss_kw || 0.0;
     const baseCanopyLoss = m.canopy_loss_kw || 0.0;
     const baseSelfLoss = m.self_shading_loss_kw || 0.0;
     const baseDirectReaching = Math.max(0.0, (m.power_kw || 0.0) - baseDiffuse);
+    const dirTransmittance = baseIncident > 1e-6 ? Math.min(1.0, Math.max(0.0, baseDirectReaching / baseIncident)) : 1.0;
+    const effectiveDifScale = isoDifScale + dirTransmittance * circumDifScale;
 
     const incidentKw = Math.round(baseIncident * dirScale * 1000) / 1000;
-    const diffuseKw = Math.round(baseDiffuse * difScale * 1000) / 1000;
+    const diffuseKw = Math.round(baseDiffuse * effectiveDifScale * 1000) / 1000;
     const geoLossKw = Math.round(baseGeoLoss * dirScale * 1000) / 1000;
     const canopyLossKw = Math.round(baseCanopyLoss * dirScale * 1000) / 1000;
     const selfLossKw = Math.round(baseSelfLoss * dirScale * 1000) / 1000;
@@ -255,10 +264,14 @@ export function computeCloudWeightedSolarPotential(solarPotential, cloudCover = 
     return solarPotential._basePotentialBytes || directBytes;
   }
 
-  const dirEff = csDirect * cloudDirectTransmittance(c);
-  const difEff = Math.max(0.0, csGhi * cloudGhiTransmittance(c) - dirEff);
-  const wDir = dirEff / csGhi;
-  const wDif = difEff / csGhi;
+  const tGhi = cloudGhiTransmittance(c);
+  const kDir = cloudDirectTransmittance(c);
+  const bhiBeam = csDirect * kDir;
+  const deltaCloud = Math.max(0.0, csDirect * (tGhi - kDir));
+  const dhiCircum = (1.0 - CLOUD_DOME_SCATTER_EFF) * deltaCloud;
+  const dhiIso = csDiffuse * tGhi + CLOUD_DOME_SCATTER_EFF * deltaCloud;
+  const wDir = (bhiBeam + dhiCircum) / csGhi;
+  const wDif = dhiIso / csGhi;
 
   const n = directBytes.length;
   const out = new Uint8Array(n);

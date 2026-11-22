@@ -109,19 +109,24 @@ test('SOLAR_POTENTIAL_LUT and SOLAR_POTENTIAL_COLORBLIND_LUT map 0->blue, 100->r
   assert.ok(Math.abs(r50 - g50) < 20 && Math.abs(g50 - b50) < 20, 'colorblind midpoint must be neutral');
 
   // Cloud cover re-weighting scales relative to 0% cloud-cover clear-sky GHI (T_GHI(1.0) = 0.18)
+  // with Hay-Davies anisotropic split (80% circumsolar directional, 20% isotropic dome)
   const sp = {
     direct_ratio_u8_b64: Buffer.from([100, 0, 255]).toString('base64'),
-    diffuse_svf_u8_b64: Buffer.from([50, 80, 255]).toString('base64'),
-    potential_u8_b64: Buffer.from([90, 16, 255]).toString('base64'),
+    diffuse_svf_u8_b64: Buffer.from([100, 80, 255]).toString('base64'),
+    potential_u8_b64: Buffer.from([100, 16, 255]).toString('base64'),
     clear_sky_direct_wh_m2: 6000,
     clear_sky_diffuse_wh_m2: 1500
   };
   const clearGrid = computeCloudWeightedSolarPotential(sp, 0.0);
+  const partlyGrid = computeCloudWeightedSolarPotential(sp, 0.5);
   const overcastGrid = computeCloudWeightedSolarPotential(sp, 1.0);
-  assert.equal(clearGrid[0], 90);
+  assert.equal(clearGrid[0], 100);
   assert.equal(clearGrid[1], 16);
   assert.equal(clearGrid[2], 255);
-  assert.equal(overcastGrid[0], 9);  // 0.18 * 50% SVF = 9
-  assert.equal(overcastGrid[1], 14); // round(0.18 * 80%) = 14
+  // Shaded pixel (direct=0, svf=80) gets only a modest isotropic dome boost at 50% clouds (16 -> 21, not 45+)
+  assert.equal(partlyGrid[1], 21);
+  // Unshaded pixel (direct=100, svf=100) at 100% overcast drops to 18% of clear-sky GHI; shaded pixel drops to 5
+  assert.equal(overcastGrid[0], 18);
+  assert.equal(overcastGrid[1], 5);
   assert.equal(overcastGrid[2], 255);
 });

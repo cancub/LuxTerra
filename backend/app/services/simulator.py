@@ -29,6 +29,7 @@ from ..interfaces.occlusion_engine import OcclusionEngine
 from .elevation.geo_utils import transform_geometry, get_transformer
 from .serializer import encode_masks_batch, encode_mask_bitmask
 from .solar.phenology import calculate_canopy_transmittance
+from .solar.cloud_model import decompose_anisotropic_cloud_irradiance
 from ..telemetry import set_active_span_attributes, with_span
 from .occlusion.ray_math import compute_canopy_transmittance_grid, quantize_canopy_shade_levels
 from .pv.packing_engine import PVPackingEngine
@@ -1505,13 +1506,17 @@ class SimulationOrchestrator:
 
                 diffuse_svf_grid = np.clip(svf_grid, 0.0, 1.0).astype(np.float32)
 
-                bhi_eff = np.array([ir.dni_w_m2 for ir in daylight_irradiance], dtype=np.float32) * sin_elev_arr
-                dhi_eff = np.array([ir.dhi_w_m2 for ir in daylight_irradiance], dtype=np.float32)
-                eff_direct_sum = float(np.sum(bhi_eff))
-                eff_diffuse_sum = float(np.sum(dhi_eff))
+                bhi_beam, dhi_circum, dhi_iso = decompose_anisotropic_cloud_irradiance(
+                    [ir.dni_w_m2 for ir in cs_irradiance],
+                    [ir.dhi_w_m2 for ir in cs_irradiance],
+                    [a.elevation_deg for a in daylight_angles],
+                    request.cloud_cover,
+                )
+                eff_directional_sum = float(np.sum(bhi_beam + dhi_circum))
+                eff_isotropic_sum = float(np.sum(dhi_iso))
                 cs_total = max(1e-6, total_bhi_cs + float(np.sum(dhi_cs)))
                 potential_grid = np.clip(
-                    (eff_direct_sum * direct_ratio_grid + eff_diffuse_sum * diffuse_svf_grid) / cs_total,
+                    (eff_directional_sum * direct_ratio_grid + eff_isotropic_sum * diffuse_svf_grid) / cs_total,
                     0.0,
                     1.0,
                 )

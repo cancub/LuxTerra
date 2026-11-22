@@ -11,6 +11,7 @@ from backend.app.services.solar.cloud_model import (
     apply_cloud_cover_to_irradiance,
     cloud_direct_transmittance,
     cloud_ghi_transmittance,
+    decompose_anisotropic_cloud_irradiance,
 )
 
 
@@ -38,6 +39,14 @@ def test_cloud_model_boundary_and_diffuse_enhancement():
     assert dni100[0] == 0.0
     assert cloud_direct_transmittance(1.0) == 0.0
     assert np.allclose(dhi100, ghi_cs * 0.18)
+
+    # Hay-Davies anisotropic split: circumsolar + isotropic dome equals total cloudy GHI,
+    # while isotropic dome alone gives a modest (< 2x) boost at 50% clouds and drops at 100% clouds.
+    bhi_b50, dhi_c50, dhi_iso50 = decompose_anisotropic_cloud_irradiance(dni_cs, dhi_cs, elev, 0.5)
+    assert np.allclose(bhi_b50 + dhi_c50 + dhi_iso50, ghi_cs * cloud_ghi_transmittance(0.5))
+    assert dhi_cs[0] < dhi_iso50[0] < dhi_cs[0] * 1.9
+    _, _, dhi_iso100 = decompose_anisotropic_cloud_irradiance(dni_cs, dhi_cs, elev, 1.0)
+    assert dhi_iso100[0] < dhi_cs[0]
 
 
 @pytest.mark.asyncio

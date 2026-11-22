@@ -23,6 +23,9 @@ import numpy as np
 CLOUD_GHI_COEFF: float = 0.82
 CLOUD_GHI_EXP: float = 2.4
 CLOUD_BEAM_EXP: float = 1.8
+# Hay-Davies anisotropic split: fraction of cloud-scattered beam redirected wide-angle
+# into the isotropic overhead sky dome (the remaining 80% is forward-scattered circumsolar).
+CLOUD_DOME_SCATTER_EFF: float = 0.20
 
 ArrayOrFloat = Union[float, np.ndarray]
 
@@ -71,3 +74,35 @@ def apply_cloud_cover_to_irradiance(
     ghi_c = ghi_cs * t_ghi
     dhi_c = np.maximum(0.0, ghi_c - dni_c * sin_el)
     return dni_c, dhi_c
+
+
+def decompose_anisotropic_cloud_irradiance(
+    dni_cs: ArrayOrFloat,
+    dhi_cs: ArrayOrFloat,
+    elevation_deg: ArrayOrFloat,
+    cloud_cover: float,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Hay-Davies anisotropic decomposition of horizontal irradiance under cloud cover c in [0, 1].
+    Returns (bhi_beam, dhi_circumsolar, dhi_isotropic_dome):
+      - bhi_beam + dhi_circumsolar travel from the solar direction (attenuated by directional shade)
+      - dhi_isotropic_dome enters from the upper sky hemisphere (scaled by local 3D SVF)
+      - bhi_beam + dhi_circumsolar + dhi_isotropic_dome == GHI_cs * T_GHI(c)
+    """
+    c = clamp_cloud_cover(cloud_cover)
+    dni_arr = np.asarray(dni_cs, dtype=np.float64)
+    dhi_arr = np.asarray(dhi_cs, dtype=np.float64)
+    elev_arr = np.asarray(elevation_deg, dtype=np.float64)
+    sin_el = np.maximum(0.0, np.sin(np.radians(elev_arr)))
+    bhi_cs = dni_arr * sin_el
+    if c <= 0.0:
+        return bhi_cs, np.zeros_like(bhi_cs), dhi_arr
+
+    t_ghi = cloud_ghi_transmittance(c)
+    k_dir = cloud_direct_transmittance(c)
+
+    bhi_beam = bhi_cs * k_dir
+    delta_cloud = np.maximum(0.0, bhi_cs * (t_ghi - k_dir))
+    dhi_iso = dhi_arr * t_ghi + CLOUD_DOME_SCATTER_EFF * delta_cloud
+    dhi_circum = (1.0 - CLOUD_DOME_SCATTER_EFF) * delta_cloud
+    return bhi_beam, dhi_circum, dhi_iso

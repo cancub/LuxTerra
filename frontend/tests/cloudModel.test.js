@@ -72,4 +72,32 @@ test('applyCloudCoverToSimulation preserves clear sky, enhances diffuse at 50%, 
   assert.equal(sim100.timeseries[0].is_diffuse_only, true);
   assert.ok(sim100.timeseries[0].power_kw > 0.0);
   assert.ok(sim100.daily_summary.total_daily_kwh < sim50.daily_summary.total_daily_kwh);
+
+  // Fully tree-shaded winter clearing (100% direct beam blocked) gets only the modest (~1.5x)
+  // isotropic sky-dome diffuse boost at 50% clouds (blocking circumsolar halo) and drops below clear-sky at 100% clouds
+  const shadedWinterSim = {
+    metadata: { time_step_minutes: 60, cloud_cover: 0.0 },
+    daily_summary: { total_daily_kwh: 1.2, unshaded_daily_kwh: 15.5, peak_power_kw: 1.2 },
+    timeseries: [
+      {
+        timestamp: '2026-12-21T12:00:00-05:00',
+        solar_elevation_deg: 20.4,
+        dni_w_m2: 750.0,
+        dhi_w_m2: 48.0,
+        incident_power_kw: 14.3,
+        diffuse_power_kw: 1.2,
+        geological_loss_kw: 1.9,
+        canopy_loss_kw: 12.4,
+        self_shading_loss_kw: 0.0,
+        unshaded_power_kw: 15.5,
+        power_kw: 1.2,
+        is_daylight: true,
+        is_diffuse_only: false,
+      },
+    ],
+  };
+  const winter50 = applyCloudCoverToSimulation(shadedWinterSim, 0.5);
+  const winter100 = applyCloudCoverToSimulation(shadedWinterSim, 1.0);
+  assert.ok(winter50.timeseries[0].power_kw > 1.2 && winter50.timeseries[0].power_kw < 2.1);
+  assert.ok(winter100.timeseries[0].power_kw < 1.2);
 });
