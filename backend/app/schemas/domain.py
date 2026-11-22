@@ -4,7 +4,7 @@ Domain models and validation schemas for LuxTerra solar and occlusion simulation
 
 from enum import Enum
 import math
-from typing import Optional, List, Any
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field, model_validator
 
 from ..config import config
@@ -125,6 +125,19 @@ class PVTableGeometry(BaseModel):
     )
 
 
+class CloudOptimalTiltEntry(BaseModel):
+    """
+    Optimal per-row panel tilt schedule at a specific cloud cover fraction (0.0..1.0).
+    """
+    cloud_cover: float = Field(..., ge=0.0, le=1.0, description="Cloud cover checkpoint in [0, 1]")
+    row_tilts: Dict[int, float] = Field(default_factory=dict, description="Optimal tilt angle (deg) keyed by row_index")
+    avg_tilt_deg: float = Field(..., description="Panel-weighted mean optimal tilt angle in degrees")
+    diffuse_gain_factor: float = Field(
+        default=1.0,
+        description="Relative diffuse sky-view capture gain at these tilts vs 0% clear-sky tilts"
+    )
+
+
 class PVLayoutResult(BaseModel):
     """
     Maximal distribution layout of standard solar panels within target boundary.
@@ -139,4 +152,8 @@ class PVLayoutResult(BaseModel):
     inter_row_gap_m: float = Field(..., description="Free ground clearance gap between rows in meters")
     physical_gcr: float = Field(..., description="Actual Ground Coverage Ratio (total panel area / site area)")
     tables: List[PVTableGeometry] = Field(default_factory=list, description="List of individual table geometries")
+    cloud_optimal_tilts: Optional[List[CloudOptimalTiltEntry]] = Field(
+        default=None,
+        description="Precomputed optimal row tilt schedule across cloud cover checkpoints 0.0..1.0"
+    )
 

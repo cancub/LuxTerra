@@ -87,3 +87,40 @@ async def test_simulate_api_respects_cloud_cover():
             assert m["incident_power_kw"] == 0.0
             assert m["geological_loss_kw"] == 0.0
             assert m["canopy_loss_kw"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_simulate_ground_mount_cloud_optimal_tilts_schedule():
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        poly = [
+            [-73.6180, 45.5030],
+            [-73.6172, 45.5030],
+            [-73.6172, 45.5036],
+            [-73.6180, 45.5036],
+            [-73.6180, 45.5030],
+        ]
+        res = await client.post("/api/simulate", json={
+            "bbox": {
+                "min_lon": -73.6180,
+                "min_lat": 45.5030,
+                "max_lon": -73.6172,
+                "max_lat": 45.5036,
+            },
+            "polygon": poly,
+            "date": "2026-06-21",
+            "time_step_minutes": 60,
+            "deployment_mode": "ground_mount",
+        })
+        assert res.status_code == 200
+        layout = res.json()["layout"]
+        assert layout is not None
+        schedule = layout["cloud_optimal_tilts"]
+        assert isinstance(schedule, list)
+        assert len(schedule) == 11
+        assert schedule[0]["cloud_cover"] == 0.0
+        assert schedule[-1]["cloud_cover"] == 1.0
+        # Overcast optimal tilt flattens toward horizontal relative to clear-sky optimal tilt
+        assert schedule[-1]["avg_tilt_deg"] < schedule[0]["avg_tilt_deg"]
+        assert schedule[-1]["diffuse_gain_factor"] >= 1.0
+

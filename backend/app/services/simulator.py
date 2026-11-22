@@ -21,7 +21,7 @@ from ..schemas.simulate import (
     TimestepMetric,
     SolarPotentialSummary,
 )
-from ..schemas.domain import PVConfig, DeploymentMode
+from ..schemas.domain import PVConfig, DeploymentMode, CloudOptimalTiltEntry
 from ..constants import DEFAULT_TIMEZONE
 from ..interfaces.elevation_source import ElevationProvider
 from ..interfaces.solar_engine import SolarEngine
@@ -29,7 +29,11 @@ from ..interfaces.occlusion_engine import OcclusionEngine
 from .elevation.geo_utils import transform_geometry, get_transformer
 from .serializer import encode_masks_batch, encode_mask_bitmask
 from .solar.phenology import calculate_canopy_transmittance
-from .solar.cloud_model import decompose_anisotropic_cloud_irradiance
+from .solar.cloud_model import (
+    cloud_direct_transmittance,
+    cloud_ghi_transmittance,
+    decompose_anisotropic_cloud_irradiance,
+)
 from ..telemetry import set_active_span_attributes, with_span
 from .occlusion.ray_math import compute_canopy_transmittance_grid, quantize_canopy_shade_levels
 from .pv.packing_engine import PVPackingEngine
@@ -142,20 +146,25 @@ def _optimize_row_tilts(
     daylight_canopy_transmittance: list,
     has_canopy: bool,
     canopy_transmittance: float,
-) -> dict:
+    clear_sky_irradiance: Optional[list] = None,
+    return_cloud_schedule: bool = False,
+):
     """
     Optimize panel tilt per row (south-to-north) against full-day energy including
     terrain/canopy shading, row-to-row self-shading, and diffuse sky-view factor.
-    Returns {row_index: optimal_tilt_deg}.
+    Returns {row_index: optimal_tilt_deg}, or (row_tilts, cloud_optimal_tilts) when
+    return_cloud_schedule=True.
     """
     if not distinct_rows or not daylight_angles or not daylight_irradiance or not discrete_modules:
-        return {r: 30.0 for r in distinct_rows}
+        fallback = {r: 30.0 for r in distinct_rows}
+        return (fallback, []) if return_cloud_schedule else fallback
 
+    base_irr = clear_sky_irradiance if clear_sky_irradiance is not None else daylight_irradiance
     az_arr = np.array([a.azimuth_deg for a in daylight_angles], dtype=np.float64)
     el_arr = np.array([a.elevation_deg for a in daylight_angles], dtype=np.float64)
     zen_arr = np.array([a.zenith_deg for a in daylight_angles], dtype=np.float64)
-    dni_arr = np.array([ir.dni_w_m2 for ir in daylight_irradiance], dtype=np.float64)
-    dhi_arr = np.array([ir.dhi_w_m2 for ir in daylight_irradiance], dtype=np.float64)
+    dni_arr = np.array([ir.dni_w_m2 for ir in base_irr], dtype=np.float64)
+    dhi_arr = np.array([ir.dhi_w_m2 for ir in base_irr], dtype=np.float64)
 
     n_t = len(daylight_angles)
     az_delta_rad = np.radians(az_arr - 180.0)
@@ -264,27 +273,26 @@ def _optimize_row_tilts(
 
     _poa_cache = {}
     _rack_cache = {}
+    _comp_cache = {}
 
-    def _get_poa(theta_deg: float):
-        cached = _poa_cache.get(theta_deg)
+    def _get_poa_dir(theta_deg: float):
+        key = round(theta_deg, 2)
+        cached = _poa_cache.get(key)
         if cached is None:
-            aoi = pvlib.irradiance.aoi(theta_deg, 180.0, zen_arr, az_arr)
+            aoi = pvlib.irradiance.aoi(key, 180.0, zen_arr, az_arr)
             cos_aoi = np.maximum(0.0, np.cos(np.radians(aoi)))
-            poa_dir = dni_arr * cos_aoi
-            tilt_rad = np.radians(theta_deg)
-            poa_dif_sum = float(np.sum(dhi_arr * 0.5 * (1.0 + np.cos(tilt_rad))))
-            cached = (poa_dir, poa_dif_sum)
-            _poa_cache[theta_deg] = cached
+            cached = dni_arr * cos_aoi
+            _poa_cache[key] = cached
         return cached
 
     def _get_rack_factors(theta_deg: float, south_tilt_deg: Optional[float]):
         if south_tilt_deg is None:
             return 0.0, 0.0, 0.0, 0.0
-        key = (theta_deg, south_tilt_deg)
+        key = (round(theta_deg, 2), round(south_tilt_deg, 2))
         cached = _rack_cache.get(key)
         if cached is None:
-            tilt_rad = np.radians(theta_deg)
-            south_rad = np.radians(south_tilt_deg)
+            tilt_rad = np.radians(key[0])
+            south_rad = np.radians(key[1])
             d_gap = row_pitch_m - 0.5 * slant_h * (np.cos(south_rad) + np.cos(tilt_rad))
             h_rise = slant_h * np.sin(south_rad)
             s_y = h_rise * inv_tan_alpha_p
@@ -303,12 +311,19 @@ def _optimize_row_tilts(
             _rack_cache[key] = cached
         return cached
 
-    def eval_row_energy(r_idx: int, theta_deg: float, south_tilt_deg: Optional[float]) -> float:
+    def _get_row_components(r_idx: int, theta_deg: float, south_tilt_deg: Optional[float]):
+        t_key = round(theta_deg, 2)
+        s_key = None if south_tilt_deg is None else round(south_tilt_deg, 2)
+        ckey = (r_idx, t_key, s_key)
+        cached = _comp_cache.get(ckey)
+        if cached is not None:
+            return cached
+
         agg = row_agg.get(r_idx)
         if agg is None:
-            return 0.0
-        poa_dir, poa_dif_sum = _get_poa(theta_deg)
-        bot_lo_f, bot_hi_f, top_lo_f, top_hi_f = _get_rack_factors(theta_deg, south_tilt_deg)
+            return (0.0, 0.0)
+        poa_dir = _get_poa_dir(t_key)
+        bot_lo_f, bot_hi_f, top_lo_f, top_hi_f = _get_rack_factors(t_key, s_key)
 
         dir_e = float(
             np.sum(
@@ -321,7 +336,8 @@ def _optimize_row_tilts(
             )
         )
 
-        dif_e = 0.0
+        tilt_sky_factor = 0.5 * (1.0 + float(np.cos(np.radians(t_key))))
+        svf_sum = 0.0
         for is_top, has_obs, svf_arr in (
             (False, True, agg["svf_bot_obs"]),
             (False, False, agg["svf_bot_free"]),
@@ -333,82 +349,155 @@ def _optimize_row_tilts(
             r_svf = calculate_module_rack_sky_view_factor(
                 row_pitch_m=row_pitch_m,
                 slant_height_m=slant_h,
-                tilt_deg=theta_deg,
+                tilt_deg=t_key,
                 is_top_module=is_top,
                 has_south_obstruction=has_obs,
-                south_tilt_deg=south_tilt_deg
+                south_tilt_deg=s_key
             )
-            dif_e += poa_dif_sum * float(np.sum(np.clip(svf_arr * r_svf, 0.05, 1.0)))
+            svf_sum += float(np.sum(np.clip(svf_arr * r_svf, 0.05, 1.0)))
 
-        return dir_e + dif_e
+        dif_geom = tilt_sky_factor * svf_sum
+        cached = (dir_e, dif_geom)
+        _comp_cache[ckey] = cached
+        return cached
 
-    # 1. Joint Global Optimization via Dynamic Programming (Viterbi) on 2-deg coarse grid (0..84 deg)
     coarse_grid = [float(t) for t in np.arange(0.0, 86.0, 2.0)]
     n_g = len(coarse_grid)
     n_r = len(distinct_rows)
 
-    dp = np.zeros((n_r, n_g), dtype=np.float64)
-    back = np.zeros((n_r, n_g), dtype=np.intp)
-
+    # Prebuild vectorized coarse (dir, dif) tables once across the 2-deg grid
+    coarse_dir_0 = np.zeros(n_g, dtype=np.float64)
+    coarse_dif_0 = np.zeros(n_g, dtype=np.float64)
     r0 = distinct_rows[0]
     for j, th in enumerate(coarse_grid):
-        dp[0, j] = eval_row_energy(r0, th, None)
+        coarse_dir_0[j], coarse_dif_0[j] = _get_row_components(r0, th, None)
 
+    coarse_step_tables = []
     for k in range(1, n_r):
         rk = distinct_rows[k]
         is_adjacent_south = (rk - distinct_rows[k - 1] == 1)
         if not is_adjacent_south:
-            best_i = int(np.argmax(dp[k - 1]))
-            prev_best = float(dp[k - 1, best_i])
+            d_vec = np.zeros(n_g, dtype=np.float64)
+            f_vec = np.zeros(n_g, dtype=np.float64)
             for j, th in enumerate(coarse_grid):
-                dp[k, j] = prev_best + eval_row_energy(rk, th, None)
-                back[k, j] = best_i
+                d_vec[j], f_vec[j] = _get_row_components(rk, th, None)
+            coarse_step_tables.append((False, d_vec, f_vec))
         else:
+            d_mat = np.zeros((n_g, n_g), dtype=np.float64)
+            f_mat = np.zeros((n_g, n_g), dtype=np.float64)
             for j, th in enumerate(coarse_grid):
-                best_val = -1.0
-                best_i = 0
                 for i, s_th in enumerate(coarse_grid):
-                    val = dp[k - 1, i] + eval_row_energy(rk, th, s_th)
-                    if val > best_val:
-                        best_val = val
-                        best_i = i
-                dp[k, j] = best_val
-                back[k, j] = best_i
+                    d_mat[j, i], f_mat[j, i] = _get_row_components(rk, th, s_th)
+            coarse_step_tables.append((True, d_mat, f_mat))
 
-    best_idx = int(np.argmax(dp[n_r - 1]))
-    opt_tilts = [0.0] * n_r
-    for k in range(n_r - 1, -1, -1):
-        opt_tilts[k] = coarse_grid[best_idx]
-        if k > 0:
-            best_idx = int(back[k, best_idx])
+    def _solve_for_weights(w_dir: float, w_dif: float):
+        dp = np.zeros((n_r, n_g), dtype=np.float64)
+        back = np.zeros((n_r, n_g), dtype=np.intp)
+        dp[0] = w_dir * coarse_dir_0 + w_dif * coarse_dif_0
 
-    # 2. Coordinate Refinement (2 passes, 0.2 deg step) maximizing total array energy
-    for _ in range(2):
+        for k in range(1, n_r):
+            is_adj, d_tab, f_tab = coarse_step_tables[k - 1]
+            e_tab = w_dir * d_tab + w_dif * f_tab
+            if not is_adj:
+                best_i = int(np.argmax(dp[k - 1]))
+                dp[k] = float(dp[k - 1, best_i]) + e_tab
+                back[k, :] = best_i
+            else:
+                scores = dp[k - 1][None, :] + e_tab  # (n_g, n_g)
+                best_i_arr = np.argmax(scores, axis=1)
+                back[k] = best_i_arr
+                dp[k] = scores[np.arange(n_g), best_i_arr]
+
+        best_idx = int(np.argmax(dp[n_r - 1]))
+        opt_tilts = [0.0] * n_r
+        for k in range(n_r - 1, -1, -1):
+            opt_tilts[k] = coarse_grid[best_idx]
+            if k > 0:
+                best_idx = int(back[k, best_idx])
+
+        # 2. Coordinate Refinement (2 passes, 0.2 deg step) maximizing total array energy
+        for _ in range(2):
+            for k in range(n_r):
+                rk = distinct_rows[k]
+                s_th = opt_tilts[k - 1] if (k > 0 and rk - distinct_rows[k - 1] == 1) else None
+                has_adj_north = (k + 1 < n_r and distinct_rows[k + 1] - rk == 1)
+                n_th = opt_tilts[k + 1] if has_adj_north else None
+                rk_next = distinct_rows[k + 1] if has_adj_north else None
+
+                fine_lo = max(0.0, opt_tilts[k] - 2.0)
+                fine_hi = min(85.0, opt_tilts[k] + 2.0)
+                fine_grid = np.arange(fine_lo, fine_hi + 0.05, 0.2)
+
+                best_t = opt_tilts[k]
+                best_e = -1.0
+                for t_cand in fine_grid:
+                    tc = float(t_cand)
+                    d1, f1 = _get_row_components(rk, tc, s_th)
+                    e_pair = w_dir * d1 + w_dif * f1
+                    if rk_next is not None and n_th is not None:
+                        d2, f2 = _get_row_components(rk_next, n_th, tc)
+                        e_pair += w_dir * d2 + w_dif * f2
+                    if e_pair > best_e:
+                        best_e = e_pair
+                        best_t = tc
+                opt_tilts[k] = best_t
+
+        solved_tilts = {distinct_rows[k]: round(opt_tilts[k], 1) for k in range(n_r)}
+        total_dif_geom = 0.0
         for k in range(n_r):
             rk = distinct_rows[k]
-            s_th = opt_tilts[k - 1] if (k > 0 and rk - distinct_rows[k - 1] == 1) else None
-            has_adj_north = (k + 1 < n_r and distinct_rows[k + 1] - rk == 1)
-            n_th = opt_tilts[k + 1] if has_adj_north else None
-            rk_next = distinct_rows[k + 1] if has_adj_north else None
+            s_th = solved_tilts[distinct_rows[k - 1]] if (k > 0 and rk - distinct_rows[k - 1] == 1) else None
+            _, fg = _get_row_components(rk, solved_tilts[rk], s_th)
+            total_dif_geom += fg
+        return solved_tilts, total_dif_geom
 
-            fine_lo = max(0.0, opt_tilts[k] - 2.0)
-            fine_hi = min(85.0, opt_tilts[k] + 2.0)
-            fine_grid = np.arange(fine_lo, fine_hi + 0.05, 0.2)
+    # Solve for the requested daylight_irradiance
+    if clear_sky_irradiance is not None and clear_sky_irradiance is not daylight_irradiance:
+        req_dni = np.array([ir.dni_w_m2 for ir in daylight_irradiance], dtype=np.float64)
+        req_dhi = np.array([ir.dhi_w_m2 for ir in daylight_irradiance], dtype=np.float64)
+        cs_dni_sum = float(np.sum(dni_arr))
+        w_dir_req = float(np.sum(req_dni)) / cs_dni_sum if cs_dni_sum > 1e-6 else 1.0
+        w_dif_req = float(np.sum(req_dhi))
+    else:
+        w_dir_req = 1.0
+        w_dif_req = float(np.sum(dhi_arr))
 
-            best_t = opt_tilts[k]
-            best_e = -1.0
-            for t_cand in fine_grid:
-                tc = float(t_cand)
-                e_pair = eval_row_energy(rk, tc, s_th)
-                if rk_next is not None and n_th is not None:
-                    e_pair += eval_row_energy(rk_next, n_th, tc)
-                if e_pair > best_e:
-                    best_e = e_pair
-                    best_t = tc
-            opt_tilts[k] = best_t
+    row_tilts, _ = _solve_for_weights(w_dir_req, w_dif_req)
+    if not return_cloud_schedule:
+        return row_tilts
 
-    row_tilts = {distinct_rows[k]: round(opt_tilts[k], 1) for k in range(n_r)}
-    return row_tilts
+    # Build 11-point cloud cover schedule (0.0, 0.1, ..., 1.0)
+    row_panel_counts = {
+        r_idx: sum((t.panel_count or 0) for t in tables_by_row.get(r_idx, []))
+        for r_idx in distinct_rows
+    }
+    total_panels_count = max(1, sum(row_panel_counts.values()))
+
+    cloud_schedule: List[CloudOptimalTiltEntry] = []
+    base_dif_geom_0 = None
+    for step_i in range(11):
+        c_val = round(step_i * 0.1, 1)
+        w_dir_c = cloud_direct_transmittance(c_val)
+        _, _, dhi_iso_c = decompose_anisotropic_cloud_irradiance(dni_arr, dhi_arr, el_arr, c_val)
+        w_dif_c = float(np.sum(dhi_iso_c))
+        if c_val == 0.0 and w_dir_req == 1.0:
+            c_tilts, c_dif_geom = _solve_for_weights(1.0, float(np.sum(dhi_arr)))
+        else:
+            c_tilts, c_dif_geom = _solve_for_weights(w_dir_c, w_dif_c)
+        if base_dif_geom_0 is None:
+            base_dif_geom_0 = max(1e-6, c_dif_geom)
+        avg_t = sum(c_tilts[r] * row_panel_counts.get(r, 0) for r in distinct_rows) / total_panels_count
+        gain = max(1.0, c_dif_geom / base_dif_geom_0)
+        cloud_schedule.append(
+            CloudOptimalTiltEntry(
+                cloud_cover=c_val,
+                row_tilts=c_tilts,
+                avg_tilt_deg=round(avg_t, 1),
+                diffuse_gain_factor=round(gain, 4),
+            )
+        )
+
+    return row_tilts, cloud_schedule
 
 
 class SimulationOrchestrator:
@@ -947,12 +1036,21 @@ class SimulationOrchestrator:
 
                 tbl.module_svf = table_svfs
 
-        # 5d. Optimize panel tilt per row against full-day real-world energy
+        # 5d. Optimize panel tilt per row against full-day real-world energy (plus 0..100% cloud cover schedule)
         row_tilts = {}
         south_tilt_by_row = {}
+        cs_irr_for_tilts = daylight_irradiance
+        if daylight_angles and request.cloud_cover > 0.0:
+            cs_irr_for_tilts = self.solar_engine.calculate_irradiance_series(
+                timestamps[daylight_indices],
+                center_lat,
+                center_lon,
+                daylight_angles,
+                altitude_m=median_elev,
+            )
         if use_discrete_panels and discrete_modules and daylight_angles and daylight_irradiance:
             with with_span("luxterra.simulation.tilt_optimization", {"module_count": len(discrete_modules)}):
-                row_tilts = _optimize_row_tilts(
+                row_tilts, cloud_optimal_tilts = _optimize_row_tilts(
                     layout=layout,
                     tables_by_row=tables_by_row,
                     distinct_rows=distinct_rows,
@@ -965,7 +1063,10 @@ class SimulationOrchestrator:
                     daylight_canopy_transmittance=daylight_canopy_transmittance,
                     has_canopy=has_canopy,
                     canopy_transmittance=transmittance.direct,
+                    clear_sky_irradiance=cs_irr_for_tilts,
+                    return_cloud_schedule=True,
                 )
+                layout.cloud_optimal_tilts = cloud_optimal_tilts
             for r_idx in distinct_rows:
                 south_tilt_by_row[r_idx] = row_tilts.get(r_idx - 1)
 
