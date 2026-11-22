@@ -5,8 +5,11 @@ import { ShadowCanvasLayer } from '../src/components/ShadowCanvasLayer.js';
 import {
   TERRAIN_SHADOW_WORD,
   CANOPY_SHADOW_WORD,
-  SUN_PIXEL_WORD
+  SUN_PIXEL_WORD,
+  SOLAR_POTENTIAL_LUT,
+  decodeSolarPotentialToImageData
 } from '../src/utils/maskDecoder.js';
+import { computeCloudWeightedSolarPotential } from '../src/utils/cloudModel.js';
 
 test('ShadowRenderer instantiates and manages offscreen canvas', () => {
   const renderer = new ShadowRenderer();
@@ -73,4 +76,40 @@ test('ShadowCanvasLayer toggles visibility and preserves state across layer atta
   layer.setVisible(true);
   assert.equal(layer.isVisible(), true);
   assert.equal(layoutProps['shadow-canvas-layer:visibility'], 'visible');
+});
+
+test('SOLAR_POTENTIAL_LUT and computeCloudWeightedSolarPotential map 0->blue, 100->red, 255->transparent', () => {
+  // 0 = deep blue (B > R), 100 = bright red (R > B), 255 = transparent (0)
+  const w0 = SOLAR_POTENTIAL_LUT[0];
+  const w100 = SOLAR_POTENTIAL_LUT[100];
+  assert.equal(SOLAR_POTENTIAL_LUT[255], 0);
+  const r0 = w0 & 0xFF;
+  const b0 = (w0 >>> 16) & 0xFF;
+  const r100 = w100 & 0xFF;
+  const b100 = (w100 >>> 16) & 0xFF;
+  assert.ok(b0 > r0, 'score 0 must be blue-dominant');
+  assert.ok(r100 > b100, 'score 100 must be red-dominant');
+
+  const imgData = decodeSolarPotentialToImageData(new Uint8Array([0, 50, 100, 255]), 2, 2);
+  const words = new Uint32Array(imgData.data.buffer);
+  assert.equal(words[0], w0);
+  assert.equal(words[2], w100);
+  assert.equal(words[3], 0);
+
+  // Cloud cover re-weighting shifts from direct-dominated at 0% clouds to pure diffuse SVF at 100% clouds
+  const sp = {
+    direct_ratio_u8_b64: Buffer.from([100, 0, 255]).toString('base64'),
+    diffuse_svf_u8_b64: Buffer.from([50, 80, 255]).toString('base64'),
+    potential_u8_b64: Buffer.from([90, 16, 255]).toString('base64'),
+    clear_sky_direct_wh_m2: 6000,
+    clear_sky_diffuse_wh_m2: 1500
+  };
+  const clearGrid = computeCloudWeightedSolarPotential(sp, 0.0);
+  const overcastGrid = computeCloudWeightedSolarPotential(sp, 1.0);
+  assert.equal(clearGrid[0], 90);
+  assert.equal(clearGrid[1], 16);
+  assert.equal(clearGrid[2], 255);
+  assert.equal(overcastGrid[0], 50);
+  assert.equal(overcastGrid[1], 80);
+  assert.equal(overcastGrid[2], 255);
 });

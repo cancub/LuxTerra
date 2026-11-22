@@ -25,6 +25,74 @@ export const CANOPY_SHADE_WORDS = [
 
 export const SUN_PIXEL_WORD = 0x00000000; // 100% transparent
 
+const POTENTIAL_STOPS = [
+  { p: 0, r: 30, g: 64, b: 175, a: 200 },   // Deep Blue (#1e40af)
+  { p: 25, r: 6, g: 182, b: 212, a: 200 },  // Cyan (#06b6d4)
+  { p: 50, r: 34, g: 197, b: 94, a: 200 },  // Green (#22c55e)
+  { p: 75, r: 250, g: 204, b: 21, a: 202 }, // Yellow/Amber (#facc15)
+  { p: 100, r: 239, g: 68, b: 68, a: 208 }, // Bright Red (#ef4444)
+];
+
+export const SOLAR_POTENTIAL_LUT = (() => {
+  const lut = new Uint32Array(256);
+  for (let v = 0; v <= 100; v++) {
+    let s0 = POTENTIAL_STOPS[0];
+    let s1 = POTENTIAL_STOPS[POTENTIAL_STOPS.length - 1];
+    for (let k = 0; k < POTENTIAL_STOPS.length - 1; k++) {
+      if (v >= POTENTIAL_STOPS[k].p && v <= POTENTIAL_STOPS[k + 1].p) {
+        s0 = POTENTIAL_STOPS[k];
+        s1 = POTENTIAL_STOPS[k + 1];
+        break;
+      }
+    }
+    const span = Math.max(1, s1.p - s0.p);
+    const t = (v - s0.p) / span;
+    const r = Math.round(s0.r + (s1.r - s0.r) * t);
+    const g = Math.round(s0.g + (s1.g - s0.g) * t);
+    const b = Math.round(s0.b + (s1.b - s0.b) * t);
+    const a = Math.round(s0.a + (s1.a - s0.a) * t);
+    lut[v] = rgbaWord(r, g, b, a);
+  }
+  for (let v = 101; v < 255; v++) {
+    lut[v] = lut[100];
+  }
+  lut[255] = SUN_PIXEL_WORD; // Outside context_polygon sentinel -> transparent
+  return lut;
+})();
+
+/**
+ * Decodes a 1-byte-per-pixel solar potential grid (0..100, 255=outside) into ImageData
+ * using the 0 (blue) -> 100 (red) SOLAR_POTENTIAL_LUT.
+ */
+export function decodeSolarPotentialToImageData(potentialBytes, rows, cols, ctx = null, scratchImageData = null) {
+  const totalPixels = rows * cols;
+  let imgData;
+  if (scratchImageData && scratchImageData.width === cols && scratchImageData.height === rows) {
+    imgData = scratchImageData;
+  } else if (ctx && typeof ctx.createImageData === 'function') {
+    imgData = ctx.createImageData(cols, rows);
+  } else if (typeof ImageData !== 'undefined') {
+    imgData = new ImageData(cols, rows);
+  } else {
+    imgData = {
+      width: cols,
+      height: rows,
+      data: new Uint8ClampedArray(totalPixels * 4)
+    };
+  }
+
+  const bytes = typeof potentialBytes === 'string' ? base64ToBytes(potentialBytes) : potentialBytes;
+  const data32 = new Uint32Array(imgData.data.buffer);
+  const len = Math.min(totalPixels, bytes ? bytes.length : 0);
+  for (let i = 0; i < len; i++) {
+    data32[i] = SOLAR_POTENTIAL_LUT[bytes[i]];
+  }
+  for (let i = len; i < totalPixels; i++) {
+    data32[i] = SUN_PIXEL_WORD;
+  }
+  return imgData;
+}
+
 /**
  * Decodes a Base64 string into a Uint8Array byte buffer.
  * Compatible with both Browser (atob) and Node (Buffer).

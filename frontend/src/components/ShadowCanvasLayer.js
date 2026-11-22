@@ -195,6 +195,15 @@ export class ShadowCanvasLayer {
     }
   }
 
+  renderSolarPotential(potentialBytes, rows, cols) {
+    if (!potentialBytes || rows <= 0 || cols <= 0) {
+      this.clear();
+      return;
+    }
+    this.shadowRenderer.renderSolarPotential(potentialBytes, rows, cols);
+    this._flushCanvasToMap();
+  }
+
   clear() {
     this.shadowRenderer.clear();
     this._flushCanvasToMap();

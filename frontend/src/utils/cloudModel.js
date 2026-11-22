@@ -8,6 +8,8 @@
  *   DHI(c)   = max(0, GHI_cs * T_GHI(c) - DNI(c) * sin(elevation))
  */
 
+import { base64ToBytes } from './maskDecoder.js';
+
 export const CLOUD_GHI_COEFF = 0.82;
 export const CLOUD_GHI_EXP = 2.4;
 export const CLOUD_BEAM_EXP = 1.8;
@@ -220,4 +222,55 @@ export function applyCloudCoverToSimulation(simData, cloudCover) {
     daily_summary: dailySummary,
     timeseries,
   };
+}
+
+/**
+ * Re-weights the spatial daily solar potential grid (0..100, 255=outside)
+ * instantaneously for a given cloudCover in [0, 1].
+ */
+export function computeCloudWeightedSolarPotential(solarPotential, cloudCover = 0.0) {
+  if (!solarPotential) return null;
+  if (!solarPotential._directBytes && solarPotential.direct_ratio_u8_b64) {
+    solarPotential._directBytes = base64ToBytes(solarPotential.direct_ratio_u8_b64);
+  }
+  if (!solarPotential._diffuseBytes && solarPotential.diffuse_svf_u8_b64) {
+    solarPotential._diffuseBytes = base64ToBytes(solarPotential.diffuse_svf_u8_b64);
+  }
+  if (!solarPotential._basePotentialBytes && solarPotential.potential_u8_b64) {
+    solarPotential._basePotentialBytes = base64ToBytes(solarPotential.potential_u8_b64);
+  }
+
+  const c = clampCloudCover(cloudCover);
+  const directBytes = solarPotential._directBytes;
+  const diffuseBytes = solarPotential._diffuseBytes;
+  if (!directBytes || !diffuseBytes || directBytes.length !== diffuseBytes.length) {
+    return solarPotential._basePotentialBytes || null;
+  }
+
+  const csDirect = Math.max(0.0, Number(solarPotential.clear_sky_direct_wh_m2) || 0.0);
+  const csDiffuse = Math.max(0.0, Number(solarPotential.clear_sky_diffuse_wh_m2) || 0.0);
+  const csGhi = csDirect + csDiffuse;
+  if (csGhi <= 1e-6) {
+    return solarPotential._basePotentialBytes || directBytes;
+  }
+
+  const dirEff = csDirect * cloudDirectTransmittance(c);
+  const difEff = Math.max(0.0, csGhi * cloudGhiTransmittance(c) - dirEff);
+  const totEff = Math.max(1e-6, dirEff + difEff);
+  const wDir = dirEff / totEff;
+  const wDif = difEff / totEff;
+
+  const n = directBytes.length;
+  const out = new Uint8Array(n);
+  for (let i = 0; i < n; i++) {
+    const dVal = directBytes[i];
+    const sVal = diffuseBytes[i];
+    if (dVal === 255 || sVal === 255) {
+      out[i] = 255;
+    } else {
+      const score = Math.round(wDir * dVal + wDif * sVal);
+      out[i] = score < 0 ? 0 : score > 100 ? 100 : score;
+    }
+  }
+  return out;
 }

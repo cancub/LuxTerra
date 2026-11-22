@@ -6,6 +6,7 @@
 import {
   decodeBitmaskToImageData,
   decodeDualBitmasksToImageData,
+  decodeSolarPotentialToImageData,
   TERRAIN_SHADOW_WORD
 } from '../utils/maskDecoder.js';
 
@@ -145,6 +146,34 @@ export class ShadowRenderer {
     this.lastDecodedMasks = null;
 
     return this.canvas;
+  }
+
+  /**
+   * Renders a daily solar potential heatmap (0=blue -> 100=red, 255=transparent) onto the canvas.
+   */
+  renderSolarPotential(potentialBytes, rows, cols) {
+    if (!potentialBytes || rows <= 0 || cols <= 0) {
+      this.clear();
+      return this.canvas;
+    }
+
+    if (this.canvas) {
+      if (this.canvas.width !== cols || this.canvas.height !== rows) {
+        this.canvas.width = cols;
+        this.canvas.height = rows;
+        this.rows = rows;
+        this.cols = cols;
+      }
+    }
+
+    const scratchImg = this._getScratchImageData(rows, cols);
+    const imgData = decodeSolarPotentialToImageData(potentialBytes, rows, cols, this.ctx, scratchImg);
+    if (this.ctx) {
+      this.ctx.putImageData(imgData, 0, 0);
+    }
+    this.currentMaskBase64 = '__SOLAR_POTENTIAL__';
+    this.currentCanopyBase64 = null;
+    return this.canvas || imgData;
   }
 
   /**
