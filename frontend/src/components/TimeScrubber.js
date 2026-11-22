@@ -4,6 +4,7 @@
  */
 
 import { DEFAULT_TIMEZONE } from '../utils/stateStorage.js';
+import { CLOUD_LEVELS, clampCloudCover, cloudGhiTransmittance, getCloudLevelInfo } from '../utils/cloudModel.js';
 
 const TORONTO_TIME_FMT = new Intl.DateTimeFormat('fr-CA', {
   timeZone: DEFAULT_TIMEZONE,
@@ -13,9 +14,12 @@ const TORONTO_TIME_FMT = new Intl.DateTimeFormat('fr-CA', {
 });
 
 export class TimeScrubber {
-  constructor(container, onTimeChange = () => {}) {
+  constructor(container, onTimeChange = () => {}, options = {}) {
     this.container = container;
     this.onTimeChange = onTimeChange;
+    this.onCloudCoverChange = options.onCloudCoverChange || (() => {});
+    this.onCloudCoverCommit = options.onCloudCoverCommit || (() => {});
+    this.cloudCover = clampCloudCover(options.initialCloudCover || 0.0);
     this.timeseries = [];
     this.dailySummary = null;
     this.currentIndex = 0;
@@ -55,6 +59,28 @@ export class TimeScrubber {
         <span>20:00</span>
         <span>24:00</span>
       </div>
+
+      <div class="cloud-cover-control">
+        <div class="cloud-cover-header">
+          <span class="cloud-cover-title">
+            <span class="cloud-active-icon"></span>
+            <span class="cloud-active-label">Clear Sky</span>
+            <span class="cloud-active-pct">0%</span>
+          </span>
+          <span class="cloud-transmittance-badge" title="Estimated clear-sky solar irradiance reaching the ground">100% sky</span>
+        </div>
+        <div class="cloud-slider-wrap">
+          <div class="cloud-slider-track"></div>
+          <input type="range" class="cloud-slider" min="0" max="100" step="1" value="${Math.round(this.cloudCover * 100)}" aria-label="Cloud cover percentage" />
+        </div>
+        <div class="cloud-indicators" role="group" aria-label="Cloud cover presets">
+          ${CLOUD_LEVELS.map((lvl) => `
+            <button type="button" class="cloud-indicator-btn" data-cloud-pct="${lvl.pct}" title="${lvl.label} (${lvl.pct}%)" aria-label="${lvl.label} (${lvl.pct}%)">
+              ${lvl.icon}
+            </button>
+          `).join('')}
+        </div>
+      </div>
     `;
 
     this.powerCurveMount = this.element.querySelector('.scrubber-power-curve-mount');
@@ -62,6 +88,28 @@ export class TimeScrubber {
     this.timeReadout = this.element.querySelector('.time-readout');
     this.slider = this.element.querySelector('.timeline-slider');
     this.skyTrack = this.element.querySelector('.sky-gradient-track');
+    this.cloudSlider = this.element.querySelector('.cloud-slider');
+    this.cloudActiveIcon = this.element.querySelector('.cloud-active-icon');
+    this.cloudActiveLabel = this.element.querySelector('.cloud-active-label');
+    this.cloudActivePct = this.element.querySelector('.cloud-active-pct');
+    this.cloudTransmittanceBadge = this.element.querySelector('.cloud-transmittance-badge');
+    this.cloudIndicatorBtns = Array.from(this.element.querySelectorAll('.cloud-indicator-btn'));
+
+    this.cloudSlider.addEventListener('input', (e) => {
+      const pct = parseInt(e.target.value, 10);
+      this.setCloudCover(pct / 100, true, false);
+    });
+    this.cloudSlider.addEventListener('change', (e) => {
+      const pct = parseInt(e.target.value, 10);
+      this.setCloudCover(pct / 100, false, true);
+    });
+    this.cloudIndicatorBtns.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const pct = parseInt(btn.dataset.cloudPct, 10);
+        this.setCloudCover(pct / 100, true, true);
+      });
+    });
+    this.updateCloudUI();
 
     this.slider.addEventListener('input', (e) => {
       this.currentIndex = parseInt(e.target.value, 10);
@@ -77,6 +125,7 @@ export class TimeScrubber {
         return; // Don't intercept when user is typing in an input
       }
       if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        if (!this.timeseries || this.timeseries.length === 0) return;
         e.preventDefault();
         const delta = e.key === 'ArrowRight' ? 1 : -1;
         this.setStep(this.currentIndex + delta);
@@ -162,6 +211,51 @@ export class TimeScrubber {
     this.updateDisplay();
     if (this.timeseries[index]) {
       this.onTimeChange(index, this.timeseries[index]);
+    }
+  }
+
+  getCloudCover() {
+    return this.cloudCover;
+  }
+
+  setCloudCover(fraction, notifyChange = false, notifyCommit = false) {
+    this.cloudCover = clampCloudCover(fraction);
+    if (this.cloudSlider) {
+      this.cloudSlider.value = String(Math.round(this.cloudCover * 100));
+    }
+    this.updateCloudUI();
+    if (notifyChange) {
+      this.onCloudCoverChange(this.cloudCover);
+    }
+    if (notifyCommit) {
+      this.onCloudCoverCommit(this.cloudCover);
+    }
+  }
+
+  updateCloudUI() {
+    const info = getCloudLevelInfo(this.cloudCover);
+    const skyPct = Math.round(cloudGhiTransmittance(this.cloudCover) * 100);
+    if (this.cloudActiveIcon) this.cloudActiveIcon.innerHTML = info.icon;
+    if (this.cloudActiveLabel) this.cloudActiveLabel.textContent = info.label;
+    if (this.cloudActivePct) this.cloudActivePct.textContent = `${info.pct}%`;
+    if (this.cloudTransmittanceBadge) this.cloudTransmittanceBadge.textContent = `${skyPct}% sky`;
+    if (this.cloudIndicatorBtns) {
+      this.cloudIndicatorBtns.forEach((btn) => {
+        const btnPct = parseInt(btn.dataset.cloudPct, 10);
+        btn.classList.toggle('active', btnPct === info.pct || btnPct === CLOUD_LEVELS.reduce((best, l) =>
+          Math.abs(l.pct - info.pct) < Math.abs(best.pct - info.pct) ? l : best, CLOUD_LEVELS[0]).pct);
+      });
+    }
+  }
+
+  updateTimeseriesInPlace(timeseries, dailySummary) {
+    this.timeseries = timeseries || [];
+    this.dailySummary = dailySummary || null;
+    if (this.timeseries.length > 0) {
+      this.currentIndex = Math.min(this.currentIndex, this.timeseries.length - 1);
+      this.slider.max = this.timeseries.length - 1;
+      this.slider.value = this.currentIndex;
+      this.updateDisplay();
     }
   }
 

@@ -104,6 +104,9 @@ export class DateSelector {
   }
 
   setMobilePillButton(btn) {
+    if (this.wrapper.classList.contains('mobile-open')) {
+      this.closeMobilePopover();
+    }
     this.mobilePillBtn = btn || null;
     if (this.mobilePillBtn) {
       this.mobilePillBtn.textContent = `${this.getFormattedShortDate()} ▾`;
@@ -111,6 +114,14 @@ export class DateSelector {
   }
 
   toggleMobilePopover() {
+    if (!this._resizeBound && typeof window !== 'undefined') {
+      this._resizeBound = true;
+      window.addEventListener('resize', () => {
+        if (this.wrapper.classList.contains('mobile-open') && window.innerWidth > 768 && window.innerHeight > 500) {
+          this.closeMobilePopover();
+        }
+      });
+    }
     const isOpen = this.wrapper.classList.contains('mobile-open');
     if (isOpen) {
       this.closeMobilePopover();
@@ -199,12 +210,15 @@ export class DateSelector {
 
   setDate(newDate, triggerCallback = true) {
     this.closeMobilePopover();
-    if (this.currentDate === newDate) return;
-    this.currentDate = newDate;
-
     const [y, m] = newDate.split('-').map(Number);
     this.viewYear = y;
     this.viewMonth = m - 1;
+    if (this.currentDate === newDate) {
+      this.renderCalendarDays();
+      return;
+    }
+    this.currentDate = newDate;
+
     this.renderCalendarDays();
     if (this.mobilePillBtn) {
       this.mobilePillBtn.textContent = `${this.getFormattedShortDate()} ▾`;

@@ -20,14 +20,19 @@ import { SolarPanel3DLayer } from './components/SolarPanel3DLayer.js';
 import { rasterizePanelShadowMask, base64ToBytes, decodeBitmask } from './utils/maskDecoder.js';
 import { normalizeBboxCoords as normalizeBboxKey, normalizePolygonCoords as normalizePolygonKey } from './utils/geometry.js';
 import { runSimulation } from './services/api.js';
+import { recordClientAction, recordFrameRenderMs, recordSimCacheLookup } from './utils/telemetry.js';
+import { applyCloudCoverToSimulation, cloudDirectTransmittance } from './utils/cloudModel.js';
 import {
   loadAppState,
   updateMapState,
   updateLayerState,
   updateSelectionState,
   updateShadeOverridesState,
-  updateDateState
+  updateDateState,
+  updateCloudCoverState
 } from './utils/stateStorage.js';
+
+void import('./utils/telemetry.js').then((m) => m.initTelemetry());
 
 const appContainer = document.getElementById('app');
 if (appContainer) {
@@ -94,13 +99,30 @@ if (appContainer) {
     </div>
   `;
 
-  const map = initMap('map', {
-    center: savedState.map.center,
-    zoom: savedState.map.zoom,
-    pitch: savedState.map.pitch,
-    bearing: savedState.map.bearing,
-    activeLayer: savedState.layer
-  });
+  let map;
+  try {
+    map = initMap('map', {
+      center: savedState.map.center,
+      zoom: savedState.map.zoom,
+      pitch: savedState.map.pitch,
+      bearing: savedState.map.bearing,
+      activeLayer: savedState.layer
+    });
+  } catch (err) {
+    console.error('Failed to initialize map:', err);
+    const mapEl = document.getElementById('map');
+    if (mapEl) {
+      mapEl.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:center;height:100%;color:#e2e8f0;font-family:var(--font-sans,sans-serif);padding:24px;text-align:center;">
+          <div class="glass-panel" style="padding:20px 24px;max-width:440px;">
+            <div style="font-weight:600;margin-bottom:8px;">Map failed to initialize (WebGL unavailable)</div>
+            <div style="font-size:0.875rem;color:#94a3b8;">${err?.message || 'Please enable hardware acceleration / WebGL or reload the browser.'}</div>
+          </div>
+        </div>
+      `;
+    }
+    throw err;
+  }
   const shapeToolbarMount = document.getElementById('shape-toolbar-mount');
   const topRightControls = document.getElementById('top-right-controls');
   const dateSelectorMount = document.getElementById('date-selector-mount');
@@ -131,8 +153,12 @@ if (appContainer) {
 
   let currentBbox = null;
   let currentPolygon = null;
+  let currentPolygons = null;
   let currentContextBbox = null;
+  let currentContextPolygon = null;
+  let rawSimulationData = null;
   let currentSimulationData = null;
+  let currentCloudCover = savedState.cloudCover || 0.0;
   let currentChmBytes = null;
   let currentOutsideMaskBytes = null;
   let activeBaseLayer = savedState.layer === 'esri' ? 'esri' : 'osm';
@@ -149,8 +175,11 @@ if (appContainer) {
 
   const renderScrubFrame = () => {
     pendingRenderRafId = null;
+    const renderStartMs = performance.now();
     if (overrideViewMode === 'canopy') {
+      shadowCanvasLayer.setShadowOpacity(1.0);
       renderCanopyOnlyFrame();
+      recordFrameRenderMs(performance.now() - renderStartMs, 'canopy');
       return;
     }
     const metric = latestScrubMetric;
@@ -158,6 +187,7 @@ if (appContainer) {
 
     const meta = currentSimulationData.metadata;
     if (metric.is_daylight && metric.mask_index !== null && currentSimulationData.masks) {
+      shadowCanvasLayer.setShadowOpacity(cloudDirectTransmittance(currentCloudCover));
       const isSatellite = activeBaseLayer === 'esri';
       const maskStr = isSatellite
         ? ((currentSimulationData.visual_masks && currentSimulationData.visual_masks[metric.mask_index]) || currentSimulationData.masks[metric.mask_index])
@@ -173,6 +203,10 @@ if (appContainer) {
 
       let panelShadowBytes = null;
       if (solarPanel3DLayer.isVisible() && currentSimulationData.layout) {
+        const needed = meta.grid_rows * meta.grid_cols;
+        if (!scratchPanelShadowBytes || scratchPanelShadowBytes.length !== needed) {
+          scratchPanelShadowBytes = new Uint8Array(needed);
+        }
         panelShadowBytes = rasterizePanelShadowMask(
           currentSimulationData.layout,
           metric.solar_azimuth_deg,
@@ -181,7 +215,8 @@ if (appContainer) {
           meta.grid_rows,
           meta.grid_cols,
           isSatellite ? currentChmBytes : null,
-          currentOutsideMaskBytes
+          currentOutsideMaskBytes,
+          scratchPanelShadowBytes
         );
       }
 
@@ -201,6 +236,7 @@ if (appContainer) {
         canopyShadeStr
       );
     } else if (currentSimulationData.night_mask) {
+      shadowCanvasLayer.setShadowOpacity(1.0);
       // Nighttime: render 100% shade inside the user's selected shape (polygon or rectangle)
       shadowCanvasLayer.renderFrame(
         currentSimulationData.night_mask,
@@ -234,6 +270,7 @@ if (appContainer) {
         metric
       );
     }
+    recordFrameRenderMs(performance.now() - renderStartMs, metric.is_daylight ? 'daylight' : 'night');
   };
 
   const bottomDock = document.getElementById('bottom-dock');
@@ -262,6 +299,30 @@ if (appContainer) {
     });
   }
 
+  const applyCloudCoverUpdate = (cloudCover) => {
+    currentCloudCover = cloudCover;
+    if (!rawSimulationData) return;
+    const effectiveData = applyCloudCoverToSimulation(rawSimulationData, currentCloudCover);
+    currentSimulationData = effectiveData;
+    const scaleFactor = solarDashboard ? (solarDashboard.currentScaleFactor || 1.0) : 1.0;
+    if (solarDashboard) {
+      solarDashboard.setSimulationData(effectiveData, scaleFactor);
+    }
+    timeScrubber.updateTimeseriesInPlace(effectiveData.timeseries, effectiveData.daily_summary);
+    const stepIdx = timeScrubber.currentIndex;
+    const activeMetric = effectiveData.timeseries[stepIdx];
+    if (activeMetric) {
+      if (solarDashboard) {
+        solarDashboard.updateTelemetry(activeMetric, stepIdx);
+        syncMobileKpis();
+      }
+      latestScrubMetric = activeMetric;
+      if (pendingRenderRafId === null) {
+        pendingRenderRafId = requestAnimationFrame(renderScrubFrame);
+      }
+    }
+  };
+
   const timeScrubber = new TimeScrubber(timelineScrubberMount, (index, metric) => {
     if (playbackEngine) {
       playbackEngine.setCurrentStep(index);
@@ -282,6 +343,15 @@ if (appContainer) {
         pendingRenderRafId = null;
       }
       shadowCanvasLayer.clear();
+    }
+  }, {
+    initialCloudCover: currentCloudCover,
+    onCloudCoverChange: (cloudCover) => {
+      applyCloudCoverUpdate(cloudCover);
+    },
+    onCloudCoverCommit: (cloudCover) => {
+      updateCloudCoverState(cloudCover);
+      recordClientAction('cloud_cover_change', { cloud_cover_pct: Math.round(cloudCover * 100) });
     }
   });
 
@@ -305,7 +375,7 @@ if (appContainer) {
 
   map.on('mousemove', (e) => {
     if (!solarPanel3DLayer || !solarPanel3DLayer.isVisible()) return;
-    if (map.isMoving() || (boxDrawer && boxDrawer.isDrawingActive)) {
+    if (map.isMoving() || (boxDrawer && (boxDrawer.isDrawingActive || boxDrawer.isResizing))) {
       solarPanel3DLayer.setHoveredPanel(null);
       return;
     }
@@ -380,6 +450,8 @@ if (appContainer) {
   let currentOverrides = Array.isArray(savedState.shadeOverrides) ? savedState.shadeOverrides : [];
   let lastSimulationKey = null;
   let activeSimulationAbort = null;
+  let inFlightSimulationKey = null;
+  let scratchPanelShadowBytes = null;
   let latestSimulationSeqId = 0;
   const MAX_SIM_CACHE_SIZE = 12;
   const simulationCache = new Map();
@@ -411,7 +483,9 @@ if (appContainer) {
   }
 
   function applySimulationData(data, simKey) {
-    currentSimulationData = data;
+    rawSimulationData = data;
+    const effectiveData = applyCloudCoverToSimulation(data, currentCloudCover);
+    currentSimulationData = effectiveData;
     currentChmBytes = data.chm_base64 ? base64ToBytes(data.chm_base64) : null;
     currentOutsideMaskBytes = (data.night_mask && !currentContextBbox)
       ? decodeBitmask(data.night_mask, data.metadata.grid_rows, data.metadata.grid_cols)
@@ -427,23 +501,15 @@ if (appContainer) {
 
     shadowCanvasLayer.setPatchBounds(data.metadata.patch_bounds_wgs84);
     solarPanel3DLayer.setLayout(data.layout);
-    solarDashboard.setSimulationData(data, 1.0);
+    solarDashboard.setSimulationData(effectiveData, 1.0);
     syncMobileKpis();
-    timeScrubber.setTimeseries(data.timeseries, data.daily_summary);
-    playbackEngine.setSimulationContext(data.timeseries.length, data.metadata.time_step_minutes);
+    timeScrubber.setTimeseries(effectiveData.timeseries, effectiveData.daily_summary);
+    playbackEngine.setSimulationContext(effectiveData.timeseries.length, effectiveData.metadata.time_step_minutes);
     lastSimulationKey = simKey;
   }
 
   async function triggerSimulation() {
     if (!currentBbox) return;
-    const seqId = ++latestSimulationSeqId;
-
-    // Always cancel any in-flight request first so rapid Undo/Redo (e.g. A -> B -> A)
-    // cannot let an older request overwrite the latest selection.
-    if (activeSimulationAbort) {
-      activeSimulationAbort.abort();
-      activeSimulationAbort = null;
-    }
 
     const pvConfig = pvConfigPanel.getConfig();
     const date = dateSelector.getDate();
@@ -451,7 +517,9 @@ if (appContainer) {
     const simKey = JSON.stringify({
       bbox: normalizeBboxKey(currentBbox),
       polygon: normalizePolygonKey(currentPolygon),
+      polygons: Array.isArray(currentPolygons) ? currentPolygons.map((p) => normalizePolygonKey(p)) : null,
       contextBbox: normalizeBboxKey(currentContextBbox),
+      contextPolygon: normalizePolygonKey(currentContextPolygon),
       date: date,
       deployment_mode: pvConfig.deploymentMode,
       module_efficiency: pvConfig.moduleEfficiency,
@@ -470,15 +538,32 @@ if (appContainer) {
       return;
     }
 
+    if (inFlightSimulationKey === simKey && activeSimulationAbort) {
+      return;
+    }
+
+    const seqId = ++latestSimulationSeqId;
+
+    // Cancel any different in-flight request so rapid Undo/Redo (e.g. A -> B -> A)
+    // cannot let an older request overwrite the latest selection.
+    if (activeSimulationAbort) {
+      activeSimulationAbort.abort();
+      activeSimulationAbort = null;
+      inFlightSimulationKey = null;
+    }
+
     const cachedData = getCachedSimulation(simKey);
     if (cachedData) {
+      recordSimCacheLookup(true);
       clearSimulationLoadingUI();
       applySimulationData(cachedData, simKey);
       return;
     }
+    recordSimCacheLookup(false);
 
     const abortController = new AbortController();
     activeSimulationAbort = abortController;
+    inFlightSimulationKey = simKey;
 
     let loadingPill = document.getElementById('sim-loading-pill');
     if (!loadingPill) {
@@ -505,7 +590,9 @@ if (appContainer) {
           max_lon: currentContextBbox[2],
           max_lat: currentContextBbox[3]
         } : undefined,
+        context_polygon: currentContextPolygon || undefined,
         polygon: currentPolygon || undefined,
+        polygons: (Array.isArray(currentPolygons) && currentPolygons.length > 0) ? currentPolygons : undefined,
         date: date,
         time_step_minutes: 1,
         deployment_mode: pvConfig.deploymentMode,
@@ -532,6 +619,7 @@ if (appContainer) {
       if (seqId === latestSimulationSeqId || activeSimulationAbort === abortController) {
         if (activeSimulationAbort === abortController) {
           activeSimulationAbort = null;
+          inFlightSimulationKey = null;
         }
         if (seqId === latestSimulationSeqId) {
           clearSimulationLoadingUI();
@@ -572,6 +660,7 @@ if (appContainer) {
 
   let overrideViewMode = null; // 'canopy' | 'shadow' | null
   let overrideSaved3DVisible = true;
+  let overrideSavedShadowsVisible = true;
   let overrideToggleEl = null;
 
   function renderCanopyOnlyFrame() {
@@ -617,11 +706,15 @@ if (appContainer) {
     overrideViewMode = mode;
     if (mode === 'canopy') {
       solarPanel3DLayer.setVisible(false);
+      shadowCanvasLayer.setVisible(true);
       boxDrawer.setShapeVisibility(false);
       renderCanopyOnlyFrame();
     } else {
       solarPanel3DLayer.setVisible(overrideSaved3DVisible);
+      shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);
       boxDrawer.setShapeVisibility(true);
+      boxDrawer.setHandlesVisible(false);
+      boxDrawer.setFillVisible(false);
       if (latestScrubMetric && currentSimulationData) {
         renderScrubFrame();
       } else {
@@ -668,11 +761,15 @@ if (appContainer) {
     if (selection && selection.bbox) {
       currentBbox = selection.bbox;
       currentPolygon = selection.polygon || null;
+      currentPolygons = selection.polygons || (selection.polygon ? [selection.polygon] : null);
       currentContextBbox = selection.contextBbox || null;
+      currentContextPolygon = selection.contextPolygon || null;
       updateSelectionState({
         bbox: selection.bbox,
         polygon: selection.polygon,
+        polygons: currentPolygons,
         contextBbox: selection.contextBbox,
+        contextPolygon: selection.contextPolygon,
         shapeType: 'polygon'
       });
       triggerSimulation();
@@ -681,6 +778,7 @@ if (appContainer) {
       if (activeSimulationAbort) {
         activeSimulationAbort.abort();
         activeSimulationAbort = null;
+        inFlightSimulationKey = null;
       }
       clearSimulationLoadingUI();
       if (playbackEngine) {
@@ -688,11 +786,14 @@ if (appContainer) {
       }
       currentBbox = null;
       currentPolygon = null;
+      currentPolygons = null;
       currentContextBbox = null;
+      currentContextPolygon = null;
       lastSimulationKey = null;
       updateSelectionState(null);
       shadowCanvasLayer.clear();
       solarPanel3DLayer.clear();
+      rawSimulationData = null;
       currentSimulationData = null;
       currentChmBytes = null;
       currentOutsideMaskBytes = null;
@@ -704,9 +805,14 @@ if (appContainer) {
     }
   });
 
+  boxDrawer.onOverridePreviewChange = (polygon) => {
+    shadowCanvasLayer.setHighlightPolygon(polygon);
+  };
+
   boxDrawer.onOverrideModeChange = (active, type) => {
     if (active) {
       overrideSaved3DVisible = solarPanel3DLayer.isVisible();
+      overrideSavedShadowsVisible = shadowCanvasLayer.isVisible();
       setOverrideToggleVisible(true, type);
       applyOverrideViewMode('canopy');
     } else {
@@ -758,11 +864,13 @@ if (appContainer) {
         updateDateState(view.date);
       }
 
-      if (view.polygon || view.bbox) {
+      if (view.polygons || view.polygon || view.bbox) {
         boxDrawer.setSelection({
           bbox: view.bbox,
           polygon: view.polygon,
+          polygons: view.polygons || null,
           contextBbox: view.contextBbox || null,
+          contextPolygon: view.contextPolygon || null,
           shapeType: 'polygon'
         });
       } else {
@@ -808,7 +916,35 @@ if (appContainer) {
     }
   });
 
+  // Ground Shadows Toggle Button
+  const shadowsToggleBtn = document.createElement('button');
+  shadowsToggleBtn.id = 'shadows-toggle-btn';
+  shadowsToggleBtn.className = 'btn btn-sm panels-toggle-btn active';
+  shadowsToggleBtn.title = 'Current: Shadows Visible. Click to Hide.';
+  shadowsToggleBtn.innerHTML = `
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"></circle>
+      <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" opacity="0.45"></path>
+    </svg>
+    <span class="panels-label-full">Shadows</span>
+    <span class="panels-label-short">Sh</span>
+  `;
+  shadowsToggleBtn.addEventListener('click', () => {
+    const isNowVisible = !shadowCanvasLayer.isVisible();
+    shadowCanvasLayer.setVisible(isNowVisible);
+    overrideSavedShadowsVisible = isNowVisible;
+    if (isNowVisible) {
+      shadowsToggleBtn.classList.add('active');
+      shadowsToggleBtn.title = 'Current: Shadows Visible. Click to Hide.';
+    } else {
+      shadowsToggleBtn.classList.remove('active');
+      shadowsToggleBtn.title = 'Current: Shadows Hidden. Click to Show.';
+    }
+    recordClientAction('toggle_shadows', { visible: isNowVisible });
+  });
+
   if (topRightControls) {
+    topRightControls.appendChild(shadowsToggleBtn);
     topRightControls.appendChild(panelsToggleBtn);
   }
 

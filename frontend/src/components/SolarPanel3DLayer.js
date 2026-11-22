@@ -20,6 +20,7 @@
 import maplibregl from 'maplibre-gl';
 import { decodeBitmask, decodeCanopyShadeLevels } from '../utils/maskDecoder.js';
 import { metersPerDegLon } from '../utils/geometry.js';
+import { withFrontendSpanSync } from '../utils/telemetry.js';
 
 const MercatorCoordinate = maplibregl.MercatorCoordinate || (maplibregl.default && maplibregl.default.MercatorCoordinate);
 
@@ -134,11 +135,7 @@ export class SolarPanel3DLayer {
 
     if (this.pendingLayout) {
       if (this.layout === this.pendingLayout && this.faceVertices && this.gl && this.program) {
-        const gl = this.gl;
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.faceBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, this.faceVertices, gl.DYNAMIC_DRAW);
-        gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuffer);
-        gl.bufferData(gl.ARRAY_BUFFER, this.lineVertices, gl.STATIC_DRAW);
+        this.uploadBuffers();
       } else {
         this.setLayout(this.pendingLayout);
       }
@@ -178,6 +175,8 @@ export class SolarPanel3DLayer {
     this.uMatrixLocation = gl.getUniformLocation(program, 'u_matrix');
 
     this.faceBuffer = gl.createBuffer();
+    this.facePosBuffer = gl.createBuffer();
+    this.faceColorBuffer = gl.createBuffer();
     this.lineBuffer = gl.createBuffer();
     this.highlightBuffer = gl.createBuffer();
   }
@@ -420,8 +419,11 @@ export class SolarPanel3DLayer {
    * Every individual solar panel is shaded independently based on its exact geographic position.
    */
   buildGeometry(layout, sun = null, maskData = null) {
-    this.buildStaticLayoutCache(layout);
-    this.updateFaceColors(sun || this.currentSun, maskData !== undefined ? maskData : this.currentMasks);
+    const tableCount = layout?.tables?.length || 0;
+    withFrontendSpanSync('luxterra.3d.build_geometry', { 'panels.table_count': tableCount }, () => {
+      this.buildStaticLayoutCache(layout);
+      this.updateFaceColors(sun || this.currentSun, maskData !== undefined ? maskData : this.currentMasks);
+    });
   }
 
   /**
@@ -729,6 +731,16 @@ export class SolarPanel3DLayer {
     this.lineVertices = new Float32Array(lineData);
     this.faceVertexCount = faceVertices.length / 7;
     this.lineVertexCount = lineData.length / 7;
+    this.facePositions = new Float32Array(this.faceVertexCount * 3);
+    this.faceColorBytes = new Uint8Array(this.faceVertexCount * 4);
+    for (let v = 0; v < this.faceVertexCount; v++) {
+      const fBase = v * 7;
+      const pBase = v * 3;
+      this.facePositions[pBase] = faceVertices[fBase];
+      this.facePositions[pBase + 1] = faceVertices[fBase + 1];
+      this.facePositions[pBase + 2] = faceVertices[fBase + 2];
+    }
+    this._facePosDirty = true;
     this._cachedLayout = layout;
   }
 
@@ -778,9 +790,28 @@ export class SolarPanel3DLayer {
       }
     }
 
-    const cellLitTerrain = new Uint8Array(CELL_ROWS * CELL_COLS);
-    const cellSelfShade = new Uint8Array(CELL_ROWS * CELL_COLS);
-    const cellCanopyShade = new Float32Array(CELL_ROWS * CELL_COLS);
+    const cellCount = CELL_ROWS * CELL_COLS;
+    if (!this._cellLitTerrain) this._cellLitTerrain = new Uint8Array(cellCount);
+    if (!this._cellSelfShade) this._cellSelfShade = new Uint8Array(cellCount);
+    if (!this._cellCanopyShade) this._cellCanopyShade = new Float32Array(cellCount);
+    const cellLitTerrain = this._cellLitTerrain;
+    const cellSelfShade = this._cellSelfShade;
+    const cellCanopyShade = this._cellCanopyShade;
+    const faceColorBytes = this.faceColorBytes;
+
+    // Precompute mask lookup constants once per frame (0 object allocations per cell)
+    const hasMask = Boolean(maskData && maskData.terrain && maskData.bounds &&
+      maskData.bounds[2] > maskData.bounds[0] && maskData.bounds[3] > maskData.bounds[1]);
+    const mTerrain = hasMask ? maskData.terrain : null;
+    const mCanopy = hasMask ? maskData.canopy : null;
+    const mCanopyShade = hasMask ? maskData.canopyShade : null;
+    const mCols = hasMask ? maskData.cols : 0;
+    const mMaxC = hasMask ? maskData.cols - 1 : 0;
+    const mMaxR = hasMask ? maskData.rows - 1 : 0;
+    const mMinLon = hasMask ? maskData.bounds[0] : 0;
+    const mMaxLat = hasMask ? maskData.bounds[3] : 0;
+    const mScaleC = hasMask ? maskData.cols / (maskData.bounds[2] - maskData.bounds[0]) : 0;
+    const mScaleR = hasMask ? maskData.rows / (maskData.bounds[3] - maskData.bounds[1]) : 0;
 
     for (let sIdx = 0; sIdx < this._panelRenderSpecs.length; sIdx++) {
       const spec = this._panelRenderSpecs[sIdx];
@@ -831,10 +862,21 @@ export class SolarPanel3DLayer {
         const litTop = this._sunlitRowTop[cr];
 
         for (let cc = 0; cc < CELL_COLS; cc++) {
-          const cellShade = this.sampleShadowAtPoint(spec.cellsLon[cellIdx], spec.cellsLat[cellIdx], maskData);
-          const inTerrain = !isDaylight || cellShade.inTerrainShade;
-          const canopyLevel = cellShade.canopyShadeLevel || 0;
-          const inCanopy = !inTerrain && !isRowSelfShaded && (cellShade.inCanopyShade || canopyLevel >= 1);
+          let inTerrainShade = false;
+          let inCanopyShade = false;
+          let canopyLevel = 0;
+          if (hasMask) {
+            const c = Math.min(mMaxC, Math.max(0, Math.floor((spec.cellsLon[cellIdx] - mMinLon) * mScaleC)));
+            const r = Math.min(mMaxR, Math.max(0, Math.floor((mMaxLat - spec.cellsLat[cellIdx]) * mScaleR)));
+            const mIdx = r * mCols + c;
+            const isTerrainLit = mTerrain[mIdx] === 1;
+            const isCanopyLit = mCanopy ? (mCanopy[mIdx] === 1) : true;
+            inTerrainShade = !isTerrainLit;
+            inCanopyShade = isTerrainLit && !isCanopyLit;
+            canopyLevel = mCanopyShade ? mCanopyShade[mIdx] : 0;
+          }
+          const inTerrain = !isDaylight || inTerrainShade;
+          const inCanopy = !inTerrain && !isRowSelfShaded && (inCanopyShade || canopyLevel >= 1);
 
           cellLitTerrain[cellIdx] = inTerrain ? 0 : 1;
           cellSelfShade[cellIdx] = isRowSelfShaded ? 1 : 0;
@@ -866,6 +908,24 @@ export class SolarPanel3DLayer {
           faceVertices[cursor + 24] = colBot[0]; faceVertices[cursor + 25] = colBot[1]; faceVertices[cursor + 26] = colBot[2]; faceVertices[cursor + 27] = colBot[3];
           faceVertices[cursor + 31] = colTop[0]; faceVertices[cursor + 32] = colTop[1]; faceVertices[cursor + 33] = colTop[2]; faceVertices[cursor + 34] = colTop[3];
           faceVertices[cursor + 38] = colTop[0]; faceVertices[cursor + 39] = colTop[1]; faceVertices[cursor + 40] = colTop[2]; faceVertices[cursor + 41] = colTop[3];
+
+          if (faceColorBytes) {
+            const cbBase = (cursor / 7) * 4;
+            const br = Math.round(colBot[0] * 255);
+            const bg = Math.round(colBot[1] * 255);
+            const bb = Math.round(colBot[2] * 255);
+            const ba = Math.round(colBot[3] * 255);
+            const tr = Math.round(colTop[0] * 255);
+            const tg = Math.round(colTop[1] * 255);
+            const tb = Math.round(colTop[2] * 255);
+            const ta = Math.round(colTop[3] * 255);
+            faceColorBytes[cbBase] = br; faceColorBytes[cbBase + 1] = bg; faceColorBytes[cbBase + 2] = bb; faceColorBytes[cbBase + 3] = ba;
+            faceColorBytes[cbBase + 4] = br; faceColorBytes[cbBase + 5] = bg; faceColorBytes[cbBase + 6] = bb; faceColorBytes[cbBase + 7] = ba;
+            faceColorBytes[cbBase + 8] = tr; faceColorBytes[cbBase + 9] = tg; faceColorBytes[cbBase + 10] = tb; faceColorBytes[cbBase + 11] = ta;
+            faceColorBytes[cbBase + 12] = br; faceColorBytes[cbBase + 13] = bg; faceColorBytes[cbBase + 14] = bb; faceColorBytes[cbBase + 15] = ba;
+            faceColorBytes[cbBase + 16] = tr; faceColorBytes[cbBase + 17] = tg; faceColorBytes[cbBase + 18] = tb; faceColorBytes[cbBase + 19] = ta;
+            faceColorBytes[cbBase + 20] = tr; faceColorBytes[cbBase + 21] = tg; faceColorBytes[cbBase + 22] = tb; faceColorBytes[cbBase + 23] = ta;
+          }
           cursor += 42;
         }
       }
@@ -929,7 +989,21 @@ export class SolarPanel3DLayer {
 
   uploadFaceBuffer() {
     const gl = this.gl;
-    if (!gl || !this.faceBuffer || !this.faceVertices) return;
+    if (!gl) return;
+    if (this.facePosBuffer && this.faceColorBuffer && this.facePositions && this.faceColorBytes) {
+      if (this._facePosDirty) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.facePosBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, this.facePositions, gl.STATIC_DRAW);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.faceColorBuffer);
+        gl.bufferData(gl.ARRAY_BUFFER, this.faceColorBytes, gl.DYNAMIC_DRAW);
+        this._facePosDirty = false;
+      } else {
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.faceColorBuffer);
+        gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.faceColorBytes);
+      }
+      return;
+    }
+    if (!this.faceBuffer || !this.faceVertices) return;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.faceBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, this.faceVertices, gl.DYNAMIC_DRAW);
   }
@@ -947,7 +1021,7 @@ export class SolarPanel3DLayer {
   }
 
   render(gl, matrix) {
-    if (!this.visible || !this.program) {
+    if (!this.visible || !this.program || (this.faceVertexCount === 0 && this.lineVertexCount === 0)) {
       return;
     }
 
@@ -977,7 +1051,15 @@ export class SolarPanel3DLayer {
     gl.disable(gl.CULL_FACE); // Two-sided viewing for tilted racking structures
 
     // 1. Draw 3D Tilted Panel Faces (TRIANGLES)
-    if (this.faceVertexCount > 0 && this.faceBuffer) {
+    if (this.faceVertexCount > 0 && this.facePosBuffer && this.faceColorBuffer) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.facePosBuffer);
+      gl.enableVertexAttribArray(this.aPosLocation);
+      gl.vertexAttribPointer(this.aPosLocation, 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.faceColorBuffer);
+      gl.enableVertexAttribArray(this.aColorLocation);
+      gl.vertexAttribPointer(this.aColorLocation, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+      gl.drawArrays(gl.TRIANGLES, 0, this.faceVertexCount);
+    } else if (this.faceVertexCount > 0 && this.faceBuffer) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.faceBuffer);
       gl.enableVertexAttribArray(this.aPosLocation);
       gl.vertexAttribPointer(this.aPosLocation, 3, gl.FLOAT, false, 7 * 4, 0);
@@ -1175,7 +1257,7 @@ export class SolarPanel3DLayer {
         }
       }
     }
-    return true;
+    return sign !== null;
   }
 
   computePanelBreakdown(panel) {

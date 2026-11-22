@@ -58,7 +58,7 @@ export class PlaybackEngine {
     this.speedBtns.forEach(btn => {
       btn.addEventListener('click', (e) => {
         const clickedSpeed = parseInt(e.currentTarget.dataset.speed, 10);
-        const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+        const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
         const speed = (isMobile && e.currentTarget.classList.contains('active'))
           ? (clickedSpeed === 15 ? 30 : 15)
           : clickedSpeed;

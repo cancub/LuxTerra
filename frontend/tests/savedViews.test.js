@@ -6,6 +6,7 @@ import {
   filterLegacyPresets,
   areShapesEqual,
   areViewsEqual,
+  normalizePolygons,
   ShapeHistory
 } from '../src/components/ShapeToolbar.js';
 
@@ -156,3 +157,34 @@ test('ShapeHistory supports undo, redo, and truncating forward history on new ed
   assert.equal(history.canRedo(), false);
   assert.equal(areShapesEqual(history.current(), s3), true);
 });
+
+test('areShapesEqual and normalizePolygons compare multi-polygon panel areas', () => {
+  const poly1 = [
+    [-73.755, 45.560],
+    [-73.754, 45.560],
+    [-73.754, 45.561],
+    [-73.755, 45.560]
+  ];
+  const poly2 = [
+    [-73.753, 45.560],
+    [-73.752, 45.560],
+    [-73.752, 45.561],
+    [-73.753, 45.560]
+  ];
+  const snapSingle = {
+    bbox: [-73.755, 45.560, -73.754, 45.561],
+    polygon: poly1,
+    polygons: normalizePolygons([poly1]),
+    contextBbox: null
+  };
+  const snapMulti = {
+    bbox: [-73.755, 45.560, -73.752, 45.561],
+    polygon: poly1,
+    polygons: normalizePolygons([poly1, poly2]),
+    contextBbox: null
+  };
+  assert.equal(areShapesEqual(snapSingle, { ...snapSingle }), true);
+  assert.equal(areShapesEqual(snapSingle, snapMulti), false);
+  assert.equal(areShapesEqual(snapMulti, { ...snapMulti }), true);
+});
+

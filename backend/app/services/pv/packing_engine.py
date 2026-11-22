@@ -270,6 +270,92 @@ class PVPackingEngine:
             tables=tables
         )
 
+    def generate_multi_layout(
+        self,
+        polygons: List[List[List[float]]],
+        latitude: float,
+        design_tilt_deg: float = 30.0,
+        current_tilt_deg: Optional[float] = None,
+        buffer_m: float = 0.0,
+    ) -> PVLayoutResult:
+        """
+        Synthesizes ground-mount solar table layouts independently across multiple disjoint
+        or adjacent polygon panel areas and merges them with disjoint row_index namespaces
+        so inter-row self-shading remains scoped within each panel area.
+        """
+        valid_polys = [p for p in (polygons or []) if isinstance(p, list) and len(p) >= 3]
+        if not valid_polys:
+            pitch_m, _, gap_m = calculate_winter_solstice_pitch(
+                latitude=latitude,
+                tilt_deg=design_tilt_deg,
+                slant_height_m=self.slant_height_m,
+                stand_height_m=self.stand_height_m,
+                buffer_m=buffer_m,
+            )
+            return self._empty_result(pitch_m, gap_m, 0.0)
+        if len(valid_polys) == 1:
+            return self.generate_layout(
+                boundary=valid_polys[0],
+                latitude=latitude,
+                design_tilt_deg=design_tilt_deg,
+                current_tilt_deg=current_tilt_deg,
+                buffer_m=buffer_m,
+            )
+
+        all_tables: List[PVTableGeometry] = []
+        total_site_area = 0.0
+        row_offset = 0
+        next_table_id = 0
+        ref_pitch_m = 0.0
+        ref_gap_m = 0.0
+
+        for poly in valid_polys:
+            sub = self.generate_layout(
+                boundary=poly,
+                latitude=latitude,
+                design_tilt_deg=design_tilt_deg,
+                current_tilt_deg=current_tilt_deg,
+                buffer_m=buffer_m,
+            )
+            ref_pitch_m = sub.row_pitch_m
+            ref_gap_m = sub.inter_row_gap_m
+            poly_wgs84 = ShapelyPolygon(poly)
+            if not poly_wgs84.is_valid:
+                poly_wgs84 = poly_wgs84.buffer(0)
+            if not poly_wgs84.is_empty:
+                c_lon = float(poly_wgs84.centroid.x)
+                c_lat = float(poly_wgs84.centroid.y)
+                utm_crs = get_utm_crs_for_lon_lat(c_lon, c_lat)
+                total_site_area += float(transform_geometry(poly_wgs84, "EPSG:4326", utm_crs).area)
+
+            if sub.tables:
+                max_r = max(t.row_index for t in sub.tables)
+                for t in sub.tables:
+                    t.table_id = next_table_id
+                    next_table_id += 1
+                    t.row_index += row_offset
+                    all_tables.append(t)
+                row_offset += max_r + 100
+
+        total_panels = sum(t.panel_count for t in all_tables)
+        total_tables = len(all_tables)
+        installed_dc_kw = round(total_panels * self.module_wattage_w / 1000.0, 2)
+        total_module_area = total_panels * (self.module_width_m * self.module_length_m)
+        physical_gcr = round(total_module_area / total_site_area, 3) if total_site_area > 0 else 0.0
+
+        return PVLayoutResult(
+            total_panels=total_panels,
+            total_tables=total_tables,
+            installed_dc_kw=installed_dc_kw,
+            module_wattage_w=self.module_wattage_w,
+            module_width_m=self.module_width_m,
+            module_length_m=self.module_length_m,
+            row_pitch_m=ref_pitch_m,
+            inter_row_gap_m=ref_gap_m,
+            physical_gcr=physical_gcr,
+            tables=all_tables,
+        )
+
     def _empty_result(self, pitch_m: float, gap_m: float, site_area_m2: float) -> PVLayoutResult:
         return PVLayoutResult(
             total_panels=0,

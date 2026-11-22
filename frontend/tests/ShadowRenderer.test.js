@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ShadowRenderer } from '../src/components/ShadowRenderer.js';
+import { ShadowCanvasLayer } from '../src/components/ShadowCanvasLayer.js';
 import {
   TERRAIN_SHADOW_WORD,
   CANOPY_SHADOW_WORD,
@@ -44,4 +45,32 @@ test('ShadowRenderer renderFullShade sets state and clears', () => {
   renderer.clear();
   assert.equal(renderer.currentMaskBase64, null);
   assert.equal(renderer.currentCanopyBase64, null);
+});
+
+test('ShadowCanvasLayer toggles visibility and preserves state across layer attach', () => {
+  const layoutProps = {};
+  const addedLayers = [];
+  const sources = {};
+  const mockMap = {
+    getSource: (id) => sources[id] || null,
+    addSource: (id, spec) => { sources[id] = { ...spec, setCoordinates: () => {} }; },
+    getLayer: (id) => addedLayers.find((l) => l.id === id) || null,
+    addLayer: (spec) => { addedLayers.push(spec); },
+    setLayoutProperty: (id, prop, val) => { layoutProps[`${id}:${prop}`] = val; },
+    triggerRepaint: () => {}
+  };
+
+  const layer = new ShadowCanvasLayer(mockMap);
+  assert.equal(layer.isVisible(), true);
+
+  layer.setVisible(false);
+  assert.equal(layer.isVisible(), false);
+
+  layer.setPatchBounds([-73.6, 45.5, -73.59, 45.51]);
+  assert.equal(addedLayers.length, 1);
+  assert.equal(addedLayers[0].layout.visibility, 'none');
+
+  layer.setVisible(true);
+  assert.equal(layer.isVisible(), true);
+  assert.equal(layoutProps['shadow-canvas-layer:visibility'], 'visible');
 });

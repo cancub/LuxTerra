@@ -13,12 +13,13 @@
 
 import {
   computePolygonDimensions,
-  circleToPolygonAndBbox,
   roundCoord5 as roundCoord,
   normalizeBboxCoords as normalizeBbox,
   normalizePolygonCoords as normalizePolygon,
 } from '../utils/geometry.js';
 import { captureShapeThumbnail, lookupShapeLocation } from '../utils/shapePreview.js';
+import { selectCanopyObject } from '../services/api.js';
+import { logTelemetryEvent, recordClientAction } from '../utils/telemetry.js';
 
 export const STORAGE_KEY = 'luxterra_saved_views';
 export const ACTIVE_VIEW_STORAGE_KEY = 'luxterra_active_view_id';
@@ -28,22 +29,36 @@ export function filterLegacyPresets(views) {
   return views.filter(v => v && !v.isPreset && !v.id?.startsWith('preset_'));
 }
 
+export function normalizePolygons(polygons) {
+  if (!Array.isArray(polygons)) return null;
+  const norm = polygons
+    .map((p) => normalizePolygon(p))
+    .filter((p) => Array.isArray(p) && p.length >= 3);
+  return norm.length > 0 ? norm : null;
+}
+
 /**
- * Compare two shape snapshots (polygon, bbox, contextBbox) for equality.
+ * Compare two shape snapshots (polygon, polygons, bbox, contextBbox) for equality.
  */
 export function areShapesEqual(a, b) {
   if (!a || !b) return false;
   const polyA = normalizePolygon(a.polygon);
   const polyB = normalizePolygon(b.polygon);
+  const polysA = normalizePolygons(a.polygons || (a.polygon ? [a.polygon] : null));
+  const polysB = normalizePolygons(b.polygons || (b.polygon ? [b.polygon] : null));
   const bboxA = normalizeBbox(a.bbox);
   const bboxB = normalizeBbox(b.bbox);
   const ctxA = normalizeBbox(a.contextBbox);
   const ctxB = normalizeBbox(b.contextBbox);
+  const ctxPolyA = normalizePolygon(a.contextPolygon);
+  const ctxPolyB = normalizePolygon(b.contextPolygon);
 
   return (
     JSON.stringify(polyA) === JSON.stringify(polyB) &&
+    JSON.stringify(polysA) === JSON.stringify(polysB) &&
     JSON.stringify(bboxA) === JSON.stringify(bboxB) &&
-    JSON.stringify(ctxA) === JSON.stringify(ctxB)
+    JSON.stringify(ctxA) === JSON.stringify(ctxB) &&
+    JSON.stringify(ctxPolyA) === JSON.stringify(ctxPolyB)
   );
 }
 
@@ -241,20 +256,23 @@ export class ShapeToolbar {
 
     if (matchedView) {
       this.setActiveViewId(matchedView.id);
-      this.loadedShapeSnapshot = (matchedView.polygon || matchedView.bbox)
+      this.loadedShapeSnapshot = (matchedView.polygons || matchedView.polygon || matchedView.bbox)
         ? {
             bbox: normalizeBbox(matchedView.bbox),
             polygon: normalizePolygon(matchedView.polygon),
-            contextBbox: normalizeBbox(matchedView.contextBbox || null)
+            polygons: normalizePolygons(matchedView.polygons || (matchedView.polygon ? [matchedView.polygon] : null)),
+            contextBbox: normalizeBbox(matchedView.contextBbox || null),
+            contextPolygon: normalizePolygon(matchedView.contextPolygon || null)
           }
         : null;
       this.loadedViewSnapshot = {
-        center: [...matchedView.center],
+        center: Array.isArray(matchedView.center) ? [...matchedView.center] : null,
         zoom: matchedView.zoom,
         pitch: matchedView.pitch,
         bearing: matchedView.bearing
       };
       this.loadedDateSnapshot = matchedView.date || null;
+      this.loadedOverridesSnapshot = this.cloneOverrides(matchedView.shadeOverrides || []);
       this.shapeHistory.reset(this.loadedShapeSnapshot);
       this.shapeHistory.push(currentShape);
       this.refreshModificationState();
@@ -298,6 +316,9 @@ export class ShapeToolbar {
             stripped++;
             try {
               localStorage.setItem(STORAGE_KEY, JSON.stringify(views));
+              logTelemetryEvent('WARN', 'localStorage quota exceeded; evicted saved shape thumbnails', {
+                evicted_count: stripped,
+              });
               if (typeof this.showToast === 'function') {
                 this.showToast('Storage full: cleared older preview thumbnails to save shape.', 'warning');
               }
@@ -306,6 +327,7 @@ export class ShapeToolbar {
           }
         }
         if (stripped > 0 && typeof this.showToast === 'function') {
+          logTelemetryEvent('ERROR', 'localStorage quota exceeded; shape could not be persisted');
           this.showToast('Browser storage quota exceeded; shape could not be persisted.', 'error');
         }
       }
@@ -389,6 +411,16 @@ export class ShapeToolbar {
                   <polyline points="3 3 3 8 8 8"></polyline>
                 </svg>
               </button>
+              <button class="btn btn-sm btn-square-icon btn-move-shape" type="button" title="Move entire shape (or Ctrl+Shift+Drag inside shape)">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="5 9 2 12 5 15"></polyline>
+                  <polyline points="9 5 12 2 15 5"></polyline>
+                  <polyline points="15 19 12 22 9 19"></polyline>
+                  <polyline points="19 9 22 12 19 15"></polyline>
+                  <line x1="2" y1="12" x2="22" y2="12"></line>
+                  <line x1="12" y1="2" x2="12" y2="22"></line>
+                </svg>
+              </button>
               <div class="edit-bar-divider"></div>
               <div class="toolbar-dropdown-group save-menu-group">
                 <button class="btn btn-sm btn-save-menu" title="Save or reset shape & view">
@@ -446,6 +478,16 @@ export class ShapeToolbar {
               </button>
               <button class="btn btn-sm btn-square-icon btn-mobile-edit-expand" type="button" aria-expanded="false" title="Expand edit tools &amp; array specs"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
             </div>
+            <div class="shape-panel-area-row">
+              <button class="btn btn-sm btn-add-panel-area" type="button" title="Draw a solar panel area (click &amp; drag for rectangle, or click points for custom polygon)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                  <line x1="12" y1="15" x2="12" y2="21"></line>
+                  <line x1="9" y1="18" x2="15" y2="18"></line>
+                </svg>
+                <span class="add-panel-area-label">Add Panel Area</span>
+              </button>
+            </div>
             <div class="shape-context-row">
               <button class="btn btn-sm btn-context-toggle" title="Add or modify the extra shadow container box">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -456,22 +498,36 @@ export class ShapeToolbar {
               </button>
             </div>
             <div class="shape-override-row">
-              <button class="btn btn-sm btn-override-geology" title="Draw a circle to mark objects (rock, house) as opaque geology instead of canopy">
+              <button class="btn btn-sm btn-override-geology" title="Draw a polygon to mark objects (rock, house) as opaque geology instead of canopy">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
                   <path d="M8 15l3-5 2 3 2-2 2 4z"></path>
                 </svg>
                 <span>Mark Geology</span>
               </button>
+              <button class="btn btn-sm btn-override-wand btn-override-geology-wand" type="button" title="Magic Wand: click/tap a building or object on the map to auto-select its boundary">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
+                  <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
+                  <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
+                </svg>
+              </button>
             </div>
             <div class="shape-override-row">
-              <button class="btn btn-sm btn-override-canopy" title="Draw a circle to remove canopy elements that are no longer present">
+              <button class="btn btn-sm btn-override-canopy" title="Draw a polygon to remove canopy elements that are no longer present">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
                   <line x1="8" y1="8" x2="16" y2="16"></line>
                   <line x1="16" y1="8" x2="8" y2="16"></line>
                 </svg>
                 <span>Remove Canopy</span>
+              </button>
+              <button class="btn btn-sm btn-override-wand btn-override-canopy-wand" type="button" title="Magic Wand: click/tap a tree or canopy object on the map to auto-select its boundary">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
+                  <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
+                  <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
+                </svg>
               </button>
             </div>
             <div class="override-list" style="display: none;"></div>
@@ -511,10 +567,13 @@ export class ShapeToolbar {
 
     this.shapeNameInput = this.element.querySelector('.shape-name-input');
     this.editBar = this.element.querySelector('.shape-edit-bar');
+    this.btnAddPanelArea = this.element.querySelector('.btn-add-panel-area');
     this.btnContextToggle = this.element.querySelector('.btn-context-toggle');
     this.contextLabel = this.element.querySelector('.context-label');
     this.btnOverrideGeology = this.element.querySelector('.btn-override-geology');
     this.btnOverrideCanopy = this.element.querySelector('.btn-override-canopy');
+    this.btnOverrideGeologyWand = this.element.querySelector('.btn-override-geology-wand');
+    this.btnOverrideCanopyWand = this.element.querySelector('.btn-override-canopy-wand');
     this.overrideList = this.element.querySelector('.override-list');
     this.btnHistoryBack = this.element.querySelector('.btn-history-back');
     this.btnHistoryForward = this.element.querySelector('.btn-history-forward');
@@ -523,6 +582,7 @@ export class ShapeToolbar {
     this.saveMenu = this.element.querySelector('.save-menu');
     this.saveMenuLabel = this.element.querySelector('.save-menu-label');
     this.btnShapeReset = this.element.querySelector('.btn-shape-reset');
+    this.btnMoveShape = this.element.querySelector('.btn-move-shape');
     this.btnSaveShape = this.element.querySelector('.btn-save-shape');
     this.saveShapeLabel = this.element.querySelector('.save-shape-label');
     this.btnSaveAsNew = this.element.querySelector('.btn-save-as-new');
@@ -573,11 +633,7 @@ export class ShapeToolbar {
     this.btnNewShape.addEventListener('click', (e) => {
       e.stopPropagation();
       this.closeDropdowns();
-      if (this.cardMode === 'new') {
-        this.setCardMode(this.hasActiveShape ? 'edit' : null);
-      } else {
-        this.setCardMode('new');
-      }
+      this.startNewBlankProfile();
     });
 
     if (this.settingsBtn) {
@@ -609,6 +665,7 @@ export class ShapeToolbar {
     this.btnDrawRectangle.addEventListener('click', (e) => {
       e.stopPropagation();
       this.closeDropdowns();
+      this.closeWandPreviewAdjuster();
       this.setActiveViewId(null);
       this.loadedShapeSnapshot = null;
       this.loadedViewSnapshot = null;
@@ -622,6 +679,7 @@ export class ShapeToolbar {
     this.btnDrawFreedraw.addEventListener('click', (e) => {
       e.stopPropagation();
       this.closeDropdowns();
+      this.closeWandPreviewAdjuster();
       this.setActiveViewId(null);
       this.loadedShapeSnapshot = null;
       this.loadedViewSnapshot = null;
@@ -649,6 +707,21 @@ export class ShapeToolbar {
             }
           }
         }
+      });
+    }
+
+    // Add Panel Area button
+    if (this.btnAddPanelArea) {
+      this.btnAddPanelArea.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.closeDropdowns();
+        this.closeWandPreviewAdjuster();
+        this.collapseMobileEdit();
+        if (this.boxDrawer.getRemainingAreaM2 && this.boxDrawer.getRemainingAreaM2(-1) < 25) {
+          this.showToast('Maximum total panel area (100,000 m²) already reached.', 'warning');
+          return;
+        }
+        this.boxDrawer.startDrawing('polygon', { append: true });
       });
     }
 
@@ -787,6 +860,33 @@ export class ShapeToolbar {
       }
     });
 
+    if (this.btnMoveShape) {
+      this.btnMoveShape.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.closeDropdowns();
+        this.closeWandPreviewAdjuster();
+        const active = this.boxDrawer?.toggleMoveMode?.();
+        if (active) {
+          const isTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+          this.showToast(
+            isTouch
+              ? 'Map locked: tap and drag inside shape to move, tap Move again to unlock.'
+              : 'Map locked: drag or click inside shape to move (Esc or Move to unlock).',
+            'info'
+          );
+        }
+      });
+    }
+
+    if (this.boxDrawer) {
+      this.boxDrawer.onMoveModeChange = (active) => {
+        if (this.btnMoveShape) {
+          this.btnMoveShape.classList.toggle('active', Boolean(active));
+          this.btnMoveShape.classList.toggle('btn-accent', Boolean(active));
+        }
+      };
+    }
+
     // Mark Geology / Remove Canopy override buttons
     if (this.btnOverrideGeology) {
       this.btnOverrideGeology.addEventListener('click', (e) => {
@@ -802,33 +902,27 @@ export class ShapeToolbar {
         this.startOverrideDraw('remove_canopy');
       });
     }
+    if (this.btnOverrideGeologyWand) {
+      this.btnOverrideGeologyWand.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.collapseMobileEdit();
+        this.startOverrideObjectPick('to_geology');
+      });
+    }
+    if (this.btnOverrideCanopyWand) {
+      this.btnOverrideCanopyWand.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.collapseMobileEdit();
+        this.startOverrideObjectPick('remove_canopy');
+      });
+    }
 
     // Clear shape
     this.btnClear.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.boxDrawer.clearSelection();
-      this.setActiveViewId(null);
-      this.loadedShapeSnapshot = null;
-      this.loadedViewSnapshot = null;
-      this.currentOverrides = [];
-      this.loadedOverridesSnapshot = [];
-      this.boxDrawer?.setShadeOverrides?.([]);
-      this.renderOverrideList();
-      this.onOverridesChange([]);
-      this.shapeHistory.reset();
-      this.hideSaveNamePopover();
-      this.refreshModificationState();
+      this.startNewBlankProfile();
       this.collapseMobileEdit();
     });
-
-    if (this.btnMobileEditExpand) {
-      this.btnMobileEditExpand.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const expanded = this.editPane?.classList.toggle('mobile-edit-expanded');
-        this.shapeCard?.classList.toggle('mobile-edit-expanded', Boolean(expanded));
-        this.btnMobileEditExpand.setAttribute('aria-expanded', String(Boolean(expanded)));
-      });
-    }
 
     // Inline save name popover
     this.saveNameConfirm.addEventListener('click', (e) => {
@@ -894,6 +988,9 @@ export class ShapeToolbar {
   }
 
   setCardMode(mode) {
+    if (mode !== 'edit' && this.boxDrawer?.isMoveMode) {
+      this.boxDrawer.stopMoveMode();
+    }
     if (this.cardMode === mode) return;
 
     if (this.cardTransitionTimer) {
@@ -980,13 +1077,34 @@ export class ShapeToolbar {
     };
   }
 
+  startNewBlankProfile() {
+    this.closeWandPreviewAdjuster();
+    this.isBlankEditSession = true;
+    this.boxDrawer.clearSelection();
+    this.setActiveViewId(null);
+    this.loadedShapeSnapshot = null;
+    this.loadedViewSnapshot = null;
+    this.currentOverrides = [];
+    this.loadedOverridesSnapshot = [];
+    if (this.shapeNameInput) this.shapeNameInput.value = '';
+    this.boxDrawer?.setShadeOverrides?.([]);
+    this.renderOverrideList();
+    this.onOverridesChange([]);
+    this.shapeHistory.reset();
+    this.hideSaveNamePopover();
+    this.setCardMode('edit');
+    this.refreshModificationState();
+  }
+
   getCurrentShapeSnapshot() {
     const selection = this.boxDrawer.getSelection();
-    if (!selection || (!selection.polygon && !selection.bbox)) return null;
+    if (!selection || (!selection.polygon && !selection.bbox && (!selection.polygons || selection.polygons.length === 0))) return null;
     return {
       bbox: normalizeBbox(selection.bbox),
       polygon: normalizePolygon(selection.polygon),
-      contextBbox: normalizeBbox(selection.contextBbox)
+      polygons: normalizePolygons(selection.polygons || (selection.polygon ? [selection.polygon] : null)),
+      contextBbox: normalizeBbox(selection.contextBbox),
+      contextPolygon: normalizePolygon(selection.contextPolygon),
     };
   }
 
@@ -1001,12 +1119,15 @@ export class ShapeToolbar {
       this.boxDrawer.setSelection({
         bbox: snapshot.bbox ? [...snapshot.bbox] : null,
         polygon: snapshot.polygon ? snapshot.polygon.map(pt => [...pt]) : null,
+        polygons: snapshot.polygons ? snapshot.polygons.map(ring => ring.map(pt => [...pt])) : null,
         contextBbox: snapshot.contextBbox ? [...snapshot.contextBbox] : null,
+        contextPolygon: snapshot.contextPolygon ? snapshot.contextPolygon.map(pt => [...pt]) : null,
         shapeType: 'polygon'
       });
     } finally {
       this.isApplyingHistory = false;
     }
+    this.renderOverrideList();
     this.refreshModificationState();
   }
 
@@ -1016,7 +1137,16 @@ export class ShapeToolbar {
     const hadShape = this.hasActiveShape;
     this.hasActiveShape = Boolean(state.hasShape && state.dimensions);
 
+    const isPanelDrawing = Boolean(
+      state.isDrawingActive && state.drawMode !== 'override-polygon' && state.drawMode !== 'override-pick'
+    );
+    if (this.btnAddPanelArea) {
+      this.btnAddPanelArea.classList.toggle('active', isPanelDrawing);
+      this.btnAddPanelArea.classList.toggle('btn-accent', isPanelDrawing);
+    }
+
     if (this.hasActiveShape) {
+      this.isBlankEditSession = false;
       if (!this.isApplyingHistory) {
         const currentShape = this.getCurrentShapeSnapshot();
         if (currentShape) {
@@ -1034,8 +1164,10 @@ export class ShapeToolbar {
         this.setCardMode('edit');
       }
     } else {
+      this.btnContextToggle.classList.remove('active', 'btn-accent');
+      this.contextLabel.textContent = 'Shadow Box';
       this.hideSaveNamePopover();
-      if (state.isDrawingActive) {
+      if (state.isDrawingActive || this.isBlankEditSession) {
         this.setCardMode('edit');
       } else if (this.cardMode === 'edit') {
         this.setCardMode(null);
@@ -1043,6 +1175,7 @@ export class ShapeToolbar {
     }
 
     this.latestDimensions = state.hasShape ? state.dimensions : null;
+    this.renderOverrideList();
     this.refreshModificationState();
   }
 
@@ -1161,7 +1294,9 @@ export class ShapeToolbar {
       bearing: camera.bearing,
       bbox: normalizeBbox(selection.bbox),
       polygon: normalizePolygon(selection.polygon),
+      polygons: normalizePolygons(selection.polygons || (selection.polygon ? [selection.polygon] : null)),
       contextBbox: normalizeBbox(selection.contextBbox),
+      contextPolygon: normalizePolygon(selection.contextPolygon),
       shapeType: 'polygon',
       shadeOverrides: this.cloneOverrides(this.currentOverrides),
       date,
@@ -1170,10 +1305,12 @@ export class ShapeToolbar {
 
     this.savedViews.unshift(newView);
     this.saveToStorage(this.savedViews);
+    recordClientAction('shape_save', { mode: 'new' });
     this.setActiveViewId(newView.id);
     this.loadedShapeSnapshot = this.getCurrentShapeSnapshot();
     this.loadedViewSnapshot = camera;
     this.loadedOverridesSnapshot = this.cloneOverrides(this.currentOverrides);
+    this.loadedDateSnapshot = date || null;
 
     this.hideSaveNamePopover();
     this.renderSavedList();
@@ -1200,12 +1337,15 @@ export class ShapeToolbar {
       detail: `${area} m²`,
       bbox: normalizeBbox(selection.bbox),
       polygon: normalizePolygon(selection.polygon),
+      polygons: normalizePolygons(selection.polygons || (selection.polygon ? [selection.polygon] : null)),
       contextBbox: normalizeBbox(selection.contextBbox),
+      contextPolygon: normalizePolygon(selection.contextPolygon),
       shapeType: 'polygon',
       shadeOverrides: this.cloneOverrides(this.currentOverrides)
     };
 
     this.saveToStorage(this.savedViews);
+    recordClientAction('shape_save', { mode: 'update' });
     this.loadedShapeSnapshot = this.getCurrentShapeSnapshot();
     this.loadedOverridesSnapshot = this.cloneOverrides(this.currentOverrides);
     this.syncShapeNameInput();
@@ -1236,6 +1376,7 @@ export class ShapeToolbar {
     };
 
     this.saveToStorage(this.savedViews);
+    recordClientAction('shape_save', { mode: 'update' });
     this.loadedViewSnapshot = camera;
     this.loadedDateSnapshot = date || null;
     this.renderSavedList();
@@ -1254,6 +1395,7 @@ export class ShapeToolbar {
     };
 
     this.saveToStorage(this.savedViews);
+    recordClientAction('shape_save', { mode: 'update' });
     this.loadedDateSnapshot = date || null;
     this.renderSavedList();
     this.refreshModificationState();
@@ -1261,12 +1403,17 @@ export class ShapeToolbar {
   }
 
   loadView(view) {
+    recordClientAction('shape_load');
+    this.closeWandPreviewAdjuster();
+    this.isBlankEditSession = false;
     this.setActiveViewId(view.id);
-    this.loadedShapeSnapshot = (view.polygon || view.bbox)
+    this.loadedShapeSnapshot = (view.polygons || view.polygon || view.bbox)
       ? {
           bbox: normalizeBbox(view.bbox),
           polygon: normalizePolygon(view.polygon),
-          contextBbox: normalizeBbox(view.contextBbox || null)
+          polygons: normalizePolygons(view.polygons || (view.polygon ? [view.polygon] : null)),
+          contextBbox: normalizeBbox(view.contextBbox || null),
+          contextPolygon: normalizePolygon(view.contextPolygon || null)
         }
       : null;
     this.loadedViewSnapshot = {
@@ -1425,46 +1572,246 @@ export class ShapeToolbar {
     }));
   }
 
-  startOverrideDraw(type) {
-    if (!this.boxDrawer || typeof this.boxDrawer.startPolygonOverride !== 'function') return;
-    const started = this.boxDrawer.startPolygonOverride(type, async (ov) => {
-      if (this.btnOverrideGeology) this.btnOverrideGeology.classList.remove('active', 'btn-accent');
-      if (this.btnOverrideCanopy) this.btnOverrideCanopy.classList.remove('active', 'btn-accent');
+  _clearOverrideButtonStates() {
+    this.btnOverrideGeology?.classList.remove('active', 'btn-accent');
+    this.btnOverrideCanopy?.classList.remove('active', 'btn-accent');
+    this.btnOverrideGeologyWand?.classList.remove('active', 'btn-accent');
+    this.btnOverrideCanopyWand?.classList.remove('active', 'btn-accent');
+  }
 
-      const actionLabel = ov.type === 'to_geology' ? 'Geology' : 'Removed';
-      const newOverride = {
-        ...ov,
-        label: actionLabel,
-        thumbnail: null
-      };
-      this.currentOverrides.push(newOverride);
-      this.boxDrawer.setShadeOverrides(this.currentOverrides);
-      this.renderOverrideList();
-      this.refreshModificationState();
-      this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
+  async _appendOverrideAndCaptureThumb(ov) {
+    const actionLabel = ov.type === 'to_geology' ? 'Geology' : 'Removed';
+    const newOverride = {
+      ...ov,
+      label: actionLabel,
+      thumbnail: null
+    };
+    this.currentOverrides.push(newOverride);
+    this.boxDrawer.setShadeOverrides(this.currentOverrides);
+    this.renderOverrideList();
+    this.refreshModificationState();
+    this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
 
-      const thumb = await captureShapeThumbnail(ov.bbox, ov.polygon, 100);
-      if (thumb) {
-        const target = this.currentOverrides.find((item) => item.id === newOverride.id);
-        if (target) {
-          target.thumbnail = thumb;
-          this.renderOverrideList();
-          this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
-        }
+    const thumb = await captureShapeThumbnail(ov.bbox, ov.polygon, 100);
+    if (thumb) {
+      const target = this.currentOverrides.find((item) => item.id === newOverride.id);
+      if (target) {
+        target.thumbnail = thumb;
+        this.renderOverrideList();
+        this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
       }
-    });
-
-    if (this.btnOverrideGeology) {
-      this.btnOverrideGeology.classList.toggle('active', started && type === 'to_geology');
-      this.btnOverrideGeology.classList.toggle('btn-accent', started && type === 'to_geology');
-    }
-    if (this.btnOverrideCanopy) {
-      this.btnOverrideCanopy.classList.toggle('active', started && type === 'remove_canopy');
-      this.btnOverrideCanopy.classList.toggle('btn-accent', started && type === 'remove_canopy');
     }
   }
 
+  startOverrideDraw(type) {
+    if (!this.boxDrawer || typeof this.boxDrawer.startPolygonOverride !== 'function') return;
+    this.closeWandPreviewAdjuster();
+    const started = this.boxDrawer.startPolygonOverride(
+      type,
+      async (ov) => {
+        this._clearOverrideButtonStates();
+        await this._appendOverrideAndCaptureThumb(ov);
+      },
+      () => this.startOverrideObjectPick(type)
+    );
+
+    this._clearOverrideButtonStates();
+    if (started && type === 'to_geology') {
+      this.btnOverrideGeology?.classList.add('active', 'btn-accent');
+    } else if (started && type === 'remove_canopy') {
+      this.btnOverrideCanopy?.classList.add('active', 'btn-accent');
+    }
+  }
+
+  startOverrideObjectPick(type) {
+    if (!this.boxDrawer || typeof this.boxDrawer.startObjectPickOverride !== 'function') return;
+    this.closeWandPreviewAdjuster();
+    this._wandPickAbort?.abort();
+    const pickSeq = (this._wandPickSeq = (this._wandPickSeq || 0) + 1);
+    const started = this.boxDrawer.startObjectPickOverride(type, async ({ type: ovType, lon, lat }) => {
+      recordClientAction('wand_start', { type: ovType });
+      this._clearOverrideButtonStates();
+      const abortCtrl = new AbortController();
+      this._wandPickAbort = abortCtrl;
+      try {
+        this.showToast('Detecting object boundary...', 'info');
+        const res = await selectCanopyObject(lon, lat, { aggressiveness: 0.5, signal: abortCtrl.signal });
+        if (pickSeq !== this._wandPickSeq) return;
+        if (!res?.found || !Array.isArray(res.polygon) || res.polygon.length < 3) {
+          this.showToast(res?.reason || 'No building or canopy object detected there', 'warning');
+          return;
+        }
+        this.openWandPreviewAdjuster({ type: ovType, lon, lat, initialResult: res });
+      } catch (err) {
+        if (err?.name === 'AbortError' || pickSeq !== this._wandPickSeq) return;
+        console.error('Object selection failed:', err);
+        this.showToast(`Object selection failed: ${err.message}`, 'error');
+      } finally {
+        if (this._wandPickAbort === abortCtrl) this._wandPickAbort = null;
+      }
+    });
+
+    this._clearOverrideButtonStates();
+    if (started && type === 'to_geology') {
+      this.btnOverrideGeologyWand?.classList.add('active', 'btn-accent');
+    } else if (started && type === 'remove_canopy') {
+      this.btnOverrideCanopyWand?.classList.add('active', 'btn-accent');
+    }
+  }
+
+  closeWandPreviewAdjuster() {
+    this._wandPickSeq = (this._wandPickSeq || 0) + 1;
+    this._wandPickAbort?.abort();
+    this._wandPickAbort = null;
+    if (this._wandPreviewCleanup) {
+      this._wandPreviewCleanup();
+      this._wandPreviewCleanup = null;
+    }
+    this.boxDrawer?.setOverridePreviewPolygon?.(null, null);
+  }
+
+  openWandPreviewAdjuster({ type, lon, lat, initialResult }) {
+    this.closeWandPreviewAdjuster();
+
+    let currentRes = initialResult;
+    let reqSeq = 0;
+    let debounceTimer = null;
+    let expandPx = 0;
+    this.boxDrawer?.onOverrideModeChange?.(true, type);
+    this.boxDrawer?.setOverridePreviewPolygon?.(type, currentRes.polygon);
+
+    const bar = document.createElement('div');
+    bar.className = 'glass-panel wand-preview-bar';
+    const typeLabel = type === 'to_geology' ? 'Geology' : 'Remove Canopy';
+    bar.innerHTML = `
+      <div class="wand-preview-header">
+        <span class="wand-preview-title">${typeLabel} Preview</span>
+        <span class="wand-preview-area">${Math.round(currentRes.area_m2 || 0)} m²</span>
+      </div>
+      <div class="wand-preview-slider-row">
+        <label class="wand-preview-label">Aggressiveness</label>
+        <input type="range" class="wand-aggressiveness-slider" min="0" max="100" step="5" value="50" />
+        <span class="wand-preview-pct">50%</span>
+      </div>
+      <div class="wand-preview-expand-row">
+        <span class="wand-preview-label">Expand (px)</span>
+        <div class="wand-expand-stepper">
+          <button type="button" class="btn btn-sm wand-expand-dec" title="Shrink by 1 pixel">−</button>
+          <span class="wand-expand-val">0 px</span>
+          <button type="button" class="btn btn-sm wand-expand-inc" title="Expand by 1 pixel">+</button>
+        </div>
+      </div>
+      <div class="wand-preview-actions">
+        <button type="button" class="btn btn-sm btn-accent wand-preview-apply">Apply</button>
+        <button type="button" class="btn btn-sm wand-preview-cancel">Cancel</button>
+      </div>
+    `;
+    document.body.appendChild(bar);
+
+    const areaEl = bar.querySelector('.wand-preview-area');
+    const sliderEl = bar.querySelector('.wand-aggressiveness-slider');
+    const pctEl = bar.querySelector('.wand-preview-pct');
+    const decBtn = bar.querySelector('.wand-expand-dec');
+    const incBtn = bar.querySelector('.wand-expand-inc');
+    const expandValEl = bar.querySelector('.wand-expand-val');
+    const applyBtn = bar.querySelector('.wand-preview-apply');
+    const cancelBtn = bar.querySelector('.wand-preview-cancel');
+
+    let activePreviewAbort = null;
+    const updatePreview = async () => {
+      const mySeq = ++reqSeq;
+      activePreviewAbort?.abort();
+      const abortCtrl = new AbortController();
+      activePreviewAbort = abortCtrl;
+      const aggrVal = Number(sliderEl.value) / 100;
+      try {
+        const res = await selectCanopyObject(lon, lat, {
+          aggressiveness: aggrVal,
+          expandPx,
+          signal: abortCtrl.signal,
+        });
+        if (mySeq !== reqSeq || !bar.isConnected) return;
+        if (res?.found && Array.isArray(res.polygon) && res.polygon.length >= 3) {
+          currentRes = res;
+          applyBtn.disabled = false;
+          this.boxDrawer?.setOverridePreviewPolygon?.(type, res.polygon);
+          areaEl.textContent = `${Math.round(res.area_m2 || 0)} m²`;
+        } else {
+          currentRes = null;
+          applyBtn.disabled = true;
+          areaEl.textContent = '0 m²';
+          this.boxDrawer?.setOverridePreviewPolygon?.(null, null);
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        if (mySeq === reqSeq) {
+          console.error('Wand preview update failed:', err);
+        }
+      }
+    };
+
+    sliderEl.addEventListener('input', () => {
+      const pct = Number(sliderEl.value);
+      pctEl.textContent = `${pct}%`;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(updatePreview, 100);
+    });
+
+    decBtn.addEventListener('click', () => {
+      if (expandPx <= 0) return;
+      expandPx -= 1;
+      expandValEl.textContent = `${expandPx} px`;
+      updatePreview();
+    });
+
+    incBtn.addEventListener('click', () => {
+      if (expandPx >= 15) return;
+      expandPx += 1;
+      expandValEl.textContent = `${expandPx} px`;
+      updatePreview();
+    });
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        this.closeWandPreviewAdjuster();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    this._wandPreviewCleanup = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      activePreviewAbort?.abort();
+      reqSeq++;
+      window.removeEventListener('keydown', onKeyDown);
+      bar.remove();
+      this.boxDrawer?.onOverrideModeChange?.(false, null);
+    };
+
+    applyBtn.addEventListener('click', async () => {
+      if (!currentRes?.found || !Array.isArray(currentRes.polygon) || currentRes.polygon.length < 3) {
+        this.showToast('No object selected to apply', 'warning');
+        return;
+      }
+      const ov = {
+        id: `ov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type,
+        polygon: currentRes.polygon,
+        bbox: currentRes.bbox,
+      };
+      this.closeWandPreviewAdjuster();
+      recordClientAction('wand_apply', { type });
+      await this._appendOverrideAndCaptureThumb(ov);
+      this.showToast(`Applied ${Math.round(currentRes.area_m2 || 0)} m² ${typeLabel.toLowerCase()} override`, 'success');
+    });
+
+    cancelBtn.addEventListener('click', () => {
+      recordClientAction('wand_cancel', { type });
+      this.closeWandPreviewAdjuster();
+    });
+  }
+
   deleteOverride(overrideId) {
+    recordClientAction('override_delete');
     this.boxDrawer?.setHoveredOverrideId?.(null);
     this.currentOverrides = this.currentOverrides.filter((ov) => ov.id !== overrideId);
     this.boxDrawer?.setShadeOverrides?.(this.currentOverrides);
@@ -1473,18 +1820,100 @@ export class ShapeToolbar {
     this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
   }
 
+  deletePanelArea(index) {
+    recordClientAction('panel_area_delete');
+    const selection = this.boxDrawer?.getSelection?.();
+    const polys = selection?.polygons || [];
+    if (polys.length <= 1) {
+      this.isBlankEditSession = true;
+    }
+    this.boxDrawer?.removePolygonAt?.(index);
+    this.renderOverrideList();
+    this.refreshModificationState();
+  }
+
+  _ensurePanelAreaThumb(poly, polyKey) {
+    try {
+      if (!this._panelAreaThumbs) this._panelAreaThumbs = new Map();
+      if (!this._panelAreaThumbsPending) this._panelAreaThumbsPending = new Set();
+      if (this._panelAreaThumbs.has(polyKey) || this._panelAreaThumbsPending.has(polyKey)) return;
+      const dims = computePolygonDimensions(poly);
+      if (!dims || !dims.bbox) return;
+      this._panelAreaThumbsPending.add(polyKey);
+      Promise.resolve(captureShapeThumbnail(dims.bbox, poly, 100))
+        .then((thumb) => {
+          this._panelAreaThumbsPending.delete(polyKey);
+          if (thumb) {
+            this._panelAreaThumbs.set(polyKey, thumb);
+            this.renderOverrideList();
+          }
+        })
+        .catch(() => {
+          this._panelAreaThumbsPending.delete(polyKey);
+        });
+    } catch (_) {
+      this._panelAreaThumbsPending?.delete?.(polyKey);
+    }
+  }
+
   renderOverrideList() {
     if (!this.overrideList) return;
     this.overrideList.innerHTML = '';
 
-    if (!this.currentOverrides || this.currentOverrides.length === 0) {
+    const selection = this.boxDrawer?.getSelection?.();
+    const panelPolys = Array.isArray(selection?.polygons) ? selection.polygons : [];
+    const hasOverrides = Array.isArray(this.currentOverrides) && this.currentOverrides.length > 0;
+
+    if (panelPolys.length === 0 && !hasOverrides) {
       this.boxDrawer?.setHoveredOverrideId?.(null);
       this.overrideList.style.display = 'none';
       return;
     }
 
     this.overrideList.style.display = 'flex';
-    this.currentOverrides.forEach((ov) => {
+    if (!this._panelAreaThumbs) this._panelAreaThumbs = new Map();
+
+    panelPolys.forEach((poly, pIdx) => {
+      const item = document.createElement('div');
+      item.className = 'override-item panel-area-item';
+      const title = panelPolys.length > 1 ? `Panels ${pIdx + 1}` : 'Panels';
+      const polyKey = JSON.stringify(normalizePolygon(poly));
+      const thumbUrl = this._panelAreaThumbs.get(polyKey) || null;
+      if (!thumbUrl) {
+        this._ensurePanelAreaThumb(poly, polyKey);
+      }
+
+      item.innerHTML = `
+        <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove panel area">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+          </svg>
+        </button>
+        <div class="override-item-title"></div>
+        <div class="view-item-thumb"></div>
+      `;
+
+      item.querySelector('.override-item-title').textContent = title;
+      const thumbEl = item.querySelector('.view-item-thumb');
+      if (thumbUrl) {
+        const img = document.createElement('img');
+        img.src = thumbUrl;
+        img.alt = title;
+        thumbEl.appendChild(img);
+      } else {
+        thumbEl.classList.add('is-placeholder');
+      }
+
+      item.querySelector('.btn-delete-override').addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.deletePanelArea(pIdx);
+      });
+
+      this.overrideList.appendChild(item);
+    });
+
+    (this.currentOverrides || []).forEach((ov) => {
       const item = document.createElement('div');
       item.className = 'override-item';
 
@@ -1530,6 +1959,7 @@ export class ShapeToolbar {
   }
 
   deleteView(id) {
+    recordClientAction('shape_delete');
     const deleted = this.savedViews.find(v => v.id === id);
     this.savedViews = this.savedViews.filter(v => v.id !== id);
     if (this.activeViewId === id) {

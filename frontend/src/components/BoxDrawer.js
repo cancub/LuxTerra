@@ -29,7 +29,8 @@ import {
   computeScreenAlignedRect,
   circleToPolygonAndBbox,
   openPolygonRing,
-  MAX_PATCH_AREA_M2
+  MAX_PATCH_AREA_M2,
+  MAX_CONTEXT_AREA_M2
 } from '../utils/geometry.js';
 
 export class BoxDrawer {
@@ -48,6 +49,9 @@ export class BoxDrawer {
     this.startLngLat = null;
     this.currentBbox = null;
     this.currentPolygon = null;
+    this.currentPolygons = [];
+    this.activePolygonIndex = 0;
+    this.appendOnDrawFinish = false;
     this.currentContextBbox = null; // [minLon, minLat, maxLon, maxLat] enclosing the solar array
     this.currentContextPolygon = null;
     this.isEditingContext = false;
@@ -79,6 +83,18 @@ export class BoxDrawer {
     this.overrideDrawCallback = null;
     this.overrideDragPolygon = null;
     this.onOverrideModeChange = null;
+
+    // Whole-shape move state
+    this.isMoveMode = false;
+    this.isMovingShape = false;
+    this.moveClickSticky = false;
+    this.moveViaTouch = false;
+    this.moveViaShortcut = false;
+    this.moveStartLngLat = null;
+    this.moveDownPoint = null;
+    this.moveHasDragged = false;
+    this.moveOrigSnapshot = null;
+    this.onMoveModeChange = null;
 
     this.initLayers();
     this.initTooltip();
@@ -362,9 +378,9 @@ export class BoxDrawer {
             'fill-color': [
               'match',
               ['get', 'overrideType'],
-              'to_geology', 'rgba(245, 158, 11, 0.25)',
-              'remove_canopy', 'rgba(239, 68, 68, 0.22)',
-              'rgba(56, 189, 248, 0.22)'
+              'to_geology', 'rgba(239, 68, 68, 0.12)',
+              'remove_canopy', 'rgba(239, 68, 68, 0.12)',
+              'rgba(56, 189, 248, 0.18)'
             ]
           }
         });
@@ -379,7 +395,7 @@ export class BoxDrawer {
             'line-color': [
               'match',
               ['get', 'overrideType'],
-              'to_geology', '#f59e0b',
+              'to_geology', '#ef4444',
               'remove_canopy', '#ef4444',
               '#38bdf8'
             ]
@@ -440,7 +456,7 @@ export class BoxDrawer {
     this.tooltip.style.borderRadius = '8px';
     this.tooltip.style.backdropFilter = 'blur(12px)';
     this.tooltip.addEventListener('touchstart', (e) => {
-      if (e.target.closest('.draw-tooltip-cancel')) {
+      if (e.target.closest('.draw-tooltip-cancel') || e.target.closest('.draw-tooltip-wand') || e.target.closest('.draw-tooltip-finish')) {
         e.stopPropagation();
       }
     }, { passive: true });
@@ -449,6 +465,20 @@ export class BoxDrawer {
         e.stopPropagation();
         e.preventDefault();
         this.stopDrawing();
+      } else if (e.target.closest('.draw-tooltip-finish')) {
+        e.stopPropagation();
+        e.preventDefault();
+        if (this.points.length >= 3) {
+          this.finalizePolygon(this.points);
+        }
+      } else if (e.target.closest('.draw-tooltip-wand')) {
+        e.stopPropagation();
+        e.preventDefault();
+        const switchFn = this.overrideSwitchToWandCallback;
+        this.stopDrawing({ preserveHistory: true });
+        if (typeof switchFn === 'function') {
+          switchFn();
+        }
       }
     });
     document.body.appendChild(this.tooltip);
@@ -480,21 +510,80 @@ export class BoxDrawer {
     this.notifyState();
   }
 
+  _getActivePolygonsList() {
+    if (Array.isArray(this.currentPolygons) && this.currentPolygons.length > 0) {
+      return this.currentPolygons;
+    }
+    if (this.currentPolygon && this.currentPolygon.length >= 3) {
+      return [this.currentPolygon];
+    }
+    return [];
+  }
+
+  _computePolygonsSummary(polygons = null) {
+    const list = polygons || this._getActivePolygonsList();
+    if (!list || list.length === 0) {
+      return this.currentBbox ? computeBboxDimensions(...this.currentBbox) : null;
+    }
+    if (list.length === 1) {
+      return computePolygonDimensions(list[0]);
+    }
+    let totalAreaM2 = 0.0;
+    let minLon = Infinity;
+    let minLat = Infinity;
+    let maxLon = -Infinity;
+    let maxLat = -Infinity;
+    for (const poly of list) {
+      if (!poly || poly.length < 3) continue;
+      const d = computePolygonDimensions(poly);
+      totalAreaM2 += d.areaM2;
+      if (d.bbox[0] < minLon) minLon = d.bbox[0];
+      if (d.bbox[1] < minLat) minLat = d.bbox[1];
+      if (d.bbox[2] > maxLon) maxLon = d.bbox[2];
+      if (d.bbox[3] > maxLat) maxLat = d.bbox[3];
+    }
+    if (!Number.isFinite(minLon)) return null;
+    const unionBbox = [minLon, minLat, maxLon, maxLat];
+    const boxDims = computeBboxDimensions(...unionBbox);
+    return {
+      widthM: boxDims.widthM,
+      heightM: boxDims.heightM,
+      areaM2: totalAreaM2,
+      bbox: unionBbox,
+    };
+  }
+
+  _getOtherPolygonsAreaM2(excludeIdx = -1) {
+    const list = this._getActivePolygonsList();
+    let used = 0.0;
+    for (let i = 0; i < list.length; i++) {
+      if (i === excludeIdx) continue;
+      if (list[i] && list[i].length >= 3) {
+        used += computePolygonDimensions(list[i]).areaM2;
+      }
+    }
+    return used;
+  }
+
+  getRemainingAreaM2(excludeIdx = -1) {
+    return Math.max(0.0, MAX_PATCH_AREA_M2 - this._getOtherPolygonsAreaM2(excludeIdx));
+  }
+
   notifyState() {
     if (typeof this.onStateChange === 'function') {
-      const dims = this.currentPolygon
-        ? computePolygonDimensions(this.currentPolygon)
-        : (this.currentBbox ? computeBboxDimensions(...this.currentBbox) : null);
+      const dims = this._computePolygonsSummary();
+      const polys = this._getActivePolygonsList();
 
       this.onStateChange({
         isDrawingActive: this.isDrawingActive,
         drawMode: this.drawMode,
         shapeType: this.shapeType,
-        hasShape: !!(this.currentPolygon || this.currentBbox),
+        hasShape: !!(polys.length > 0 || this.currentBbox),
         isPolygon: this.shapeType === 'polygon',
         isRectangle: this.shapeType === 'rectangle',
         currentBbox: this.currentBbox,
         currentPolygon: this.currentPolygon,
+        currentPolygons: polys,
         currentContextBbox: this.currentContextBbox,
         hasContext: !!this.currentContextBbox,
         isEditingContext: this.isEditingContext,
@@ -503,11 +592,20 @@ export class BoxDrawer {
     }
   }
 
-  startDrawing(mode = 'polygon') {
-    if (this.isDrawingActive && this.drawMode === mode) {
-      this.cancelDrawing();
-      return;
+  startDrawing(mode = 'polygon', options = {}) {
+    const { append = false } = options;
+    if (this.isDrawingActive) {
+      const wasSameMode = this.drawMode === mode && this.appendOnDrawFinish === Boolean(append);
+      this.stopDrawing({ preserveHistory: !wasSameMode });
+      if (wasSameMode) {
+        return false;
+      }
     }
+    if (append && this.getRemainingAreaM2(-1) < 25) {
+      return false;
+    }
+
+    this.appendOnDrawFinish = Boolean(append);
 
     this.drawMode = mode;
     this.shapeType = mode;
@@ -535,7 +633,7 @@ export class BoxDrawer {
     this.setHandlesVisible(true);
     this.setFillVisible(true);
 
-    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+    const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
     if (mode === 'rectangle') {
       this.showTooltip(
         0,
@@ -554,10 +652,30 @@ export class BoxDrawer {
       );
     }
 
+    this._pushDrawHistory();
     this.notifyState();
+    return true;
   }
 
-  stopDrawing() {
+  _pushDrawHistory() {
+    if (typeof window !== 'undefined' && window.history?.pushState && !this._hasDrawHistoryEntry) {
+      const token = (this._drawHistoryToken = (this._drawHistoryToken || 0) + 1);
+      window.history.pushState({ luxterraDrawing: true, luxterraDrawToken: token }, '');
+      this._hasDrawHistoryEntry = true;
+    }
+  }
+
+  _popDrawHistory() {
+    if (typeof window !== 'undefined' && this._hasDrawHistoryEntry) {
+      this._hasDrawHistoryEntry = false;
+      if (window.history?.state?.luxterraDrawing && typeof window.history.back === 'function') {
+        window.history.back();
+      }
+    }
+  }
+
+  stopDrawing(options = {}) {
+    const { preserveHistory = false } = options;
     this.isDrawingActive = false;
     this.isDragging = false;
     this.points = [];
@@ -569,9 +687,11 @@ export class BoxDrawer {
     this.rectStartPoint = null;
     this.rectStartLngLat = null;
 
-    const wasOverrideMode = this.drawMode === 'override-polygon';
+    const wasOverrideMode = this.drawMode === 'override-polygon' || this.drawMode === 'override-pick';
     this.overrideDrawType = null;
     this.overrideDrawCallback = null;
+    this.overridePickCallback = null;
+    this.overrideSwitchToWandCallback = null;
     this.overrideDragPolygon = null;
     if (wasOverrideMode) {
       this.drawMode = 'polygon';
@@ -594,13 +714,16 @@ export class BoxDrawer {
     this.map.dragPan.enable();
     this.map.doubleClickZoom.enable();
     this.hideTooltip();
+    if (!preserveHistory) {
+      this._popDrawHistory();
+    }
     this.notifyState();
   }
 
-  startPolygonOverride(type, onComplete) {
+  startPolygonOverride(type, onComplete, onSwitchToWand = null) {
     if (this.isDrawingActive) {
       const wasSameType = this.drawMode === 'override-polygon' && this.overrideDrawType === type;
-      this.cancelDrawing();
+      this.cancelDrawing({ preserveHistory: !wasSameType });
       if (wasSameType) return false;
     }
 
@@ -608,6 +731,7 @@ export class BoxDrawer {
     this.isDrawingActive = true;
     this.overrideDrawType = type;
     this.overrideDrawCallback = onComplete || null;
+    this.overrideSwitchToWandCallback = onSwitchToWand || null;
     this.points = [];
     this.isSnapToStart = false;
 
@@ -616,10 +740,91 @@ export class BoxDrawer {
     this.map.doubleClickZoom.disable();
     this.clearMidpoint();
     const label = type === 'to_geology' ? 'Mark Geology' : 'Remove Canopy';
-    this.showTooltip(0, 0, `${label}: click map to place 1st point • Esc to cancel`);
+    const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
+    const wandBtn = onSwitchToWand
+      ? '<button type="button" class="draw-tooltip-wand" title="Switch to Magic Wand 1-click object select">Wand</button>'
+      : '';
+    this.showTooltip(
+      0,
+      0,
+      isMobile
+        ? `<span>${label}: tap to place 1st point</span>${wandBtn}<button type="button" class="draw-tooltip-cancel">Cancel</button>`
+        : `<span>${label}: click map to place 1st point • Esc to cancel</span>${wandBtn}`
+    );
     if (typeof this.onOverrideModeChange === 'function') {
       this.onOverrideModeChange(true, type);
     }
+    this._pushDrawHistory();
+    this.notifyState();
+    return true;
+  }
+
+  setOverridePreviewPolygon(overrideType, polygon) {
+    const previewSrc = typeof this.map?.getSource === 'function'
+      ? this.map.getSource('draw-override-preview-source')
+      : null;
+    if (!Array.isArray(polygon) || polygon.length < 3) {
+      if (previewSrc) previewSrc.setData({ type: 'FeatureCollection', features: [] });
+      if (typeof this.onOverridePreviewChange === 'function') this.onOverridePreviewChange(null);
+      return;
+    }
+    const closed = polygon[0][0] === polygon[polygon.length - 1][0] && polygon[0][1] === polygon[polygon.length - 1][1]
+      ? polygon
+      : [...polygon, polygon[0]];
+    const ovType = overrideType || 'to_geology';
+    if (previewSrc) {
+      previewSrc.setData({
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            id: 1,
+            properties: { overrideType: ovType },
+            geometry: { type: 'Polygon', coordinates: [closed] }
+          },
+          {
+            type: 'Feature',
+            id: 2,
+            properties: { overrideType: ovType },
+            geometry: { type: 'LineString', coordinates: closed }
+          }
+        ]
+      });
+    }
+    if (typeof this.onOverridePreviewChange === 'function') {
+      this.onOverridePreviewChange(closed);
+    }
+  }
+
+  startObjectPickOverride(type, onPickCoord) {
+    if (this.isDrawingActive) {
+      const wasSameType = this.drawMode === 'override-pick' && this.overrideDrawType === type;
+      this.stopDrawing({ preserveHistory: !wasSameType });
+      if (wasSameType) return false;
+    }
+
+    this.drawMode = 'override-pick';
+    this.isDrawingActive = true;
+    this.overrideDrawType = type;
+    this.overridePickCallback = onPickCoord || null;
+    this.points = [];
+
+    this.map.getCanvas().style.cursor = 'crosshair';
+    this.map.doubleClickZoom.disable();
+    this.clearMidpoint();
+    const label = type === 'to_geology' ? 'Mark Geology' : 'Remove Canopy';
+    const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
+    this.showTooltip(
+      0,
+      0,
+      isMobile
+        ? `<span>${label}: tap building or tree</span><button type="button" class="draw-tooltip-cancel">Cancel</button>`
+        : `${label}: click building or canopy object • Esc to cancel`
+    );
+    if (typeof this.onOverrideModeChange === 'function') {
+      this.onOverrideModeChange(true, type);
+    }
+    this._pushDrawHistory();
     this.notifyState();
     return true;
   }
@@ -646,6 +851,8 @@ export class BoxDrawer {
         this.map.setLayoutProperty(id, 'visibility', vis);
       }
     }
+    this.fillVisible = Boolean(visible);
+    this.handlesVisible = Boolean(visible);
   }
 
   setShadeOverrides(overrides) {
@@ -700,9 +907,9 @@ export class BoxDrawer {
     }
   }
 
-  cancelDrawing() {
+  cancelDrawing(options = {}) {
     if (this.isDrawingActive) {
-      this.stopDrawing();
+      this.stopDrawing(options);
       if (this.currentPolygon) {
         this.renderFinalShape(this.currentPolygon, false);
         this.updateHandles(this.currentPolygon, false);
@@ -723,22 +930,32 @@ export class BoxDrawer {
   computeScreenRectangle(startLngLat, currentScreenPoint) {
     if (!startLngLat || !currentScreenPoint) return null;
     const startScreen = this.map.project(startLngLat);
+    const maxArea = (this.drawMode !== 'override-polygon' && this.appendOnDrawFinish)
+      ? Math.max(25, this.getRemainingAreaM2(-1))
+      : MAX_PATCH_AREA_M2;
     return computeScreenAlignedRect(
       startScreen,
       currentScreenPoint,
       (pt) => this.map.unproject(pt),
-      MAX_PATCH_AREA_M2
+      maxArea
     );
   }
 
   renderPreviewShape(coordinates, isClamped = false) {
     const boxSource = this.map.getSource('draw-box-source');
     if (boxSource) {
+      const existingFeatures = (this.appendOnDrawFinish && this.currentPolygons.length > 0)
+        ? this.currentPolygons.map((poly, idx) => {
+            const f = polygonToGeoJSON(poly);
+            f.id = 100 + idx;
+            return f;
+          })
+        : [];
       const feature = polygonToGeoJSON(coordinates);
       feature.id = 1;
       boxSource.setData({
         type: 'FeatureCollection',
-        features: [feature]
+        features: [...existingFeatures, feature]
       });
       this.map.setFeatureState(
         { source: 'draw-box-source', id: 1 },
@@ -771,31 +988,53 @@ export class BoxDrawer {
 
   finalizeRectangle(rectData) {
     if (!rectData || rectData.areaM2 < 25) {
+      this.appendOnDrawFinish = false;
       this.stopDrawing();
-      this.clearSource();
+      if (this.currentPolygons.length > 0) {
+        this.renderFinalShape(this.currentPolygon, false);
+        this.updateHandles(this.currentPolygon, false);
+      } else {
+        this.clearSource();
+      }
       return;
     }
 
     this.shapeType = 'polygon';
+    if (this.appendOnDrawFinish && this.currentPolygons.length > 0) {
+      this.currentPolygons = [...this.currentPolygons, rectData.coordinates];
+      this.activePolygonIndex = this.currentPolygons.length - 1;
+    } else {
+      this.clearContext(false);
+      this.currentPolygons = [rectData.coordinates];
+      this.activePolygonIndex = 0;
+    }
+    this.appendOnDrawFinish = false;
     this.currentPolygon = rectData.coordinates;
-    this.currentBbox = rectData.bbox;
+    const summaryDims = this._computePolygonsSummary(this.currentPolygons);
+    this.currentBbox = summaryDims ? summaryDims.bbox : rectData.bbox;
 
     this.stopDrawing();
-    this.renderFinalShape(rectData.coordinates, rectData.isClamped);
-    this.updateHandles(rectData.coordinates, rectData.isClamped);
+    this.renderFinalShape(this.currentPolygon, rectData.isClamped);
+    this.updateHandles(this.currentPolygon, rectData.isClamped);
     this.notifyState();
-
-    this.onSelectionComplete({
-      bbox: rectData.bbox,
-      polygon: rectData.coordinates,
-      dimensions: rectData.dimensions,
-      shapeType: 'polygon',
-      isRectangle: false
-    });
+    this.notifySelection();
   }
 
   bindKeyboardEvents() {
+    window.addEventListener('popstate', () => {
+      if (this._hasDrawHistoryEntry && window.history?.state?.luxterraDrawToken !== this._drawHistoryToken) {
+        this._hasDrawHistoryEntry = false;
+        if (this.isDrawingActive) {
+          this.stopDrawing();
+        }
+      }
+    });
+
     window.addEventListener('keydown', (e) => {
+      const tag = e.target?.tagName || (typeof document !== 'undefined' ? document.activeElement?.tagName : null);
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) {
+        return;
+      }
       if (e.key === 'Shift') {
         this.isShiftHeld = true;
         if (this.hoveredHandleId !== null && this.shapeType === 'polygon' && this.currentPolygon) {
@@ -803,6 +1042,17 @@ export class BoxDrawer {
             { source: 'draw-handles-source', id: this.hoveredHandleId },
             { deleteHover: true }
           );
+        }
+      }
+
+      if (e.key === 'Escape') {
+        if (this.isMovingShape) {
+          this._cancelShapeMove();
+          return;
+        }
+        if (this.isMoveMode) {
+          this.stopMoveMode();
+          return;
         }
       }
 
@@ -857,9 +1107,30 @@ export class BoxDrawer {
       };
     };
 
-    // 1. Pointer down: can start a drag-rectangle or finalize click-to-start rectangle
+    // 1. Pointer down: can start a move, drag-rectangle, or finalize click-to-start rectangle
     const onDrawDown = (e) => {
-      if (!this.isDrawingActive) return;
+      if (this.isMovingShape && this.moveClickSticky) {
+        this._finishShapeMove();
+        return;
+      }
+
+      const isShortcutMove = !this.isDrawingActive && !this.isMoveMode &&
+        Boolean(e.originalEvent?.ctrlKey && e.originalEvent?.shiftKey);
+      if ((this.isMoveMode || isShortcutMove) && this._isPointInMoveTarget(e.lngLat)) {
+        e.preventDefault?.();
+        e.originalEvent?.preventDefault?.();
+        if (isShortcutMove) {
+          this.map.dragPan.disable();
+        }
+        this._beginShapeMove(e.lngLat, e.point, { viaShortcut: isShortcutMove });
+        return;
+      }
+
+      if (!this.isDrawingActive || this.drawMode === 'override-pick') return;
+
+      if (this.drawMode === 'override-pick') {
+        return;
+      }
 
       if (this.drawMode === 'rectangle') {
         if (this.rectState === 'idle') {
@@ -888,33 +1159,58 @@ export class BoxDrawer {
 
     this.map.on('mousedown', onDrawDown);
     this.map.on('touchstart', (e) => {
-      if (!this.isDrawingActive) return;
       if (e.originalEvent?.touches && e.originalEvent.touches.length > 1) return;
+      if (this.isMoveMode && this._isPointInMoveTarget(e.lngLat)) {
+        e.preventDefault?.();
+        e.originalEvent?.preventDefault?.();
+        this._beginShapeMove(e.lngLat, e.point, { viaTouch: true });
+        return;
+      }
+      if (!this.isDrawingActive || this.drawMode === 'override-pick') return;
       e.preventDefault?.();
       e.originalEvent?.preventDefault?.();
       onDrawDown(e);
     });
 
-    // 2. Pointer move: updates preview for screen-parallel rectangle or polygon line
+    // 2. Pointer move: updates preview for shape move, screen-parallel rectangle, or polygon line
     const onDrawMove = (e) => {
       this.lastMousePoint = e.point;
       this.lastMouseLngLat = e.lngLat;
       const { clientX, clientY } = getClientXY(e);
 
+      if (this.isMovingShape && !this.moveViaTouch) {
+        this._updateShapeMove(e.lngLat, e.point);
+        return;
+      }
+
+      if (this.isMoveMode && !this.isDrawingActive) {
+        this.map.getCanvas().style.cursor = this._isPointInMoveTarget(e.lngLat) ? 'grab' : 'default';
+        return;
+      }
+
       if (!this.isDrawingActive) {
         if (!this.isResizing) {
           this.updateHandlesHoverVisibility(e.point);
         }
-        if (!this.isResizing && this.handlesVisible && this.shapeType === 'polygon' && this.currentPolygon && !this.hoveredHandleId) {
-          const segData = this.findClosestSegment(e.point);
-          if (segData && segData.distancePx <= 18) {
-            this.showMidpoint(segData.segmentIndex, segData.midpoint);
+        if (!this.isResizing && this.handlesVisible && !this.hoveredHandleId) {
+          const targetPoly = this.activeEditTarget === 'context' ? this.currentContextPolygon : this.currentPolygon;
+          if (targetPoly && (this.activeEditTarget === 'context' || this.shapeType === 'polygon')) {
+            const segData = this.findClosestSegment(e.point);
+            if (segData && segData.distancePx <= 18) {
+              this.showMidpoint(segData.segmentIndex, segData.midpoint);
+            } else {
+              this.clearMidpoint();
+            }
           } else {
             this.clearMidpoint();
           }
         } else if (this.activeMidpoint && (this.hoveredHandleId || !this.handlesVisible)) {
           this.clearMidpoint();
         }
+        return;
+      }
+
+      if (this.drawMode === 'override-pick') {
         return;
       }
 
@@ -1015,8 +1311,14 @@ export class BoxDrawer {
 
     this.map.on('mousemove', onDrawMove);
     this.map.on('touchmove', (e) => {
-      if (!this.isDrawingActive) return;
       if (e.originalEvent?.touches && e.originalEvent.touches.length > 1) return;
+      if (this.isMovingShape && this.moveViaTouch) {
+        e.preventDefault?.();
+        e.originalEvent?.preventDefault?.();
+        this._updateShapeMove(e.lngLat, e.point);
+        return;
+      }
+      if (!this.isDrawingActive) return;
       e.preventDefault?.();
       e.originalEvent?.preventDefault?.();
       onDrawMove(e);
@@ -1025,6 +1327,20 @@ export class BoxDrawer {
     // 3. Click: places vertices or closes polygon (or absorbs rectangle drag finish)
     this.map.on('click', (e) => {
       if (!this.isDrawingActive) return;
+
+      if (this.drawMode === 'override-pick') {
+        const cb = this.overridePickCallback;
+        const ovType = this.overrideDrawType || 'to_geology';
+        this.cancelDrawing();
+        if (typeof cb === 'function') {
+          cb({ type: ovType, lon: e.lngLat.lng, lat: e.lngLat.lat });
+        }
+        return;
+      }
+
+      if (this.drawMode === 'override-pick') {
+        return;
+      }
 
       if (this.drawMode === 'rectangle') {
         if (this.justFinishedDrag) {
@@ -1059,7 +1375,23 @@ export class BoxDrawer {
 
     // 4. Mouse up: finalizes drag or transitions to expanding
     const finalizeMouseUp = (e) => {
+      if (this.isMovingShape && !this.moveViaTouch) {
+        if (this.moveHasDragged || this.moveViaShortcut) {
+          this._finishShapeMove();
+        } else if (!this.moveClickSticky) {
+          this.moveClickSticky = true;
+          if (this.lastMousePoint) {
+            this.showTooltip(this.lastMousePoint.x, this.lastMousePoint.y, 'Move mouse to position, click to drop');
+          }
+        }
+        return;
+      }
+
       if (!this.isDrawingActive) return;
+
+      if (this.drawMode === 'override-pick') {
+        return;
+      }
 
       if (this.drawMode === 'rectangle') {
         if (this.justFinishedDrag) {
@@ -1134,8 +1466,17 @@ export class BoxDrawer {
 
     this.map.on('mouseup', finalizeMouseUp);
     this.map.on('touchend', (e) => {
+      if (this.isMovingShape && this.moveViaTouch) {
+        this._finishShapeMove();
+        return;
+      }
       if (!this.isDrawingActive) return;
       finalizeMouseUp(e);
+    });
+    this.map.on('touchcancel', () => {
+      if (this.isMovingShape && this.moveViaTouch) {
+        this._finishShapeMove();
+      }
     });
     window.addEventListener('mouseup', finalizeMouseUp);
 
@@ -1143,7 +1484,15 @@ export class BoxDrawer {
     this.map.on('dblclick', (e) => {
       if (!this.isDrawingActive) return;
       e.preventDefault();
-      e.stopPropagation();
+      if (e.originalEvent?.stopPropagation) {
+        e.originalEvent.stopPropagation();
+      } else if (typeof e.stopPropagation === 'function') {
+        e.stopPropagation();
+      }
+      if (this.drawMode === 'override-pick') {
+        return;
+      }
+
       if (this.drawMode === 'rectangle') {
         // Double click is strictly ignored in rectangle mode
         return;
@@ -1313,6 +1662,11 @@ export class BoxDrawer {
 
     if (this.points.length === 0) {
       this.isSnapToStart = false;
+      if (this.drawMode === 'override-polygon') {
+        const ovPreviewSource = this.map.getSource('draw-override-preview-source');
+        if (ovPreviewSource) ovPreviewSource.setData({ type: 'FeatureCollection', features: [] });
+        return;
+      }
       this.clearDrawingSources();
       if (clientX !== null && clientY !== null) {
         this.showTooltip(clientX, clientY, 'Click map to place 1st point • Esc to cancel');
@@ -1396,9 +1750,16 @@ export class BoxDrawer {
     } else {
       const boxSource = this.map.getSource('draw-box-source');
       if (boxSource) {
+        const existingFeatures = (this.appendOnDrawFinish && this.currentPolygons.length > 0)
+          ? this.currentPolygons.map((poly, idx) => {
+              const f = polygonToGeoJSON(poly);
+              f.id = 100 + idx;
+              return f;
+            })
+          : [];
         boxSource.setData({
           type: 'FeatureCollection',
-          features
+          features: [...existingFeatures, ...features]
         });
       }
 
@@ -1470,8 +1831,11 @@ export class BoxDrawer {
 
     let dims = computePolygonDimensions(finalPoints);
     let isClamped = false;
-    if (dims.areaM2 > MAX_PATCH_AREA_M2) {
-      const clamped = clampPolygonToMaxArea(finalPoints, MAX_PATCH_AREA_M2);
+    const maxAllowedArea = (this.drawMode !== 'override-polygon' && this.appendOnDrawFinish)
+      ? Math.max(25, this.getRemainingAreaM2(-1))
+      : MAX_PATCH_AREA_M2;
+    if (dims.areaM2 > maxAllowedArea) {
+      const clamped = clampPolygonToMaxArea(finalPoints, maxAllowedArea);
       finalPoints = clamped.coordinates;
       dims = computePolygonDimensions(finalPoints);
       isClamped = true;
@@ -1501,28 +1865,34 @@ export class BoxDrawer {
       return;
     }
 
+    if (this.appendOnDrawFinish && this.currentPolygons.length > 0) {
+      this.currentPolygons = [...this.currentPolygons, finalPoints];
+      this.activePolygonIndex = this.currentPolygons.length - 1;
+    } else {
+      this.clearContext(false);
+      this.currentPolygons = [finalPoints];
+      this.activePolygonIndex = 0;
+    }
+    this.appendOnDrawFinish = false;
     this.currentPolygon = finalPoints;
-    this.currentBbox = dims.bbox;
+    const summaryDims = this._computePolygonsSummary(this.currentPolygons);
+    this.currentBbox = summaryDims ? summaryDims.bbox : dims.bbox;
 
     this.renderFinalShape(finalPoints, isClamped);
     this.updateHandles(finalPoints, isClamped);
     this.stopDrawing();
     this.notifyState();
-
-    this.onSelectionComplete({
-      bbox: dims.bbox,
-      polygon: finalPoints,
-      dimensions: dims
-    });
+    this.notifySelection();
   }
 
   getUniqueVertexCount() {
-    if (!this.currentPolygon || !Array.isArray(this.currentPolygon)) return 0;
-    const n = this.currentPolygon.length;
+    const poly = this.activeEditTarget === 'context' ? this.currentContextPolygon : this.currentPolygon;
+    if (!poly || !Array.isArray(poly)) return 0;
+    const n = poly.length;
     if (
       n > 3 &&
-      this.currentPolygon[0][0] === this.currentPolygon[n - 1][0] &&
-      this.currentPolygon[0][1] === this.currentPolygon[n - 1][1]
+      poly[0][0] === poly[n - 1][0] &&
+      poly[0][1] === poly[n - 1][1]
     ) {
       return n - 1;
     }
@@ -1530,16 +1900,18 @@ export class BoxDrawer {
   }
 
   deletePolygonVertex(index) {
-    if (!this.currentPolygon || this.shapeType !== 'polygon') return;
+    const isCtx = this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon);
+    const poly = isCtx ? this.currentContextPolygon : this.currentPolygon;
+    if (!poly || (!isCtx && this.shapeType !== 'polygon')) return;
 
-    let pts = openPolygonRing(this.currentPolygon);
+    let pts = openPolygonRing(poly);
 
     if (pts.length <= 3) {
       if (this.lastMousePoint) {
         this.showTooltip(
           this.lastMousePoint.x,
           this.lastMousePoint.y,
-          '<span style="color:#f87171;">Cannot delete point: oblong shape requires at least 3 points</span>'
+          '<span style="color:#f87171;">Cannot delete point: shape requires at least 3 points</span>'
         );
         setTimeout(() => this.hideTooltip(), 1800);
       }
@@ -1552,37 +1924,58 @@ export class BoxDrawer {
     pts.splice(index, 1);
     const closedPts = [...pts, [pts[0][0], pts[0][1]]];
 
+    const areaLimit = isCtx
+      ? MAX_CONTEXT_AREA_M2 * 0.998
+      : Math.max(25, this.getRemainingAreaM2(this.activePolygonIndex));
     let dims = computePolygonDimensions(closedPts);
-    let isClamped = dims.areaM2 > MAX_PATCH_AREA_M2;
+    let isClamped = dims.areaM2 > areaLimit;
     let finalPts = closedPts;
     if (isClamped) {
-      const clamped = clampPolygonToMaxArea(closedPts, MAX_PATCH_AREA_M2);
+      const clamped = clampPolygonToMaxArea(closedPts, areaLimit);
       finalPts = clamped.coordinates;
       dims = computePolygonDimensions(finalPts);
     }
 
+    if (isCtx) {
+      const innerBbox = this.currentBbox || (this.currentPolygon ? computePolygonDimensions(this.currentPolygon).bbox : null);
+      if (innerBbox && !this._polygonEnclosesBbox(finalPts, innerBbox)) {
+        return;
+      }
+      this.currentContextPolygon = finalPts;
+      this.currentContextBbox = dims.bbox;
+      this.clearMidpoint();
+      this.renderContextShape();
+      this.updateHandles(finalPts, isClamped);
+      this.hideTooltip();
+      this.notifyState();
+      this.notifySelection();
+      return;
+    }
+
     this.currentPolygon = finalPts;
-    this.currentBbox = dims.bbox;
+    if (this.currentPolygons.length > 0) {
+      this.currentPolygons = this.currentPolygons.map((p, i) => (i === this.activePolygonIndex ? finalPts : p));
+    } else {
+      this.currentPolygons = [finalPts];
+      this.activePolygonIndex = 0;
+    }
+    const summaryDims = this._computePolygonsSummary(this.currentPolygons);
+    this.currentBbox = summaryDims ? summaryDims.bbox : dims.bbox;
 
     this.clearMidpoint();
     this.renderFinalShape(finalPts, isClamped);
     this.updateHandles(finalPts, isClamped);
     this.hideTooltip();
     this.notifyState();
-
-    this.onSelectionComplete({
-      bbox: dims.bbox,
-      polygon: finalPts,
-      dimensions: dims,
-      shapeType: 'polygon',
-      isPolygon: true
-    });
+    this.notifySelection();
   }
 
   insertVertexAndStartDrag(segmentIndex, initialCoords) {
-    if (this.shapeType !== 'polygon' || !this.currentPolygon) return;
+    const isCtx = this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon);
+    const poly = isCtx ? this.currentContextPolygon : this.currentPolygon;
+    if ((!isCtx && this.shapeType !== 'polygon') || !poly) return;
 
-    let pts = openPolygonRing(this.currentPolygon);
+    let pts = openPolygonRing(poly);
 
     if (segmentIndex < 0 || segmentIndex >= pts.length) return;
 
@@ -1590,20 +1983,32 @@ export class BoxDrawer {
     pts.splice(newIdx, 0, [initialCoords[0], initialCoords[1]]);
 
     const closedPts = [...pts, [pts[0][0], pts[0][1]]];
-    this.currentPolygon = closedPts;
-
     this.clearMidpoint();
-    this.renderFinalShape(closedPts, false);
-    this.updateHandles(closedPts, false);
+    if (isCtx) {
+      this.currentContextPolygon = closedPts;
+      this.renderContextShape();
+      this.updateHandles(closedPts, false);
+    } else {
+      this.currentPolygon = closedPts;
+      if (this.currentPolygons.length > 0) {
+        this.currentPolygons = this.currentPolygons.map((p, i) => (i === this.activePolygonIndex ? closedPts : p));
+      } else {
+        this.currentPolygons = [closedPts];
+        this.activePolygonIndex = 0;
+      }
+      this.renderFinalShape(closedPts, false);
+      this.updateHandles(closedPts, false);
+    }
 
     // Immediately start dragging this new vertex
     this.startVertexDrag(newIdx, null, 'grabbing');
   }
 
   findClosestSegment(screenPoint) {
-    if (!this.currentPolygon || this.currentPolygon.length < 3 || !screenPoint) return null;
+    const poly = this.activeEditTarget === 'context' ? this.currentContextPolygon : this.currentPolygon;
+    if (!poly || poly.length < 3 || !screenPoint) return null;
 
-    let pts = openPolygonRing(this.currentPolygon);
+    let pts = openPolygonRing(poly);
 
     const n = pts.length;
     let minDistance = Infinity;
@@ -1774,6 +2179,42 @@ export class BoxDrawer {
   onVertexDrag(newLngLat) {
     const newCoord = [newLngLat.lng, newLngLat.lat];
 
+    if (this.activeEditTarget === 'context' && this.currentContextPolygon && this.activeVertexIndex !== null) {
+      const idx = this.activeVertexIndex;
+      if (idx < 0 || idx >= this.currentContextPolygon.length) return;
+      const pts = this.currentContextPolygon.map((p) => [...p]);
+      pts[idx] = newCoord;
+      if (idx === 0) pts[pts.length - 1] = newCoord;
+      if (idx === pts.length - 1) pts[0] = newCoord;
+
+      const ctxLimit = MAX_CONTEXT_AREA_M2 * 0.998;
+      let dims = computePolygonDimensions(pts);
+      let isClamped = dims.areaM2 > ctxLimit;
+      let finalPts = pts;
+      if (isClamped) {
+        const clamped = clampPolygonToMaxArea(pts, ctxLimit);
+        finalPts = clamped.coordinates;
+        dims = computePolygonDimensions(finalPts);
+      }
+
+      const innerBbox = this.currentBbox || (this.currentPolygon ? computePolygonDimensions(this.currentPolygon).bbox : null);
+      if (innerBbox && !this._polygonEnclosesBbox(finalPts, innerBbox)) {
+        const screenPos = this.map.project(newLngLat);
+        this.showTooltip(screenPos.x, screenPos.y, 'Shadow Box must enclose solar area', true);
+        return;
+      }
+
+      this.currentContextPolygon = finalPts;
+      this.currentContextBbox = dims.bbox;
+      this.renderContextShape();
+      this.updateHandles(finalPts, isClamped);
+
+      const msg = `Shadow Box: ${dims.areaM2.toLocaleString('en-US', { maximumFractionDigits: 0 })} m²${isClamped ? ` (Max ${MAX_CONTEXT_AREA_M2.toLocaleString('en-US')} m² reached)` : ''}`;
+      const screenPos = this.map.project(newLngLat);
+      this.showTooltip(screenPos.x, screenPos.y, msg, isClamped);
+      return;
+    }
+
     if (this.currentPolygon) {
       const idx = this.activeVertexIndex;
       if (idx === null || idx === undefined || idx < 0 || idx >= this.currentPolygon.length) return;
@@ -1784,22 +2225,31 @@ export class BoxDrawer {
       if (idx === 0) pts[pts.length - 1] = newCoord;
       if (idx === pts.length - 1) pts[0] = newCoord;
 
+      const maxAllowed = Math.max(25, this.getRemainingAreaM2(this.activePolygonIndex));
       let dims = computePolygonDimensions(pts);
-      let isClamped = dims.areaM2 > MAX_PATCH_AREA_M2;
+      let isClamped = dims.areaM2 > maxAllowed;
       let finalPts = pts;
       if (isClamped) {
-        const clamped = clampPolygonToMaxArea(pts, MAX_PATCH_AREA_M2);
+        const clamped = clampPolygonToMaxArea(pts, maxAllowed);
         finalPts = clamped.coordinates;
         dims = computePolygonDimensions(finalPts);
       }
 
       this.currentPolygon = finalPts;
-      this.currentBbox = dims.bbox;
+      if (this.currentPolygons.length > 0) {
+        this.currentPolygons = this.currentPolygons.map((p, i) => (i === this.activePolygonIndex ? finalPts : p));
+      } else {
+        this.currentPolygons = [finalPts];
+        this.activePolygonIndex = 0;
+      }
+      const summaryDims = this._computePolygonsSummary(this.currentPolygons);
+      this.currentBbox = summaryDims ? summaryDims.bbox : dims.bbox;
 
       this.renderFinalShape(finalPts, isClamped);
       this.updateHandles(finalPts, isClamped);
 
-      const msg = `Reshape: ${dims.areaM2.toLocaleString('en-US', { maximumFractionDigits: 0 })} m²${isClamped ? ' (Max 100,000 m² reached)' : ''}`;
+      const totalArea = summaryDims ? summaryDims.areaM2 : dims.areaM2;
+      const msg = `Reshape: ${totalArea.toLocaleString('en-US', { maximumFractionDigits: 0 })} m²${isClamped ? ' (Max 100,000 m² reached)' : ''}`;
       const screenPos = this.map.project(newLngLat);
       this.showTooltip(screenPos.x, screenPos.y, msg, isClamped);
       return;
@@ -1841,46 +2291,35 @@ export class BoxDrawer {
     this.activeCornerId = null;
     this.hideTooltip();
     this.updateHandlesHoverVisibility(this.lastMousePoint);
-    if (this.currentPolygon) {
-      const dims = computePolygonDimensions(this.currentPolygon);
-      this.notifyState();
-      this.onSelectionComplete({
-        bbox: dims.bbox,
-        polygon: this.currentPolygon,
-        dimensions: dims,
-        shapeType: this.shapeType,
-        isRectangle: this.shapeType === 'rectangle'
-      });
-      return;
-    }
-
-    if (this.currentBbox) {
-      const dims = computeBboxDimensions(...this.currentBbox);
-      this.notifyState();
-      this.onSelectionComplete({
-        bbox: this.currentBbox,
-        polygon: null,
-        dimensions: dims,
-        shapeType: 'rectangle',
-        isRectangle: true
-      });
-    }
+    this.notifyState();
+    this.notifySelection();
   }
 
   renderFinalShape(coordinates, isClamped = false) {
     const source = this.map.getSource('draw-box-source');
     if (!source) return;
 
-    const feature = polygonToGeoJSON(coordinates);
-    feature.id = 1;
+    const polys = (this.currentPolygons && this.currentPolygons.length > 1)
+      ? this.currentPolygons
+      : [coordinates];
+    const features = polys
+      .filter((p) => Array.isArray(p) && p.length >= 3)
+      .map((p, idx) => {
+        const f = polygonToGeoJSON(p);
+        f.id = idx + 1;
+        return f;
+      });
 
     source.setData({
       type: 'FeatureCollection',
-      features: [feature]
+      features
     });
 
+    const activeId = (this.currentPolygons && this.currentPolygons.length > 1)
+      ? (this.activePolygonIndex + 1)
+      : 1;
     this.map.setFeatureState(
-      { source: 'draw-box-source', id: 1 },
+      { source: 'draw-box-source', id: activeId },
       { clamped: isClamped }
     );
   }
@@ -1927,17 +2366,13 @@ export class BoxDrawer {
       [w, s],
       [w, n]
     ];
+    this.currentPolygons = [this.currentPolygon];
+    this.activePolygonIndex = 0;
     this.renderFinalShape(this.currentPolygon, this.isClamped);
     this.createHandles();
     this.notifyState();
     if (notify) {
-      this.onSelectionComplete({
-        bbox: targetBbox,
-        polygon: this.currentPolygon,
-        dimensions: dims,
-        shapeType: 'polygon',
-        isRectangle: false
-      });
+      this.notifySelection();
     }
   }
 
@@ -1963,6 +2398,8 @@ export class BoxDrawer {
 
     this.shapeType = 'polygon';
     this.currentPolygon = finalPoints;
+    this.currentPolygons = [finalPoints];
+    this.activePolygonIndex = 0;
     this.currentBbox = dims.bbox;
     this.isClamped = isClamped;
 
@@ -1971,18 +2408,86 @@ export class BoxDrawer {
     this.notifyState();
 
     if (notify) {
-      this.onSelectionComplete({
-        bbox: dims.bbox,
-        polygon: finalPoints,
-        dimensions: dims,
-        shapeType: 'polygon',
-        isRectangle: false
-      });
+      this.notifySelection();
     }
   }
 
-  setSelection({ bbox, polygon, contextBbox = null, shapeType = null }) {
-    if (polygon && Array.isArray(polygon) && polygon.length >= 3) {
+  setPolygons(polygonsList, notify = true) {
+    const valid = Array.isArray(polygonsList)
+      ? polygonsList.filter((p) => Array.isArray(p) && p.length >= 3)
+      : [];
+    if (valid.length === 0) {
+      this.clearSelection();
+      return;
+    }
+    if (valid.length === 1) {
+      this.setPolygon(valid[0], 'polygon', notify);
+      return;
+    }
+
+    let remaining = MAX_PATCH_AREA_M2;
+    const normalizedList = [];
+    for (const ring of valid) {
+      if (remaining < 25) break;
+      let pts = ring.map((pt) => [pt[0], pt[1]]);
+      if (pts[0][0] !== pts[pts.length - 1][0] || pts[0][1] !== pts[pts.length - 1][1]) {
+        pts.push([pts[0][0], pts[0][1]]);
+      }
+      let dims = computePolygonDimensions(pts);
+      if (dims.areaM2 > remaining) {
+        pts = clampPolygonToMaxArea(pts, remaining).coordinates;
+        dims = computePolygonDimensions(pts);
+      }
+      remaining = Math.max(0, remaining - dims.areaM2);
+      normalizedList.push(pts);
+    }
+
+    if (normalizedList.length === 0) {
+      this.clearSelection();
+      return;
+    }
+
+    this.shapeType = 'polygon';
+    this.currentPolygons = normalizedList;
+    this.activePolygonIndex = 0;
+    this.currentPolygon = normalizedList[0];
+    const summaryDims = this._computePolygonsSummary(normalizedList);
+    this.currentBbox = summaryDims ? summaryDims.bbox : computePolygonDimensions(normalizedList[0]).bbox;
+    this.isClamped = false;
+
+    this.renderFinalShape(this.currentPolygon, false);
+    this.createHandles();
+    this.notifyState();
+    if (notify) {
+      this.notifySelection();
+    }
+  }
+
+  removePolygonAt(index, notify = true) {
+    const list = this._getActivePolygonsList();
+    if (index < 0 || index >= list.length) return;
+    const nextList = list.filter((_, i) => i !== index);
+    if (nextList.length === 0) {
+      this.clearSelection();
+      return;
+    }
+    this.currentPolygons = nextList;
+    this.activePolygonIndex = Math.min(this.activePolygonIndex, nextList.length - 1);
+    this.currentPolygon = nextList[this.activePolygonIndex];
+    const summaryDims = this._computePolygonsSummary(nextList);
+    this.currentBbox = summaryDims ? summaryDims.bbox : computePolygonDimensions(this.currentPolygon).bbox;
+    this.renderFinalShape(this.currentPolygon, false);
+    this.createHandles();
+    this.notifyState();
+    if (notify) {
+      this.notifySelection();
+    }
+  }
+
+  setSelection({ bbox, polygon, polygons = null, contextBbox = null, contextPolygon = null, shapeType = null }) {
+    if (polygons && Array.isArray(polygons) && polygons.some((p) => Array.isArray(p) && p.length >= 3)) {
+      this.setPolygons(polygons, false);
+    } else if (polygon && Array.isArray(polygon) && polygon.length >= 3) {
       this.setPolygon(polygon, shapeType, false);
     } else if (bbox && Array.isArray(bbox) && bbox.length === 4) {
       this.setBox(bbox, false);
@@ -1991,12 +2496,75 @@ export class BoxDrawer {
       return;
     }
 
-    if (contextBbox && Array.isArray(contextBbox) && contextBbox.length === 4) {
+    if (contextPolygon && Array.isArray(contextPolygon) && contextPolygon.length >= 3) {
+      this.setContextPolygon(contextPolygon, false);
+    } else if (contextBbox && Array.isArray(contextBbox) && contextBbox.length === 4) {
       this.setContextBox(contextBbox, false);
     } else {
       this.clearContext(false);
     }
     this.notifySelection();
+  }
+
+  _polygonEnclosesBbox(poly, bbox) {
+    if (!poly || poly.length < 3 || !bbox || bbox.length !== 4) return false;
+    const [w, s, e, n] = bbox;
+    const corners = [
+      [w, s],
+      [e, s],
+      [e, n],
+      [w, n]
+    ];
+    const pointInPoly = (pt) => {
+      const [x, y] = pt;
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i];
+        const [xj, yj] = poly[j];
+        const intersect = ((yi > y) !== (yj > y)) &&
+          (x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-18) + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    };
+    return corners.every(pointInPoly);
+  }
+
+  setContextPolygon(points, notify = true) {
+    if (!points || points.length < 3) return;
+
+    let finalPoints = points.map((pt) => [pt[0], pt[1]]);
+    if (
+      finalPoints[0][0] !== finalPoints[finalPoints.length - 1][0] ||
+      finalPoints[0][1] !== finalPoints[finalPoints.length - 1][1]
+    ) {
+      finalPoints.push([finalPoints[0][0], finalPoints[0][1]]);
+    }
+
+    let dims = computePolygonDimensions(finalPoints);
+    if (dims.areaM2 > MAX_CONTEXT_AREA_M2) {
+      const clamped = clampPolygonToMaxArea(finalPoints, MAX_CONTEXT_AREA_M2);
+      finalPoints = clamped.coordinates;
+      dims = computePolygonDimensions(finalPoints);
+    }
+
+    const innerBbox = this.currentBbox || (this.currentPolygon ? computePolygonDimensions(this.currentPolygon).bbox : null);
+    if (innerBbox && !this._polygonEnclosesBbox(finalPoints, innerBbox)) {
+      this.setContextBox(dims.bbox, notify);
+      return;
+    }
+
+    this.currentContextPolygon = finalPoints;
+    this.currentContextBbox = dims.bbox;
+
+    this.renderContextShape();
+    if (this.activeEditTarget === 'context') {
+      this.createHandles();
+    }
+    this.notifyState();
+    if (notify) {
+      this.notifySelection();
+    }
   }
 
   setContextBox(bbox, notify = true) {
@@ -2068,14 +2636,15 @@ export class BoxDrawer {
   }
 
   notifySelection() {
-    const dims = this.currentPolygon
-      ? computePolygonDimensions(this.currentPolygon)
-      : (this.currentBbox ? computeBboxDimensions(...this.currentBbox) : null);
+    const dims = this._computePolygonsSummary();
+    const polys = this._getActivePolygonsList();
 
     this.onSelectionComplete({
       bbox: this.currentBbox,
       polygon: this.currentPolygon,
+      polygons: polys.length > 0 ? polys : null,
       contextBbox: this.currentContextBbox,
+      contextPolygon: this.currentContextPolygon,
       dimensions: dims,
       shapeType: this.shapeType,
       isRectangle: this.shapeType === 'rectangle',
@@ -2084,27 +2653,228 @@ export class BoxDrawer {
   }
 
   clearSelection() {
+    if (this.isMoveMode || this.isMovingShape) {
+      this.stopMoveMode();
+    }
     this.clearContext(false);
     this.clearBox();
     this.notifyState();
     this.onSelectionComplete({
       bbox: null,
       polygon: null,
+      polygons: null,
       contextBbox: null,
       dimensions: null,
       shapeType: null
     });
   }
 
+  startMoveMode() {
+    if (!this.currentPolygon && !this.currentBbox) return false;
+    if (this.isDrawingActive) {
+      this.cancelDrawing();
+    }
+    this.clearMidpoint();
+    this.isMoveMode = true;
+    this.map.dragPan.disable();
+    this.map.getCanvas().style.cursor = 'grab';
+    this.onMoveModeChange?.(true);
+    return true;
+  }
+
+  stopMoveMode() {
+    if (this.isMovingShape) {
+      this._cancelShapeMove();
+    }
+    const wasActive = this.isMoveMode;
+    this.isMoveMode = false;
+    this.moveClickSticky = false;
+    this.map.dragPan.enable();
+    this.map.getCanvas().style.cursor = '';
+    this.hideTooltip();
+    if (wasActive) {
+      this.onMoveModeChange?.(false);
+    }
+  }
+
+  toggleMoveMode() {
+    if (this.isMoveMode) {
+      this.stopMoveMode();
+      return false;
+    }
+    return this.startMoveMode();
+  }
+
+  _findPolygonIndexAtLngLat(lngLat) {
+    if (!lngLat) return -1;
+    const x = lngLat.lng;
+    const y = lngLat.lat;
+    const polys = this._getActivePolygonsList();
+    for (let k = 0; k < polys.length; k++) {
+      const poly = polys[k];
+      if (!poly || poly.length < 3) continue;
+      let inside = false;
+      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i];
+        const [xj, yj] = poly[j];
+        const intersect = ((yi > y) !== (yj > y)) &&
+          (x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-18) + xi);
+        if (intersect) inside = !inside;
+      }
+      if (inside) return k;
+    }
+    return -1;
+  }
+
+  _isPointInMoveTarget(lngLat) {
+    if (!lngLat) return false;
+    if (this._findPolygonIndexAtLngLat(lngLat) !== -1) return true;
+    if (!this.currentPolygon && this.currentBbox && this.currentBbox.length === 4) {
+      const [w, s, e, n] = this.currentBbox;
+      return lngLat.lng >= w && lngLat.lng <= e && lngLat.lat >= s && lngLat.lat <= n;
+    }
+    return false;
+  }
+
+  _beginShapeMove(lngLat, point, { viaTouch = false, viaShortcut = false } = {}) {
+    const targetIdx = this._findPolygonIndexAtLngLat(lngLat);
+    if (targetIdx >= 0 && this.currentPolygons.length > 0) {
+      this.activePolygonIndex = targetIdx;
+      this.currentPolygon = this.currentPolygons[targetIdx];
+    }
+    this.isMovingShape = true;
+    this.moveClickSticky = false;
+    this.moveViaTouch = viaTouch;
+    this.moveViaShortcut = viaShortcut;
+    this.moveHasDragged = false;
+    this.moveStartLngLat = lngLat;
+    this.moveDownPoint = point;
+    this.moveTargetIndex = targetIdx >= 0 ? targetIdx : this.activePolygonIndex;
+    this.moveOrigSnapshot = {
+      polygon: this.currentPolygon ? this.currentPolygon.map((pt) => [pt[0], pt[1]]) : null,
+      polygons: this.currentPolygons.map((ring) => ring.map((pt) => [pt[0], pt[1]])),
+      bbox: this.currentBbox ? [...this.currentBbox] : null,
+      contextPolygon: this.currentContextPolygon ? this.currentContextPolygon.map((pt) => [pt[0], pt[1]]) : null,
+      contextBbox: this.currentContextBbox ? [...this.currentContextBbox] : null,
+    };
+    this.map.getCanvas().style.cursor = 'grabbing';
+  }
+
+  _translateRing(ring, dLon, dLat) {
+    return ring ? ring.map(([lon, lat]) => [lon + dLon, lat + dLat]) : null;
+  }
+
+  _translateBbox(bbox, dLon, dLat) {
+    return bbox ? [bbox[0] + dLon, bbox[1] + dLat, bbox[2] + dLon, bbox[3] + dLat] : null;
+  }
+
+  _updateShapeMove(lngLat, point) {
+    if (!this.isMovingShape || !this.moveOrigSnapshot || !this.moveStartLngLat) return;
+    if (point && this.moveDownPoint) {
+      const dist = Math.hypot(point.x - this.moveDownPoint.x, point.y - this.moveDownPoint.y);
+      if (dist >= 3) this.moveHasDragged = true;
+    }
+    const dLon = lngLat.lng - this.moveStartLngLat.lng;
+    const dLat = lngLat.lat - this.moveStartLngLat.lat;
+
+    const movedPoly = this._translateRing(this.moveOrigSnapshot.polygon, dLon, dLat);
+    this.currentPolygon = movedPoly;
+    if (this.moveOrigSnapshot.polygons && this.moveOrigSnapshot.polygons.length > 1) {
+      this.currentPolygons = this.moveOrigSnapshot.polygons.map((ring, idx) =>
+        idx === this.moveTargetIndex ? movedPoly : ring
+      );
+      const summary = this._computePolygonsSummary(this.currentPolygons);
+      this.currentBbox = summary ? summary.bbox : this._translateBbox(this.moveOrigSnapshot.bbox, dLon, dLat);
+    } else {
+      this.currentPolygons = movedPoly ? [movedPoly] : [];
+      this.currentBbox = this._translateBbox(this.moveOrigSnapshot.bbox, dLon, dLat);
+      this.currentContextPolygon = this._translateRing(this.moveOrigSnapshot.contextPolygon, dLon, dLat);
+      this.currentContextBbox = this._translateBbox(this.moveOrigSnapshot.contextBbox, dLon, dLat);
+    }
+
+    if (this.currentPolygon) {
+      this.renderFinalShape(this.currentPolygon, this.isClamped);
+    } else if (this.currentBbox) {
+      this.renderFinalBbox(this.currentBbox, this.isClamped);
+    }
+    if (this.currentContextPolygon) {
+      this.renderContextShape();
+    }
+    if (this.handlesVisible) {
+      this.createHandles();
+    }
+    if (point) {
+      const msg = this.moveClickSticky ? 'Click to drop shape' : 'Release to place shape';
+      this.showTooltip(point.x, point.y, msg);
+    }
+  }
+
+  _finishShapeMove() {
+    if (!this.isMovingShape) return;
+    const wasShortcut = this.moveViaShortcut;
+    this.isMovingShape = false;
+    this.moveClickSticky = false;
+    this.moveViaTouch = false;
+    this.moveViaShortcut = false;
+    this.moveStartLngLat = null;
+    this.moveDownPoint = null;
+    this.moveOrigSnapshot = null;
+    this.hideTooltip();
+
+    if (wasShortcut && !this.isMoveMode) {
+      this.map.dragPan.enable();
+    }
+    this.map.getCanvas().style.cursor = this.isMoveMode ? 'grab' : '';
+    this.createHandles();
+    this.notifyState();
+    this.notifySelection();
+  }
+
+  _cancelShapeMove() {
+    if (!this.isMovingShape) return;
+    const snap = this.moveOrigSnapshot;
+    const wasShortcut = this.moveViaShortcut;
+    this.isMovingShape = false;
+    this.moveClickSticky = false;
+    this.moveViaTouch = false;
+    this.moveViaShortcut = false;
+    this.moveStartLngLat = null;
+    this.moveDownPoint = null;
+    this.moveOrigSnapshot = null;
+    this.hideTooltip();
+
+    if (snap) {
+      this.currentPolygon = snap.polygon;
+      this.currentPolygons = snap.polygons || (snap.polygon ? [snap.polygon] : []);
+      this.currentBbox = snap.bbox;
+      this.currentContextPolygon = snap.contextPolygon;
+      this.currentContextBbox = snap.contextBbox;
+      if (this.currentPolygon) {
+        this.renderFinalShape(this.currentPolygon, this.isClamped);
+      } else if (this.currentBbox) {
+        this.renderFinalBbox(this.currentBbox, this.isClamped);
+      }
+      if (this.currentContextPolygon) {
+        this.renderContextShape();
+      }
+      this.createHandles();
+    }
+    if (wasShortcut && !this.isMoveMode) {
+      this.map.dragPan.enable();
+    }
+    this.map.getCanvas().style.cursor = this.isMoveMode ? 'grab' : '';
+  }
+
   getSelection() {
-    const dims = this.currentPolygon
-      ? computePolygonDimensions(this.currentPolygon)
-      : (this.currentBbox ? computeBboxDimensions(...this.currentBbox) : null);
+    const dims = this._computePolygonsSummary();
+    const polys = this._getActivePolygonsList();
 
     return {
       bbox: this.currentBbox,
       polygon: this.currentPolygon,
+      polygons: polys.length > 0 ? polys : null,
       contextBbox: this.currentContextBbox,
+      contextPolygon: this.currentContextPolygon,
       dimensions: dims,
       shapeType: this.shapeType,
       isRectangle: this.shapeType === 'rectangle',
@@ -2126,6 +2896,9 @@ export class BoxDrawer {
   clearBox() {
     this.currentBbox = null;
     this.currentPolygon = null;
+    this.currentPolygons = [];
+    this.activePolygonIndex = 0;
+    this.appendOnDrawFinish = false;
     this.shapeType = null;
     this.isClamped = false;
     this.points = [];
@@ -2268,7 +3041,54 @@ export class BoxDrawer {
       this.setFillVisible(false);
       return;
     }
-    this.setHandlesVisible(this.isPointInHoverShell(screenPoint, 10));
+    if (!this.isResizing && this.currentPolygons && this.currentPolygons.length > 1) {
+      let bestIdx = -1;
+      let bestDist = Infinity;
+      for (let i = 0; i < this.currentPolygons.length; i++) {
+        const ring = openPolygonRing(this.currentPolygons[i]);
+        if (!ring || ring.length < 3) continue;
+        const sPts = ring.map((pt) => this.map.project(pt));
+        const d = this.minDistanceToBoundaryPx(screenPoint, sPts);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+      if (bestIdx >= 0 && bestIdx !== this.activePolygonIndex && bestDist <= 20) {
+        this.activePolygonIndex = bestIdx;
+        this.currentPolygon = this.currentPolygons[bestIdx];
+        if (this.activeEditTarget === 'panel') {
+          this.updateHandles(this.currentPolygon, false);
+        }
+      }
+    }
+    const inPanelShell = this.isPointInHoverShell(screenPoint, 10);
+    if (inPanelShell) {
+      if (this.activeEditTarget !== 'panel') {
+        this.activeEditTarget = 'panel';
+        if (this.currentPolygon) this.updateHandles(this.currentPolygon, false);
+        else if (this.currentBbox) this.updateHandles(this.currentBbox, false);
+      }
+      this.setHandlesVisible(true);
+      this.setFillVisible(this.isPointInBorderBand(screenPoint, 30));
+      return;
+    }
+
+    if (this.currentContextPolygon && this.currentContextPolygon.length >= 3) {
+      const ctxScreenPts = openPolygonRing(this.currentContextPolygon).map((pt) => this.map.project(pt));
+      const minCtxDist = this.minDistanceToBoundaryPx(screenPoint, ctxScreenPts);
+      if (minCtxDist <= 10) {
+        if (this.activeEditTarget !== 'context') {
+          this.activeEditTarget = 'context';
+          this.updateHandles(this.currentContextPolygon, false);
+        }
+        this.setHandlesVisible(true);
+        this.setFillVisible(false);
+        return;
+      }
+    }
+
+    this.setHandlesVisible(false);
     this.setFillVisible(this.isPointInBorderBand(screenPoint, 30));
   }
 
@@ -2353,14 +3173,31 @@ export class BoxDrawer {
   }
 
   showTooltip(x, y, textOrHtml, isClamped = false) {
-    const isMobile = typeof window !== 'undefined' && window.innerWidth <= 768;
+    const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
+    const isBannerPos = (x === 0 && y === 0) || (isMobile && this.isDrawingActive);
+    let html = textOrHtml;
+    if (isMobile && this.isDrawingActive) {
+      const canFinishPoly = (this.drawMode === 'polygon' || this.drawMode === 'override-polygon') && this.points.length >= 3;
+      if (canFinishPoly && !html.includes('draw-tooltip-finish')) {
+        html += '<button type="button" class="draw-tooltip-finish">Done</button>';
+      }
+      if (!html.includes('draw-tooltip-cancel')) {
+        html += '<button type="button" class="draw-tooltip-cancel">Cancel</button>';
+      }
+    }
+
     if (isMobile) {
-      const isBannerPos = x === 0 && y === 0;
       this.tooltip.style.left = isBannerPos ? '10px' : `${Math.max(10, Math.min(x, window.innerWidth - 220))}px`;
       this.tooltip.style.top = isBannerPos ? '58px' : `${Math.max(58, y)}px`;
       this.tooltip.style.transform = isBannerPos ? 'none' : 'translate(14px, 14px)';
       this.tooltip.style.maxWidth = isBannerPos ? 'calc(100vw - 74px)' : 'calc(100vw - 24px)';
       this.tooltip.style.whiteSpace = 'normal';
+    } else if (isBannerPos) {
+      this.tooltip.style.left = '16px';
+      this.tooltip.style.top = '64px';
+      this.tooltip.style.transform = 'none';
+      this.tooltip.style.maxWidth = '';
+      this.tooltip.style.whiteSpace = '';
     } else {
       this.tooltip.style.left = `${x}px`;
       this.tooltip.style.top = `${y}px`;
@@ -2368,10 +3205,10 @@ export class BoxDrawer {
       this.tooltip.style.maxWidth = '';
       this.tooltip.style.whiteSpace = '';
     }
-    this.tooltip.style.display = isMobile && x === 0 && y === 0 ? 'flex' : 'block';
+    this.tooltip.style.display = isBannerPos ? 'flex' : 'block';
     this.tooltip.style.borderColor = isClamped ? 'var(--accent-danger)' : 'var(--border-card)';
     this.tooltip.style.color = isClamped ? '#fca5a5' : 'var(--text-primary)';
-    this.tooltip.innerHTML = textOrHtml;
+    this.tooltip.innerHTML = html;
   }
 
   hideTooltip() {

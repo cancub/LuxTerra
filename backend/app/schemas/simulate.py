@@ -30,13 +30,19 @@ class ShadeOverride(BaseModel):
     @model_validator(mode="after")
     def check_geometry(self):
         if self.polygon is not None:
-            if len(self.polygon) < 3:
-                raise ValueError("ShadeOverride polygon must have at least 3 vertices")
+            if len(self.polygon) < 3 or len(self.polygon) > 2000:
+                raise ValueError("ShadeOverride polygon must have between 3 and 2000 vertices")
             for pt in self.polygon:
                 if len(pt) < 2:
                     raise ValueError("Each ShadeOverride polygon vertex must have [lon, lat]")
+                lon, lat = float(pt[0]), float(pt[1])
+                if not (math.isfinite(lon) and math.isfinite(lat)) or not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+                    raise ValueError(f"ShadeOverride polygon coordinate out of WGS84 range: [{lon}, {lat}]")
             return self
         if self.center is not None and self.radius_m is not None:
+            lon, lat = float(self.center[0]), float(self.center[1])
+            if not (math.isfinite(lon) and math.isfinite(lat)) or not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+                raise ValueError(f"ShadeOverride center out of WGS84 range: [{lon}, {lat}]")
             return self
         raise ValueError("ShadeOverride requires either 'polygon' or both 'center' and 'radius_m'")
 
@@ -49,11 +55,22 @@ class SimulateRequest(BaseModel):
     bbox: GeoBoundingBox = Field(..., description="Target patch bounding box in WGS84")
     polygon: Optional[List[List[float]]] = Field(
         default=None,
+        max_length=2000,
         description="Optional closed polygon coordinates [[lon, lat], ...] defining exact oblong/irregular boundary within bbox"
+    )
+    polygons: Optional[List[List[List[float]]]] = Field(
+        default=None,
+        max_length=50,
+        description="Optional list of closed polygon coordinates [[[lon, lat], ...], ...] defining multiple solar panel areas within bbox"
     )
     context_bbox: Optional[GeoBoundingBox] = Field(
         default=None,
         description="Optional wider visual context bounding box enclosing the solar array for shadow visualization"
+    )
+    context_polygon: Optional[List[List[float]]] = Field(
+        default=None,
+        max_length=2000,
+        description="Optional closed polygon coordinates [[lon, lat], ...] defining the visual Shadow Box shape"
     )
     date: str = Field(..., description="Simulation date in YYYY-MM-DD format (e.g. 2026-06-21)")
     time_step_minutes: int = Field(default=1, ge=1, le=60, description="Interval in minutes between frames")
@@ -64,16 +81,25 @@ class SimulateRequest(BaseModel):
     buffer_meters: float = Field(default=1000.0, ge=100.0, le=2000.0, description="Outward shadow search perimeter buffer")
     resolution_m: float = Field(default=1.0, ge=0.5, le=10.0, description="Simulation grid resolution in meters")
     include_tree_canopy: bool = Field(default=True, description="Enable vegetative tree canopy and structure ray-marching")
-    canopy_mode: str = Field(default="seasonal", description="Canopy phenology mode: 'seasonal', 'leaf_on', 'leaf_off', 'bare_terrain'")
+    canopy_mode: Literal["seasonal", "leaf_on", "leaf_off", "bare_terrain"] = Field(
+        default="seasonal", description="Canopy phenology mode: 'seasonal', 'leaf_on', 'leaf_off', 'bare_terrain'"
+    )
+    cloud_cover: float = Field(
+        default=0.0, ge=0.0, le=1.0, description="Cloud cover fraction (0.0 = clear sky, 1.0 = heavy overcast/storm)"
+    )
     shade_overrides: List[ShadeOverride] = Field(
         default_factory=list,
-        description="Optional circular overrides to reclassify canopy as geology or remove canopy"
+        max_length=100,
+        description="Optional polygon (or legacy circular) overrides to reclassify canopy as geology or remove canopy"
     )
 
     @model_validator(mode="before")
     @classmethod
     def allow_enclosing_bbox_for_polygon(cls, data: Any) -> Any:
-        if isinstance(data, dict) and isinstance(data.get("polygon"), list) and len(data["polygon"]) >= 3:
+        if isinstance(data, dict) and (
+            (isinstance(data.get("polygon"), list) and len(data["polygon"]) >= 3)
+            or (isinstance(data.get("polygons"), list) and any(isinstance(p, list) and len(p) >= 3 for p in data["polygons"]))
+        ):
             raw_bbox = data.get("bbox")
             if isinstance(raw_bbox, dict) and all(
                 k in raw_bbox and raw_bbox[k] is not None
@@ -100,7 +126,7 @@ class SimulateRequest(BaseModel):
                 )
         return data
 
-    @field_validator("polygon")
+    @field_validator("polygon", "context_polygon")
     @classmethod
     def validate_polygon_coords(cls, v: Optional[List[List[float]]]) -> Optional[List[List[float]]]:
         if v is None:
@@ -111,6 +137,17 @@ class SimulateRequest(BaseModel):
             lon, lat = float(pt[0]), float(pt[1])
             if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
                 raise ValueError(f"Polygon coordinate out of WGS84 range: [{lon}, {lat}].")
+        return v
+
+    @field_validator("polygons")
+    @classmethod
+    def validate_polygons_coords(cls, v: Optional[List[List[List[float]]]]) -> Optional[List[List[List[float]]]]:
+        if v is None:
+            return v
+        for ring in v:
+            if not isinstance(ring, (list, tuple)):
+                raise ValueError("Each entry in polygons must be a list of [lon, lat] vertices.")
+            cls.validate_polygon_coords(list(ring))
         return v
 
     @field_validator("date")
@@ -125,7 +162,19 @@ class SimulateRequest(BaseModel):
     @model_validator(mode="after")
     def validate_simulation_area(self) -> "SimulateRequest":
         max_area = config.max_patch_area_m2
-        
+        max_context_area = config.max_context_area_m2
+
+        if self.context_polygon and len(self.context_polygon) > 0:
+            if len(self.context_polygon) < 3:
+                raise ValueError("Shadow Box polygon must have at least 3 vertices.")
+            cp_area = calculate_polygon_area_meters(self.context_polygon)
+            if cp_area <= 0.1:
+                raise ValueError("Shadow Box polygon has zero or degenerate area.")
+            if cp_area > max_context_area:
+                raise ValueError(
+                    f"Shadow Box polygon area ({cp_area:,.1f} m²) exceeds the maximum allowable limit of {max_context_area:,.0f} m²."
+                )
+
         # If context_bbox is provided, it forms the outer visualization boundary
         if self.context_bbox:
             c_area = calculate_bbox_area_meters(
@@ -134,9 +183,10 @@ class SimulateRequest(BaseModel):
                 self.context_bbox.max_lon,
                 self.context_bbox.max_lat
             )
-            if c_area > max_area:
+            bbox_limit = max_context_area * 4.0 if (self.context_polygon and len(self.context_polygon) >= 3) else max_context_area
+            if c_area > bbox_limit:
                 raise ValueError(
-                    f"Visual context area ({c_area:,.1f} m²) exceeds the maximum allowable limit of {max_area:,.0f} m²."
+                    f"Visual context area ({c_area:,.1f} m²) exceeds the maximum allowable limit of {bbox_limit:,.0f} m²."
                 )
             # Enclosure check: context_bbox must fully enclose bbox
             eps = 1e-6
@@ -148,16 +198,36 @@ class SimulateRequest(BaseModel):
                     "Visual context boundary must fully enclose the solar array boundary."
                 )
 
-        if self.polygon and len(self.polygon) > 0:
-            if len(self.polygon) < 3:
-                raise ValueError("Selected polygon must have at least 3 vertices.")
-            poly_area = calculate_polygon_area_meters(self.polygon)
-            if poly_area <= 0.1:
-                raise ValueError("Selected polygon has zero or degenerate area.")
-            if poly_area > max_area:
+        active_polygons = (
+            [p for p in self.polygons if p and len(p) > 0]
+            if self.polygons and len(self.polygons) > 0
+            else ([self.polygon] if self.polygon and len(self.polygon) > 0 else [])
+        )
+
+        if active_polygons:
+            total_poly_area = 0.0
+            for poly in active_polygons:
+                if len(poly) < 3:
+                    raise ValueError("Selected polygon must have at least 3 vertices.")
+                p_area = calculate_polygon_area_meters(poly)
+                if p_area <= 0.1:
+                    raise ValueError("Selected polygon has zero or degenerate area.")
+                total_poly_area += p_area
+            if total_poly_area > max_area:
                 raise ValueError(
-                    f"Selected polygon area ({poly_area:,.1f} m²) exceeds the maximum allowable limit of {max_area:,.0f} m²."
+                    f"Selected polygon area ({total_poly_area:,.1f} m²) exceeds the maximum allowable limit of {max_area:,.0f} m²."
                 )
+            bbox_area = calculate_bbox_area_meters(
+                self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat
+            )
+            enclosing_limit = max_context_area * 4.0 if len(active_polygons) > 1 else max_area * 4.0
+            if bbox_area > enclosing_limit:
+                raise ValueError(
+                    f"Enclosing bounding box area ({bbox_area:,.1f} m²) is disproportionately large for the selected polygon."
+                )
+            eff_area = self.context_bbox and calculate_bbox_area_meters(
+                self.context_bbox.min_lon, self.context_bbox.min_lat, self.context_bbox.max_lon, self.context_bbox.max_lat
+            ) or bbox_area
         else:
             bbox = self.bbox
             area = calculate_bbox_area_meters(bbox.min_lon, bbox.min_lat, bbox.max_lon, bbox.max_lat)
@@ -165,6 +235,14 @@ class SimulateRequest(BaseModel):
                 raise ValueError(
                     f"Selected area ({area:,.1f} m²) exceeds the maximum allowable limit of {max_area:,.0f} m²."
                 )
+            eff_area = area
+
+        est_pixels = eff_area / (self.resolution_m ** 2)
+        est_frames = 1440.0 / self.time_step_minutes
+        if est_pixels * est_frames > 350_000_000:
+            raise ValueError(
+                "Requested resolution and time step exceed the compute budget. Increase resolution_m or time_step_minutes."
+            )
         return self
 
 
@@ -186,6 +264,7 @@ class SimulateMetadata(BaseModel):
     include_tree_canopy: bool = True
     canopy_mode: str = "seasonal"
     canopy_transmittance: float = Field(default=0.15, description="Fractional direct beam canopy transmittance")
+    cloud_cover: float = Field(default=0.0, description="Cloud cover fraction applied to simulation (0..1)")
     date: str
     time_step_minutes: int
     buffer_meters: float
@@ -233,6 +312,8 @@ class TimestepMetric(BaseModel):
     unshaded_power_kw: float = Field(default=0.0, description="Clear-sky unshaded power in kW without terrain or canopy shadows")
     incident_power_kw: float = Field(default=0.0, description="Clear-sky direct beam potential on panels in kW")
     diffuse_power_kw: float = Field(default=0.0, description="Diffuse sky radiation reaching panels in kW")
+    dni_w_m2: float = Field(default=0.0, description="Direct normal irradiance (W/m²) at this timestep")
+    dhi_w_m2: float = Field(default=0.0, description="Diffuse horizontal irradiance (W/m²) at this timestep")
     canopy_loss_kw: float = Field(default=0.0, description="Power lost specifically to vegetative tree canopy shade in kW")
     geological_loss_kw: float = Field(default=0.0, description="Power lost specifically to geological/terrain shadows in kW")
     self_shading_loss_kw: float = Field(default=0.0, description="Power lost specifically to panel-to-panel self-shading in kW")

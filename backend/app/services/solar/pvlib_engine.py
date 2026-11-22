@@ -13,6 +13,7 @@ from ...interfaces.solar_engine import SolarEngine
 from ...schemas.domain import SolarAngles, IrradianceComponents
 from ...constants import DEFAULT_TIMEZONE
 from .geometry import compute_solar_angles, compute_seasonal_optimal_tilt
+from .cloud_model import apply_cloud_cover_to_irradiance
 
 
 class PvlibSolarEngine(SolarEngine):
@@ -87,10 +88,12 @@ class PvlibSolarEngine(SolarEngine):
         latitude: float,
         longitude: float,
         angles: SolarAngles,
-        altitude_m: float = 0.0
+        altitude_m: float = 0.0,
+        cloud_cover: float = 0.0,
     ) -> IrradianceComponents:
         """
-        Calculates clear-sky DNI, DHI, and unshaded Plane-of-Array (POA) irradiance for a single timestamp.
+        Calculates DNI, DHI, and unshaded Plane-of-Array (POA) irradiance for a single timestamp,
+        optionally attenuated by cloud_cover in [0, 1].
         Delegates to the vectorized series engine.
         """
         if angles.elevation_deg <= 0.0:
@@ -108,7 +111,8 @@ class PvlibSolarEngine(SolarEngine):
             latitude,
             longitude,
             [angles],
-            altitude_m=altitude_m
+            altitude_m=altitude_m,
+            cloud_cover=cloud_cover,
         )[0]
 
     def calculate_irradiance_series(
@@ -117,10 +121,12 @@ class PvlibSolarEngine(SolarEngine):
         latitude: float,
         longitude: float,
         angles_list: List[SolarAngles],
-        altitude_m: float = 0.0
+        altitude_m: float = 0.0,
+        cloud_cover: float = 0.0,
     ) -> List[IrradianceComponents]:
         """
-        Vectorized computation of clear-sky Ineichen irradiance and POA trigonometry across a DatetimeIndex.
+        Vectorized computation of Ineichen irradiance (optionally attenuated by cloud cover)
+        and POA trigonometry across a DatetimeIndex.
         """
         if len(timestamps) == 0:
             return []
@@ -137,6 +143,9 @@ class PvlibSolarEngine(SolarEngine):
         dhi_arr = cs["dhi"].to_numpy(dtype=np.float64)
 
         elevs = np.array([a.elevation_deg for a in angles_list], dtype=np.float64)
+        if cloud_cover > 0.0:
+            dni_arr, dhi_arr = apply_cloud_cover_to_irradiance(dni_arr, dhi_arr, elevs, cloud_cover)
+
         inc_rads = np.radians([a.incident_angle_deg for a in angles_list])
         tilt_rads = np.radians([a.optimal_tilt_deg for a in angles_list])
 

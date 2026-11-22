@@ -635,3 +635,138 @@ test('BoxDrawer: dblclick deduplicates trailing click vertex and Backspace to 0 
   assert.equal(map.getSource('draw-box-source').data.features.length, 0);
 });
 
+test('BoxDrawer: startObjectPickOverride captures clicked coordinate and exits pick mode', () => {
+  const map = createMockMap(0);
+  const drawer = new BoxDrawer(map);
+  let picked = null;
+
+  const started = drawer.startObjectPickOverride('to_geology', (res) => {
+    picked = res;
+  });
+  assert.equal(started, true);
+  assert.equal(drawer.isDrawingActive, true);
+  assert.equal(drawer.drawMode, 'override-pick');
+
+  map.trigger('click', { point: { x: 150, y: 150 }, lngLat: { lng: -73.61, lat: 45.51 } });
+  assert.deepEqual(picked, { type: 'to_geology', lon: -73.61, lat: 45.51 });
+  assert.equal(drawer.isDrawingActive, false);
+  assert.equal(drawer.drawMode, 'polygon');
+});
+
+test('BoxDrawer: move mode locks map, defers selection callback until drop, and supports sticky click + Ctrl+Shift+drag + mobile touch', () => {
+  const map = createMockMap(0);
+  let dragPanEnabled = true;
+  map.dragPan.disable = () => { dragPanEnabled = false; };
+  map.dragPan.enable = () => { dragPanEnabled = true; };
+
+  let selectionCalls = 0;
+  let lastSelection = null;
+  const drawer = new BoxDrawer(map, null, (sel) => {
+    selectionCalls++;
+    lastSelection = sel;
+  });
+
+  drawer.setSelection({
+    bbox: [-73.620, 45.500, -73.618, 45.502],
+    polygon: [
+      [-73.620, 45.502],
+      [-73.618, 45.502],
+      [-73.618, 45.500],
+      [-73.620, 45.500],
+      [-73.620, 45.502],
+    ],
+    contextBbox: [-73.621, 45.499, -73.617, 45.503],
+  });
+  const initialCalls = selectionCalls;
+
+  // 1. Toggle move mode -> locks map
+  assert.equal(drawer.toggleMoveMode(), true);
+  assert.equal(dragPanEnabled, false);
+
+  // Drag inside shape: moves polygon + context without calling onSelectionComplete until mouseup
+  map.trigger('mousedown', { point: { x: 100, y: 100 }, lngLat: { lng: -73.619, lat: 45.501 } });
+  map.trigger('mousemove', { point: { x: 120, y: 120 }, lngLat: { lng: -73.617, lat: 45.502 } });
+  assert.equal(selectionCalls, initialCalls);
+  assert.ok(Math.abs(drawer.currentPolygon[0][0] - (-73.618)) < 1e-6);
+  assert.ok(Math.abs(drawer.currentContextPolygon[0][0] - (-73.619)) < 1e-6);
+
+  map.trigger('mouseup', { point: { x: 120, y: 120 }, lngLat: { lng: -73.617, lat: 45.502 } });
+  assert.equal(selectionCalls, initialCalls + 1);
+  assert.ok(Math.abs(lastSelection.bbox[0] - (-73.618)) < 1e-6);
+
+  // 2. Sticky click-move-click in move mode
+  map.trigger('mousedown', { point: { x: 120, y: 120 }, lngLat: { lng: -73.617, lat: 45.502 } });
+  map.trigger('mouseup', { point: { x: 120, y: 120 }, lngLat: { lng: -73.617, lat: 45.502 } });
+  assert.equal(drawer.moveClickSticky, true);
+  assert.equal(selectionCalls, initialCalls + 1);
+
+  map.trigger('mousemove', { point: { x: 140, y: 140 }, lngLat: { lng: -73.616, lat: 45.503 } });
+  assert.equal(selectionCalls, initialCalls + 1);
+  map.trigger('mousedown', { point: { x: 140, y: 140 }, lngLat: { lng: -73.616, lat: 45.503 } });
+  assert.equal(drawer.moveClickSticky, false);
+  assert.equal(selectionCalls, initialCalls + 2);
+
+  // 3. Mobile touch tap-drag-drop in move mode (never sticky)
+  map.trigger('touchstart', { point: { x: 140, y: 140 }, lngLat: { lng: -73.616, lat: 45.503 } });
+  map.trigger('touchmove', { point: { x: 150, y: 150 }, lngLat: { lng: -73.615, lat: 45.504 } });
+  assert.equal(selectionCalls, initialCalls + 2);
+  map.trigger('touchend', { point: { x: 150, y: 150 }, lngLat: { lng: -73.615, lat: 45.504 } });
+  assert.equal(drawer.moveClickSticky, false);
+  assert.equal(selectionCalls, initialCalls + 3);
+
+  // Exit move mode -> unlocks map
+  assert.equal(drawer.toggleMoveMode(), false);
+  assert.equal(dragPanEnabled, true);
+
+  // 4. Desktop Ctrl+Shift+Click & drag without move mode active
+  map.trigger('mousedown', {
+    point: { x: 150, y: 150 },
+    lngLat: { lng: -73.615, lat: 45.504 },
+    originalEvent: { ctrlKey: true, shiftKey: true, preventDefault() {} },
+  });
+  assert.equal(dragPanEnabled, false);
+  map.trigger('mousemove', { point: { x: 160, y: 160 }, lngLat: { lng: -73.614, lat: 45.505 } });
+  assert.equal(selectionCalls, initialCalls + 3);
+  map.trigger('mouseup', { point: { x: 160, y: 160 }, lngLat: { lng: -73.614, lat: 45.505 } });
+  assert.equal(dragPanEnabled, true);
+  assert.equal(selectionCalls, initialCalls + 4);
+});
+
+test('BoxDrawer: supports adding multiple panel areas (append mode), removing individual panel areas, and capping total area', () => {
+  const map = createMockMap(0);
+  let lastSel = null;
+  const drawer = new BoxDrawer(map, null, (sel) => { lastSel = sel; });
+
+  const poly1 = [
+    [-73.6180, 45.5025],
+    [-73.6174, 45.5025],
+    [-73.6174, 45.5030],
+    [-73.6180, 45.5030],
+    [-73.6180, 45.5025],
+  ];
+  drawer.setPolygon(poly1);
+  assert.equal(drawer.getSelection().polygons.length, 1);
+
+  // Append a second panel area via startDrawing('polygon', { append: true })
+  assert.equal(drawer.startDrawing('polygon', { append: true }), true);
+  const poly2 = [
+    [-73.6170, 45.5031],
+    [-73.6164, 45.5031],
+    [-73.6164, 45.5036],
+    [-73.6170, 45.5036],
+  ];
+  drawer.finalizePolygon(poly2);
+  assert.equal(lastSel.polygons.length, 2);
+  assert.equal(map.getSource('draw-box-source').data.features.length, 2);
+
+  // Removing the first panel area leaves the second panel area active
+  drawer.removePolygonAt(0);
+  assert.equal(lastSel.polygons.length, 1);
+  assert.equal(map.getSource('draw-box-source').data.features.length, 1);
+
+  // Removing the last panel area clears selection
+  drawer.removePolygonAt(0);
+  assert.equal(lastSel.polygons, null);
+  assert.equal(lastSel.bbox, null);
+});
+

@@ -19,7 +19,16 @@ export class ShadowRenderer {
     this.cols = 0;
     this._decodedTerrain = null;
     this._decodedCanopy = null;
+    this._scratchImgData = null;
     this.lastDecodedMasks = null;
+  }
+
+  _getScratchImageData(rows, cols) {
+    if (!this.ctx) return null;
+    if (!this._scratchImgData || this._scratchImgData.width !== cols || this._scratchImgData.height !== rows) {
+      this._scratchImgData = this.ctx.createImageData(cols, rows);
+    }
+    return this._scratchImgData;
   }
 
   /**
@@ -58,9 +67,10 @@ export class ShadowRenderer {
       canopyShade: (canopyBase64Str && canopyShadeBase64Str) ? this._decodedCanopyShade : null
     };
 
+    const scratchImg = this._getScratchImageData(rows, cols);
     const imgData = canopyBase64Str
-      ? decodeDualBitmasksToImageData(base64Str, canopyBase64Str, rows, cols, this.ctx, panelShadowBytes, canopyShadeBase64Str, outMasks)
-      : decodeBitmaskToImageData(base64Str, rows, cols, this.ctx, panelShadowBytes, this._decodedTerrain);
+      ? decodeDualBitmasksToImageData(base64Str, canopyBase64Str, rows, cols, this.ctx, panelShadowBytes, canopyShadeBase64Str, outMasks, scratchImg)
+      : decodeBitmaskToImageData(base64Str, rows, cols, this.ctx, panelShadowBytes, this._decodedTerrain, scratchImg);
 
     if (this.ctx) {
       this.ctx.putImageData(imgData, 0, 0);
@@ -124,7 +134,7 @@ export class ShadowRenderer {
         }
       }
 
-      const imgData = this.ctx.createImageData(cols, rows);
+      const imgData = this._getScratchImageData(rows, cols);
       const data32 = new Uint32Array(imgData.data.buffer);
       data32.fill(TERRAIN_SHADOW_WORD);
       this.ctx.putImageData(imgData, 0, 0);
@@ -132,14 +142,17 @@ export class ShadowRenderer {
 
     this.currentMaskBase64 = '__FULL_SHADE__';
     this.currentCanopyBase64 = null;
+    this.lastDecodedMasks = null;
 
     return this.canvas;
   }
 
   /**
    * Renders a pure canopy-height visualization from CHM bytes (0.5m units).
+   * When highlightBounds and highlightPolygon are provided, canopy pixels inside
+   * the polygon are painted red while exterior canopy pixels remain green.
    */
-  renderCanopyOnly(chmBytes, rows, cols) {
+  renderCanopyOnly(chmBytes, rows, cols, highlightBounds = null, highlightPolygon = null) {
     if (!chmBytes || rows <= 0 || cols <= 0 || chmBytes.length < rows * cols) {
       this.clear();
       return this.canvas;
@@ -155,8 +168,9 @@ export class ShadowRenderer {
     }
 
     if (this.ctx) {
-      const imgData = this.ctx.createImageData(cols, rows);
+      const imgData = this._getScratchImageData(rows, cols);
       const data32 = new Uint32Array(imgData.data.buffer);
+      data32.fill(0);
       const total = rows * cols;
       for (let i = 0; i < total; i++) {
         const val = chmBytes[i];
@@ -169,11 +183,50 @@ export class ShadowRenderer {
           data32[i] = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
         }
       }
+
+      if (highlightBounds && Array.isArray(highlightPolygon) && highlightPolygon.length >= 3) {
+        const [bMinLon, bMinLat, bMaxLon, bMaxLat] = highlightBounds;
+        const dLon = bMaxLon - bMinLon;
+        const dLat = bMaxLat - bMinLat;
+        if (dLon > 0 && dLat > 0) {
+          let pMinLon = Infinity, pMinLat = Infinity, pMaxLon = -Infinity, pMaxLat = -Infinity;
+          for (const pt of highlightPolygon) {
+            if (pt[0] < pMinLon) pMinLon = pt[0];
+            if (pt[0] > pMaxLon) pMaxLon = pt[0];
+            if (pt[1] < pMinLat) pMinLat = pt[1];
+            if (pt[1] > pMaxLat) pMaxLat = pt[1];
+          }
+          const cStart = Math.max(0, Math.floor(((pMinLon - bMinLon) / dLon) * cols));
+          const cEnd = Math.min(cols - 1, Math.ceil(((pMaxLon - bMinLon) / dLon) * cols));
+          const rStart = Math.max(0, Math.floor(((bMaxLat - pMaxLat) / dLat) * rows));
+          const rEnd = Math.min(rows - 1, Math.ceil(((bMaxLat - pMinLat) / dLat) * rows));
+
+          for (let row = rStart; row <= rEnd; row++) {
+            const lat = bMaxLat - ((row + 0.5) / rows) * dLat;
+            for (let col = cStart; col <= cEnd; col++) {
+              const idx = row * cols + col;
+              const val = chmBytes[idx];
+              if (val <= 0) continue;
+              const lon = bMinLon + ((col + 0.5) / cols) * dLon;
+              if (_pointInPoly(lon, lat, highlightPolygon)) {
+                const t = Math.min(1, val / 30);
+                const r = Math.round(220 + 35 * t);
+                const g = Math.round(45 + 25 * (1 - t));
+                const b = Math.round(45 + 25 * (1 - t));
+                const a = Math.round(165 + 75 * t);
+                data32[idx] = ((a << 24) | (b << 16) | (g << 8) | r) >>> 0;
+              }
+            }
+          }
+        }
+      }
+
       this.ctx.putImageData(imgData, 0, 0);
     }
 
     this.currentMaskBase64 = '__CANOPY_ONLY__';
     this.currentCanopyBase64 = null;
+    this.lastDecodedMasks = null;
     return this.canvas;
   }
 
@@ -183,9 +236,21 @@ export class ShadowRenderer {
     }
     this.currentMaskBase64 = null;
     this.currentCanopyBase64 = null;
+    this.lastDecodedMasks = null;
   }
 
   getCanvas() {
     return this.canvas;
   }
+}
+
+function _pointInPoly(x, y, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    const intersect = ((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / (yj - yi) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
 }

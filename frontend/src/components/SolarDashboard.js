@@ -373,6 +373,10 @@ export class SolarDashboard {
   }
 
   updateDailyMetrics(data = null) {
+    if (data) {
+      this.lastSimulationData = data;
+    }
+    const simData = data || this.lastSimulationData;
     if (!this.dailySummary) return;
 
     const scaledDailyKwh = (this.dailySummary.total_daily_kwh || 0.0) * this.currentScaleFactor;
@@ -380,9 +384,9 @@ export class SolarDashboard {
       this.kwhTotal.textContent = scaledDailyKwh.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     }
 
-    const optimalTilt = this.dailySummary.optimal_tilt_deg ?? data?.metadata?.optimal_tilt_deg ?? this.timeseries?.[0]?.optimal_tilt_deg;
+    const optimalTilt = this.dailySummary.optimal_tilt_deg ?? simData?.metadata?.optimal_tilt_deg ?? this.timeseries?.[0]?.optimal_tilt_deg;
     if (this.tiltVal) {
-      const tables = data?.layout?.tables;
+      const tables = simData?.layout?.tables;
       if (Array.isArray(tables) && tables.length > 0) {
         const rowTiltMap = new Map();
         tables.forEach((t) => {
@@ -415,10 +419,10 @@ export class SolarDashboard {
     }
 
     // Solar Panel Array Specifications & Telemetry
-    const layout = data?.layout;
+    const layout = simData?.layout;
     const totalPanels = layout?.total_panels ?? this.dailySummary.total_panels;
     const installedDcKw = layout?.installed_dc_kw ?? this.dailySummary.installed_dc_kw;
-    const physicalGcr = layout?.physical_gcr ?? data?.metadata?.effective_gcr;
+    const physicalGcr = layout?.physical_gcr ?? simData?.metadata?.effective_gcr;
 
     if (totalPanels && installedDcKw) {
       if (this.arraySpecsRow) this.arraySpecsRow.style.display = 'flex';
@@ -428,8 +432,9 @@ export class SolarDashboard {
         this.arrayGcrBadge.textContent = physicalGcr !== undefined ? `${(physicalGcr * 100).toFixed(1)}%` : '--%';
       }
       if (this.arrayDcAcBadge) {
-        const peakKw = this.dailySummary.unshaded_peak_kw || this.dailySummary.peak_power_kw;
-        if (peakKw && peakKw > 0) {
+        const rawPeakKw = this.dailySummary.unshaded_peak_kw || this.dailySummary.peak_power_kw;
+        const peakKw = rawPeakKw ? rawPeakKw * this.currentScaleFactor : 0;
+        if (peakKw > 0) {
           const ratio = (installedDcKw / peakKw).toFixed(2);
           this.arrayDcAcBadge.textContent = `${ratio}`;
           if (this.arrayDcAcRow) this.arrayDcAcRow.style.display = 'flex';

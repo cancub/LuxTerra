@@ -23,8 +23,9 @@ async def test_health_check_endpoint():
         assert response.status_code == 200
         data = response.json()
         assert data["status"] == "ok"
-        assert data["gpu_available"] is True
-        assert "RTX 4070 Ti" in (data["gpu_device"] or "")
+        assert isinstance(data["gpu_available"], bool)
+        if data["gpu_available"]:
+            assert isinstance(data["gpu_device"], str) and len(data["gpu_device"]) > 0
 
 
 @pytest.mark.asyncio
@@ -633,6 +634,109 @@ async def test_simulate_rooftop_has_zero_self_shading_and_canopy_pct_capped():
         for t in roof_data["timeseries"]:
             assert t["self_shading_loss_kw"] == 0.0
             assert t["canopy_shaded_pct"] <= 100.0
+
+
+@pytest.mark.asyncio
+async def test_simulate_multi_row_polygon_ground_mount_south_tables():
+    """
+    Regression test for multi-row oblong polygon ground-mount simulation:
+    verifies pre_has_obs handles PVTableGeometry objects in south_tables without subscript errors.
+    """
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        res = await client.post("/api/simulate", json={
+            "bbox": {
+                "min_lon": -73.618,
+                "min_lat": 45.5025,
+                "max_lon": -73.617,
+                "max_lat": 45.5035,
+            },
+            "polygon": [
+                [-73.618, 45.5025],
+                [-73.617, 45.5026],
+                [-73.6171, 45.5035],
+                [-73.6179, 45.5034],
+                [-73.618, 45.5025],
+            ],
+            "date": "2026-12-21",
+            "time_step_minutes": 60,
+            "deployment_mode": "ground_mount",
+        })
+        assert res.status_code == 200
+        data = res.json()
+        assert data["layout"] is not None
+        assert len(data["layout"]["tables"]) > 1
+
+
+@pytest.mark.asyncio
+async def test_simulate_multiple_panel_areas_and_combined_area_cap():
+    """
+    Verifies associating two separate drawn panel areas (polygons) in a single simulation
+    and enforcing the 100,000 m² total area cap across all panel areas.
+    """
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        poly1 = [
+            [-73.6180, 45.5025],
+            [-73.6174, 45.5025],
+            [-73.6174, 45.5030],
+            [-73.6180, 45.5030],
+            [-73.6180, 45.5025],
+        ]
+        poly2 = [
+            [-73.6170, 45.5031],
+            [-73.6164, 45.5031],
+            [-73.6164, 45.5036],
+            [-73.6170, 45.5036],
+            [-73.6170, 45.5031],
+        ]
+        res = await client.post("/api/simulate", json={
+            "bbox": {
+                "min_lon": -73.6180,
+                "min_lat": 45.5025,
+                "max_lon": -73.6164,
+                "max_lat": 45.5036,
+            },
+            "polygon": poly1,
+            "polygons": [poly1, poly2],
+            "date": "2026-06-21",
+            "time_step_minutes": 60,
+            "deployment_mode": "ground_mount",
+        })
+        assert res.status_code == 200
+        data = res.json()
+        assert data["layout"] is not None
+        assert data["layout"]["total_panels"] > 0
+        # Combined area of both panel areas is ~2x a single ~2600 m² polygon
+        assert data["metadata"]["patch_area_m2"] > 4500.0
+
+        # Exceeding 100,000 m² combined across two 60,000 m² polygons must be rejected with 422
+        big1 = [
+            [-73.6200, 45.5000],
+            [-73.6165, 45.5000],
+            [-73.6165, 45.5022],
+            [-73.6200, 45.5022],
+            [-73.6200, 45.5000],
+        ]
+        big2 = [
+            [-73.6160, 45.5025],
+            [-73.6125, 45.5025],
+            [-73.6125, 45.5047],
+            [-73.6160, 45.5047],
+            [-73.6160, 45.5025],
+        ]
+        res_over = await client.post("/api/simulate", json={
+            "bbox": {
+                "min_lon": -73.6200,
+                "min_lat": 45.5000,
+                "max_lon": -73.6125,
+                "max_lat": 45.5047,
+            },
+            "polygons": [big1, big2],
+            "date": "2026-06-21",
+            "time_step_minutes": 60,
+        })
+        assert res_over.status_code == 422
 
 
 

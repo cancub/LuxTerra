@@ -14,6 +14,41 @@ export class ShadowCanvasLayer {
     this.layerId = 'shadow-canvas-layer';
     this.currentBounds = null; // [minLon, minLat, maxLon, maxLat]
     this.isLayerAttached = false;
+    this._lastChm = null;
+    this._highlightPolygon = null;
+    this._shadowOpacity = 1.0;
+    this.visible = true;
+  }
+
+  isVisible() {
+    return this.visible;
+  }
+
+  setVisible(visible) {
+    this.visible = Boolean(visible);
+    if (typeof this.map.getLayer === 'function' && this.map.getLayer(this.layerId) && typeof this.map.setLayoutProperty === 'function') {
+      try {
+        this.map.setLayoutProperty(this.layerId, 'visibility', this.visible ? 'visible' : 'none');
+      } catch (_) {}
+    }
+    if (typeof this.map.triggerRepaint === 'function') {
+      this.map.triggerRepaint();
+    }
+  }
+
+  /**
+   * Adjusts the map raster opacity for directional shadows (e.g. fading hard shadows under clouds).
+   */
+  setShadowOpacity(opacity) {
+    const clamped = Math.min(1.0, Math.max(0.0, Number(opacity)));
+    if (!Number.isFinite(clamped)) return;
+    if (Math.abs(clamped - this._shadowOpacity) < 0.005) return;
+    this._shadowOpacity = clamped;
+    if (typeof this.map.getLayer === 'function' && this.map.getLayer(this.layerId) && typeof this.map.setPaintProperty === 'function') {
+      try {
+        this.map.setPaintProperty(this.layerId, 'raster-opacity', clamped);
+      } catch (_) {}
+    }
   }
 
   /**
@@ -53,7 +88,7 @@ export class ShadowCanvasLayer {
         type: 'canvas',
         canvas: this.shadowRenderer.getCanvas(),
         coordinates: coordinates,
-        animate: true
+        animate: false
       });
 
       // Insert layer beneath labels/draw overlays if possible
@@ -64,10 +99,13 @@ export class ShadowCanvasLayer {
           id: this.layerId,
           type: 'raster',
           source: this.sourceId,
+          layout: {
+            visibility: this.visible ? 'visible' : 'none'
+          },
           paint: {
             'raster-fade-duration': 0,
             'raster-resampling': 'nearest',
-            'raster-opacity': 1.0
+            'raster-opacity': this._shadowOpacity
           }
         },
         beforeId
@@ -90,6 +128,17 @@ export class ShadowCanvasLayer {
     }
   }
 
+  _flushCanvasToMap() {
+    const source = typeof this.map.getSource === 'function' ? this.map.getSource(this.sourceId) : null;
+    if (source) {
+      if (typeof source.play === 'function') source.play();
+      if (typeof source.pause === 'function') source.pause();
+    }
+    if (typeof this.map.triggerRepaint === 'function') {
+      this.map.triggerRepaint();
+    }
+  }
+
   /**
    * Renders the specified Base64 bitmask(s) onto the offscreen canvas
    * and requests a MapLibre repaint.
@@ -102,12 +151,7 @@ export class ShadowCanvasLayer {
     }
 
     this.shadowRenderer.renderMask(base64Mask, rows, cols, canopyMask, panelShadowBytes, canopyShadeLevels);
-
-    const source = this.map.getSource(this.sourceId);
-    if (source && typeof source.play === 'function') {
-      source.play();
-    }
-    this.map.triggerRepaint();
+    this._flushCanvasToMap();
   }
 
   /**
@@ -120,12 +164,7 @@ export class ShadowCanvasLayer {
     }
 
     this.shadowRenderer.renderFullShade(rows, cols, polygonCoords, patchBounds || this.currentBounds);
-
-    const source = this.map.getSource(this.sourceId);
-    if (source && typeof source.play === 'function') {
-      source.play();
-    }
-    this.map.triggerRepaint();
+    this._flushCanvasToMap();
   }
 
   /**
@@ -133,26 +172,32 @@ export class ShadowCanvasLayer {
    */
   renderCanopyOnly(chmBytes, rows, cols) {
     if (!chmBytes || rows <= 0 || cols <= 0) {
+      this._lastChm = null;
       this.clear();
       return;
     }
 
-    this.shadowRenderer.renderCanopyOnly(chmBytes, rows, cols);
+    this._lastChm = { chmBytes, rows, cols };
+    this.shadowRenderer.renderCanopyOnly(
+      chmBytes,
+      rows,
+      cols,
+      this.currentBounds,
+      this._highlightPolygon
+    );
+    this._flushCanvasToMap();
+  }
 
-    const source = this.map.getSource(this.sourceId);
-    if (source && typeof source.play === 'function') {
-      source.play();
+  setHighlightPolygon(polygon) {
+    this._highlightPolygon = Array.isArray(polygon) && polygon.length >= 3 ? polygon : null;
+    if (this.shadowRenderer.currentMaskBase64 === '__CANOPY_ONLY__' && this._lastChm) {
+      this.renderCanopyOnly(this._lastChm.chmBytes, this._lastChm.rows, this._lastChm.cols);
     }
-    this.map.triggerRepaint();
   }
 
   clear() {
     this.shadowRenderer.clear();
-    const source = this.map.getSource(this.sourceId);
-    if (source && typeof source.play === 'function') {
-      source.play();
-    }
-    this.map.triggerRepaint();
+    this._flushCanvasToMap();
   }
 
   getRenderer() {

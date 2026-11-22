@@ -7,6 +7,7 @@ PV yield conversion, and daily integration.
 from typing import Optional, List
 from datetime import datetime, date, time
 import base64
+import threading
 import zoneinfo
 import numpy as np
 import pandas as pd
@@ -27,11 +28,13 @@ from ..interfaces.occlusion_engine import OcclusionEngine
 from .elevation.geo_utils import transform_geometry, get_transformer
 from .serializer import encode_masks_batch, encode_mask_bitmask
 from .solar.phenology import calculate_canopy_transmittance
+from ..telemetry import set_active_span_attributes, with_span
 from .occlusion.ray_math import compute_canopy_transmittance_grid, quantize_canopy_shade_levels
 from .pv.packing_engine import PVPackingEngine
 from .pv.self_shading import (
     CELL_ROWS,
     CELL_COLS,
+    _table_lon_bounds,
     calculate_array_self_shading_fraction,
     has_south_rack_obstruction,
     calculate_row_self_shading_fraction,
@@ -40,6 +43,7 @@ from .pv.self_shading import (
 )
 
 TZ_QUEBEC = zoneinfo.ZoneInfo(DEFAULT_TIMEZONE)
+_SIMULATION_SEMAPHORE = threading.Semaphore(1)
 
 
 def _apply_shade_overrides(
@@ -256,17 +260,28 @@ def _optimize_row_tilts(
     inv_tan_alpha_p = np.where(tan_alpha_p > 1e-5, 1.0 / np.maximum(tan_alpha_p, 1e-6), 0.0)
     valid_sun = tan_alpha_p > 1e-5
 
-    def eval_row_energy(r_idx: int, theta_deg: float, south_tilt_deg: Optional[float]) -> float:
-        agg = row_agg.get(r_idx)
-        if agg is None:
-            return 0.0
-        aoi = pvlib.irradiance.aoi(theta_deg, 180.0, zen_arr, az_arr)
-        cos_aoi = np.maximum(0.0, np.cos(np.radians(aoi)))
-        poa_dir = dni_arr * cos_aoi
-        tilt_rad = np.radians(theta_deg)
-        poa_dif_sum = float(np.sum(dhi_arr * 0.5 * (1.0 + np.cos(tilt_rad))))
+    _poa_cache = {}
+    _rack_cache = {}
 
-        if south_tilt_deg is not None:
+    def _get_poa(theta_deg: float):
+        cached = _poa_cache.get(theta_deg)
+        if cached is None:
+            aoi = pvlib.irradiance.aoi(theta_deg, 180.0, zen_arr, az_arr)
+            cos_aoi = np.maximum(0.0, np.cos(np.radians(aoi)))
+            poa_dir = dni_arr * cos_aoi
+            tilt_rad = np.radians(theta_deg)
+            poa_dif_sum = float(np.sum(dhi_arr * 0.5 * (1.0 + np.cos(tilt_rad))))
+            cached = (poa_dir, poa_dif_sum)
+            _poa_cache[theta_deg] = cached
+        return cached
+
+    def _get_rack_factors(theta_deg: float, south_tilt_deg: Optional[float]):
+        if south_tilt_deg is None:
+            return 0.0, 0.0, 0.0, 0.0
+        key = (theta_deg, south_tilt_deg)
+        cached = _rack_cache.get(key)
+        if cached is None:
+            tilt_rad = np.radians(theta_deg)
             south_rad = np.radians(south_tilt_deg)
             d_gap = row_pitch_m - 0.5 * slant_h * (np.cos(south_rad) + np.cos(tilt_rad))
             h_rise = slant_h * np.sin(south_rad)
@@ -277,15 +292,21 @@ def _optimize_row_tilts(
                 np.clip(((s_y - d_gap) / np.maximum(denom, 1e-6)) / slant_h, 0.0, 1.0),
                 0.0
             )
-            bot_lo_f = np.where(rack_f > 1e-4, 1.0, 0.0)
-            bot_hi_f = np.where(rack_f > 0.25 + 1e-4, 1.0, 0.0)
-            top_lo_f = np.where(rack_f > 0.50 + 1e-4, 1.0, 0.0)
-            top_hi_f = np.where(rack_f > 0.75 + 1e-4, 1.0, 0.0)
-        else:
-            bot_lo_f = 0.0
-            bot_hi_f = 0.0
-            top_lo_f = 0.0
-            top_hi_f = 0.0
+            cached = (
+                (rack_f > 1e-4).astype(np.float64),
+                (rack_f > 0.25 + 1e-4).astype(np.float64),
+                (rack_f > 0.50 + 1e-4).astype(np.float64),
+                (rack_f > 0.75 + 1e-4).astype(np.float64),
+            )
+            _rack_cache[key] = cached
+        return cached
+
+    def eval_row_energy(r_idx: int, theta_deg: float, south_tilt_deg: Optional[float]) -> float:
+        agg = row_agg.get(r_idx)
+        if agg is None:
+            return 0.0
+        poa_dir, poa_dif_sum = _get_poa(theta_deg)
+        bot_lo_f, bot_hi_f, top_lo_f, top_hi_f = _get_rack_factors(theta_deg, south_tilt_deg)
 
         dir_e = float(
             np.sum(
@@ -409,19 +430,27 @@ class SimulationOrchestrator:
         """
         Executes a 24-hour simulation for the requested bounding box and date.
         """
+        with _SIMULATION_SEMAPHORE:
+            return self._run_simulation_impl(request)
+
+    def _run_simulation_impl(self, request: SimulateRequest) -> SimulateResponse:
         # 1. Extract elevation window (co-registered DTM, DSM, and CHM)
         # If a wider visual context bounding box is provided, use it for the patch window
         sim_bbox = request.context_bbox if request.context_bbox else request.bbox
         solar_bbox = request.bbox
 
-        elev_data = self.elevation_provider.get_elevation_window(
-            min_lon=sim_bbox.min_lon,
-            min_lat=sim_bbox.min_lat,
-            max_lon=sim_bbox.max_lon,
-            max_lat=sim_bbox.max_lat,
-            buffer_meters=request.buffer_meters,
-            target_resolution_m=request.resolution_m
-        )
+        with with_span(
+            "luxterra.simulation.elevation_fetch",
+            {"has_context_expansion": bool(request.context_bbox is not None)},
+        ):
+            elev_data = self.elevation_provider.get_elevation_window(
+                min_lon=sim_bbox.min_lon,
+                min_lat=sim_bbox.min_lat,
+                max_lon=sim_bbox.max_lon,
+                max_lat=sim_bbox.max_lat,
+                buffer_meters=request.buffer_meters,
+                target_resolution_m=request.resolution_m
+            )
 
         dtm_grid = elev_data.get("dtm", elev_data["buffered_elevation"])
         dsm_grid = elev_data.get("dsm", dtm_grid)
@@ -485,17 +514,40 @@ class SimulationOrchestrator:
             ).astype(bool)
             return (rast if np.any(rast) else None), area_m2
 
-        if request.polygon and len(request.polygon) >= 3:
+        active_polygons = (
+            [p for p in request.polygons if p and len(p) >= 3]
+            if request.polygons and len(request.polygons) > 0
+            else ([request.polygon] if request.polygon and len(request.polygon) >= 3 else [])
+        )
+
+        if active_polygons:
             from shapely.geometry import Polygon as ShapelyPolygon
-            poly_wgs84 = ShapelyPolygon(request.polygon)
-            if not poly_wgs84.is_valid:
-                poly_wgs84 = poly_wgs84.buffer(0)
-            polygon_mask, polygon_area_m2 = _rasterize_domain(poly_wgs84)
+            from shapely.ops import unary_union
+            shapely_polys = []
+            for ring in active_polygons:
+                p_wgs84 = ShapelyPolygon(ring)
+                if not p_wgs84.is_valid:
+                    p_wgs84 = p_wgs84.buffer(0)
+                if not p_wgs84.is_empty:
+                    shapely_polys.append(p_wgs84)
+            if shapely_polys:
+                merged_poly_wgs84 = unary_union(shapely_polys) if len(shapely_polys) > 1 else shapely_polys[0]
+                polygon_mask, polygon_area_m2 = _rasterize_domain(merged_poly_wgs84)
         elif has_context_expansion:
             from shapely.geometry import box as ShapelyBox
             polygon_mask, polygon_area_m2 = _rasterize_domain(
                 ShapelyBox(solar_bbox.min_lon, solar_bbox.min_lat, solar_bbox.max_lon, solar_bbox.max_lat)
             )
+
+        visual_clip_mask = None
+        if has_context_expansion and request.context_polygon and len(request.context_polygon) >= 3:
+            from shapely.geometry import Polygon as ShapelyPolygon
+            ctx_poly_wgs84 = ShapelyPolygon(request.context_polygon)
+            if not ctx_poly_wgs84.is_valid:
+                ctx_poly_wgs84 = ctx_poly_wgs84.buffer(0)
+            visual_clip_mask, _ = _rasterize_domain(ctx_poly_wgs84)
+        elif not has_context_expansion:
+            visual_clip_mask = polygon_mask
 
         # 2. Build 24-hour timestep intervals (robust against DST transitions)
         sim_date = date.fromisoformat(request.date)
@@ -534,73 +586,83 @@ class SimulationOrchestrator:
             ground_canopy_shade_levels_arr = None
             visual_canopy_shade_levels_arr = None
 
-            if has_canopy and not is_rooftop and hasattr(self.occlusion_engine, "compute_ground_and_top_sim_batch"):
-                (
-                    daylight_masks,
-                    daylight_canopy_masks,
-                    daylight_canopy_transmittance,
-                    ground_canopy_shade_levels_arr,
-                    visual_daylight_masks,
-                    visual_daylight_canopy_masks,
-                    visual_canopy_shade_levels_arr,
-                ) = self.occlusion_engine.compute_ground_and_top_sim_batch(
-                    dtm_grid=dtm_grid,
-                    dsm_grid=dsm_grid,
-                    patch_slice_y=patch_slice_y,
-                    patch_slice_x=patch_slice_x,
-                    sun_angles=daylight_angle_pairs,
-                    canopy_transmittance=canopy_transmittance,
-                    resolution_m=request.resolution_m,
-                    max_search_radius_m=request.buffer_meters,
-                    ground_stand_height_m=stand_height,
-                    clip_mask=(polygon_mask if (polygon_mask is not None and not has_context_expansion) else None),
-                )
-                daylight_canopy_paths = []
-            elif has_canopy and not is_rooftop and hasattr(self.occlusion_engine, "compute_ground_and_top_shadow_masks_batch"):
-                (
-                    daylight_masks,
-                    daylight_canopy_masks,
-                    daylight_canopy_paths,
-                    visual_daylight_masks,
-                    visual_daylight_canopy_masks,
-                    visual_daylight_paths,
-                ) = self.occlusion_engine.compute_ground_and_top_shadow_masks_batch(
-                    dtm_grid=dtm_grid,
-                    dsm_grid=dsm_grid,
-                    patch_slice_y=patch_slice_y,
-                    patch_slice_x=patch_slice_x,
-                    sun_angles=daylight_angle_pairs,
-                    resolution_m=request.resolution_m,
-                    max_search_radius_m=request.buffer_meters,
-                    ground_stand_height_m=stand_height,
-                )
-            elif has_canopy and hasattr(self.occlusion_engine, "compute_dual_shadow_masks_with_path_batch"):
-                daylight_masks, daylight_canopy_masks, daylight_canopy_paths = self.occlusion_engine.compute_dual_shadow_masks_with_path_batch(
-                    dtm_grid=dtm_grid,
-                    dsm_grid=dsm_grid,
-                    patch_slice_y=patch_slice_y,
-                    patch_slice_x=patch_slice_x,
-                    sun_angles=daylight_angle_pairs,
-                    resolution_m=request.resolution_m,
-                    max_search_radius_m=request.buffer_meters,
-                    is_rooftop=is_rooftop,
-                    ground_stand_height_m=stand_height,
-                    include_tree_canopy=has_canopy
-                )
-            else:
-                daylight_masks, daylight_canopy_masks = self.occlusion_engine.compute_dual_shadow_masks_batch(
-                    dtm_grid=dtm_grid,
-                    dsm_grid=dsm_grid,
-                    patch_slice_y=patch_slice_y,
-                    patch_slice_x=patch_slice_x,
-                    sun_angles=daylight_angle_pairs,
-                    resolution_m=request.resolution_m,
-                    max_search_radius_m=request.buffer_meters,
-                    is_rooftop=is_rooftop,
-                    ground_stand_height_m=stand_height,
-                    include_tree_canopy=has_canopy
-                )
-                daylight_canopy_paths = []
+            with with_span(
+                "luxterra.simulation.raymarch",
+                {
+                    "engine": type(self.occlusion_engine).__name__,
+                    "frame_count": len(daylight_angle_pairs),
+                    "grid_rows": patch_h,
+                    "grid_cols": patch_w,
+                    "has_canopy": has_canopy,
+                },
+            ):
+                if has_canopy and not is_rooftop and hasattr(self.occlusion_engine, "compute_ground_and_top_sim_batch"):
+                    (
+                        daylight_masks,
+                        daylight_canopy_masks,
+                        daylight_canopy_transmittance,
+                        ground_canopy_shade_levels_arr,
+                        visual_daylight_masks,
+                        visual_daylight_canopy_masks,
+                        visual_canopy_shade_levels_arr,
+                    ) = self.occlusion_engine.compute_ground_and_top_sim_batch(
+                        dtm_grid=dtm_grid,
+                        dsm_grid=dsm_grid,
+                        patch_slice_y=patch_slice_y,
+                        patch_slice_x=patch_slice_x,
+                        sun_angles=daylight_angle_pairs,
+                        canopy_transmittance=canopy_transmittance,
+                        resolution_m=request.resolution_m,
+                        max_search_radius_m=request.buffer_meters,
+                        ground_stand_height_m=stand_height,
+                        clip_mask=visual_clip_mask,
+                    )
+                    daylight_canopy_paths = []
+                elif has_canopy and not is_rooftop and hasattr(self.occlusion_engine, "compute_ground_and_top_shadow_masks_batch"):
+                    (
+                        daylight_masks,
+                        daylight_canopy_masks,
+                        daylight_canopy_paths,
+                        visual_daylight_masks,
+                        visual_daylight_canopy_masks,
+                        visual_daylight_paths,
+                    ) = self.occlusion_engine.compute_ground_and_top_shadow_masks_batch(
+                        dtm_grid=dtm_grid,
+                        dsm_grid=dsm_grid,
+                        patch_slice_y=patch_slice_y,
+                        patch_slice_x=patch_slice_x,
+                        sun_angles=daylight_angle_pairs,
+                        resolution_m=request.resolution_m,
+                        max_search_radius_m=request.buffer_meters,
+                        ground_stand_height_m=stand_height,
+                    )
+                elif has_canopy and hasattr(self.occlusion_engine, "compute_dual_shadow_masks_with_path_batch"):
+                    daylight_masks, daylight_canopy_masks, daylight_canopy_paths = self.occlusion_engine.compute_dual_shadow_masks_with_path_batch(
+                        dtm_grid=dtm_grid,
+                        dsm_grid=dsm_grid,
+                        patch_slice_y=patch_slice_y,
+                        patch_slice_x=patch_slice_x,
+                        sun_angles=daylight_angle_pairs,
+                        resolution_m=request.resolution_m,
+                        max_search_radius_m=request.buffer_meters,
+                        is_rooftop=is_rooftop,
+                        ground_stand_height_m=stand_height,
+                        include_tree_canopy=has_canopy
+                    )
+                else:
+                    daylight_masks, daylight_canopy_masks = self.occlusion_engine.compute_dual_shadow_masks_batch(
+                        dtm_grid=dtm_grid,
+                        dsm_grid=dsm_grid,
+                        patch_slice_y=patch_slice_y,
+                        patch_slice_x=patch_slice_x,
+                        sun_angles=daylight_angle_pairs,
+                        resolution_m=request.resolution_m,
+                        max_search_radius_m=request.buffer_meters,
+                        is_rooftop=is_rooftop,
+                        ground_stand_height_m=stand_height,
+                        include_tree_canopy=has_canopy
+                    )
+                    daylight_canopy_paths = []
 
             if daylight_canopy_transmittance is None:
                 daylight_canopy_transmittance = [
@@ -640,11 +702,21 @@ class SimulationOrchestrator:
                         top_of_canopy=True
                     )
 
-            # Vectorized calculation of clear-sky irradiance for all daytime frames
+            # Vectorized calculation of irradiance (incorporating optional cloud cover) for all daytime frames
             daylight_times = timestamps[daylight_indices]
-            daylight_irradiance = self.solar_engine.calculate_irradiance_series(
-                daylight_times, center_lat, center_lon, daylight_angles, altitude_m=median_elev
-            )
+            if request.cloud_cover > 0.0:
+                daylight_irradiance = self.solar_engine.calculate_irradiance_series(
+                    daylight_times,
+                    center_lat,
+                    center_lon,
+                    daylight_angles,
+                    altitude_m=median_elev,
+                    cloud_cover=request.cloud_cover,
+                )
+            else:
+                daylight_irradiance = self.solar_engine.calculate_irradiance_series(
+                    daylight_times, center_lat, center_lon, daylight_angles, altitude_m=median_elev
+                )
         else:
             daylight_masks = []
             daylight_canopy_masks = []
@@ -660,13 +732,25 @@ class SimulationOrchestrator:
         # 4b. Synthesize maximal ground-mount solar panel layout (fixed civil layout with seasonal table tilt)
         # Only generate ground-rack rows for GROUND_MOUNT mode; ROOFTOP has no inter-row racks.
         if request.deployment_mode == DeploymentMode.GROUND_MOUNT:
-            boundary_target = request.polygon if (request.polygon and len(request.polygon) >= 3) else solar_bbox
-            layout = self.packing_engine.generate_layout(
-                boundary=boundary_target,
-                latitude=center_lat,
-                design_tilt_deg=30.0,
-                current_tilt_deg=seasonal_tilt
-            )
+            with with_span(
+                "luxterra.simulation.packing",
+                {"has_polygon": bool(active_polygons), "polygon_count": len(active_polygons)},
+            ):
+                if len(active_polygons) > 1:
+                    layout = self.packing_engine.generate_multi_layout(
+                        polygons=active_polygons,
+                        latitude=center_lat,
+                        design_tilt_deg=30.0,
+                        current_tilt_deg=seasonal_tilt,
+                    )
+                else:
+                    boundary_target = active_polygons[0] if active_polygons else solar_bbox
+                    layout = self.packing_engine.generate_layout(
+                        boundary=boundary_target,
+                        latitude=center_lat,
+                        design_tilt_deg=30.0,
+                        current_tilt_deg=seasonal_tilt
+                    )
         else:
             layout = None
 
@@ -684,20 +768,21 @@ class SimulationOrchestrator:
         is_rooftop_mode = (request.deployment_mode == DeploymentMode.ROOFTOP)
         svf_grid = None
         if hasattr(self.occlusion_engine, "compute_sky_view_factor"):
-            res_svf = self.occlusion_engine.compute_sky_view_factor(
-                dtm_grid=dtm_grid,
-                dsm_grid=dsm_grid,
-                patch_slice_y=patch_slice_y,
-                patch_slice_x=patch_slice_x,
-                resolution_m=request.resolution_m,
-                max_search_radius_m=min(request.buffer_meters, 500.0),
-                num_azimuths=32,
-                is_rooftop=is_rooftop_mode,
-                ground_stand_height_m=1.5,
-                include_tree_canopy=has_canopy,
-                canopy_transmittance=transmittance.diffuse,
-                roi_mask=polygon_mask,
-            )
+            with with_span("luxterra.simulation.svf", {"grid_rows": patch_h, "grid_cols": patch_w}):
+                res_svf = self.occlusion_engine.compute_sky_view_factor(
+                    dtm_grid=dtm_grid,
+                    dsm_grid=dsm_grid,
+                    patch_slice_y=patch_slice_y,
+                    patch_slice_x=patch_slice_x,
+                    resolution_m=request.resolution_m,
+                    max_search_radius_m=min(request.buffer_meters, 500.0),
+                    num_azimuths=32,
+                    is_rooftop=is_rooftop_mode,
+                    ground_stand_height_m=1.5,
+                    include_tree_canopy=has_canopy,
+                    canopy_transmittance=transmittance.diffuse,
+                    roi_mask=polygon_mask,
+                )
             if isinstance(res_svf, np.ndarray) and res_svf.shape == (patch_h, patch_w):
                 svf_grid = res_svf
         if svf_grid is None:
@@ -705,8 +790,7 @@ class SimulationOrchestrator:
 
         # 5c. Precompute discrete module locations and per-module Sky View Factors (terrain + canopy + front-rack occlusion)
         use_discrete_panels = bool(
-            request.polygon
-            and len(request.polygon) >= 3
+            active_polygons
             and request.deployment_mode == DeploymentMode.GROUND_MOUNT
             and layout is not None
             and layout.total_panels > 0
@@ -786,7 +870,7 @@ class SimulationOrchestrator:
                 panel_count = tbl.panel_count or 4
                 num_pairs = max(1, panel_count // 2)
                 south_tables = tables_by_row.get(tbl.row_index - 1, [])
-                is_front_row = (tbl.row_index == min_row_index)
+                is_front_row = (tbl.row_index == min_row_index) or not south_tables
                 table_svfs = []
 
                 for k in range(num_pairs):
@@ -864,20 +948,21 @@ class SimulationOrchestrator:
         row_tilts = {}
         south_tilt_by_row = {}
         if use_discrete_panels and discrete_modules and daylight_angles and daylight_irradiance:
-            row_tilts = _optimize_row_tilts(
-                layout=layout,
-                tables_by_row=tables_by_row,
-                distinct_rows=distinct_rows,
-                discrete_modules=discrete_modules,
-                svf_grid=svf_grid,
-                daylight_angles=daylight_angles,
-                daylight_irradiance=daylight_irradiance,
-                daylight_masks=daylight_masks,
-                daylight_canopy_masks=daylight_canopy_masks,
-                daylight_canopy_transmittance=daylight_canopy_transmittance,
-                has_canopy=has_canopy,
-                canopy_transmittance=transmittance.direct,
-            )
+            with with_span("luxterra.simulation.tilt_optimization", {"module_count": len(discrete_modules)}):
+                row_tilts = _optimize_row_tilts(
+                    layout=layout,
+                    tables_by_row=tables_by_row,
+                    distinct_rows=distinct_rows,
+                    discrete_modules=discrete_modules,
+                    svf_grid=svf_grid,
+                    daylight_angles=daylight_angles,
+                    daylight_irradiance=daylight_irradiance,
+                    daylight_masks=daylight_masks,
+                    daylight_canopy_masks=daylight_canopy_masks,
+                    daylight_canopy_transmittance=daylight_canopy_transmittance,
+                    has_canopy=has_canopy,
+                    canopy_transmittance=transmittance.direct,
+                )
             for r_idx in distinct_rows:
                 south_tilt_by_row[r_idx] = row_tilts.get(r_idx - 1)
 
@@ -980,6 +1065,75 @@ class SimulationOrchestrator:
 
         daylight_index_set = set(daylight_indices)
 
+        # Precompute vectorized per-row irradiance, rack self-shading, and module obstruction across all daylight steps
+        n_dl = len(daylight_indices)
+        pre_poa_dir = None
+        pre_poa_dif = None
+        pre_rack_self = None
+        pre_has_obs = None
+        if use_discrete_panels and n_dl > 0:
+            n_rows = len(distinct_rows)
+            ref_slant = layout.tables[0].slant_height_m if layout.tables else 4.56
+            ref_az = layout.tables[0].azimuth_deg if layout.tables else 180.0
+            dl_zen = np.array([all_angles[i].zenith_deg for i in daylight_indices], dtype=np.float64)
+            dl_az = np.array([all_angles[i].azimuth_deg for i in daylight_indices], dtype=np.float64)
+            dl_el = np.array([all_angles[i].elevation_deg for i in daylight_indices], dtype=np.float64)
+            dl_dni = np.array([irr.dni_w_m2 for irr in daylight_irradiance], dtype=np.float64)
+            dl_dhi = np.array([irr.dhi_w_m2 for irr in daylight_irradiance], dtype=np.float64)
+            dl_az_delta_rad = np.radians(dl_az - ref_az)
+            dl_cos_az = np.cos(dl_az_delta_rad)
+            dl_can_shade = (dl_cos_az > 0.001) & (dl_el > 0.0)
+            dl_tan_el = np.tan(np.radians(np.maximum(dl_el, 1e-4)))
+            dl_tan_az = np.where(np.cos(np.radians(dl_az - 180.0)) > 0.001, np.tan(np.radians(dl_az - 180.0)), 0.0)
+
+            pre_poa_dir = np.empty((n_dl, n_rows), dtype=np.float64)
+            pre_poa_dif = np.empty((n_dl, n_rows), dtype=np.float64)
+            pre_rack_self = np.zeros((n_dl, n_rows), dtype=np.float64)
+
+            for pos, r_idx in enumerate(distinct_rows):
+                r_tilt = row_tilts.get(r_idx, seasonal_tilt)
+                r_tilt_rad = np.radians(r_tilt)
+                aoi_arr = pvlib.irradiance.aoi(r_tilt, ref_az, dl_zen, dl_az)
+                pre_poa_dir[:, pos] = dl_dni * np.maximum(0.0, np.cos(np.radians(aoi_arr)))
+                pre_poa_dif[:, pos] = dl_dhi * 0.5 * (1.0 + np.cos(r_tilt_rad))
+
+                s_tilt = south_tilt_by_row.get(r_idx)
+                s_tilt_rad = np.radians(s_tilt if s_tilt is not None else r_tilt)
+                d_gap = layout.row_pitch_m - 0.5 * ref_slant * (np.cos(s_tilt_rad) + np.cos(r_tilt_rad))
+                h_rise = ref_slant * np.sin(s_tilt_rad)
+                tan_alpha_p = dl_tan_el / np.maximum(dl_cos_az, 1e-6)
+                s_y = np.where(dl_can_shade & (tan_alpha_p > 1e-5), h_rise / np.maximum(tan_alpha_p, 1e-6), 0.0)
+                denom = np.cos(r_tilt_rad) + np.sin(r_tilt_rad) / np.maximum(tan_alpha_p, 1e-6)
+                pre_rack_self[:, pos] = np.where(
+                    dl_can_shade & (tan_alpha_p > 1e-5) & (s_y > d_gap) & (denom > 1e-5),
+                    np.clip(((s_y - d_gap) / np.maximum(denom, 1e-6)) / ref_slant, 0.0, 1.0),
+                    0.0,
+                )
+
+            num_mods = len(discrete_modules)
+            with with_span(
+                "luxterra.simulation.discrete_pv_eval",
+                {"module_count": num_mods, "row_count": len(distinct_rows)},
+            ):
+                pre_has_obs = np.zeros((n_dl, num_mods), dtype=bool)
+                for i, m in enumerate(discrete_modules):
+                    if m["is_front_row"] or not m["south_tables"]:
+                        continue
+                    row_pos = mod_row_pos[i]
+                    active_dl = pre_rack_self[:, row_pos] > 1e-4
+                    if not np.any(active_dl):
+                        continue
+                    c_lon = m["center_lon"]
+                    c_lat = m["center_lat"]
+                    s_tables = m["south_tables"]
+                    bounds_list = [b for st in s_tables if (b := _table_lon_bounds(st.corners_wgs84)) is not None]
+                    if bounds_list:
+                        s_lon_min = np.array([b[0] for b in bounds_list], dtype=np.float64)[None, :]
+                        s_lon_max = np.array([b[1] for b in bounds_list], dtype=np.float64)[None, :]
+                        deg_per_m_lon = 1.0 / (111320.0 * max(0.1, np.cos(np.radians(c_lat))))
+                        proj_lon = c_lon + (layout.row_pitch_m * dl_tan_az[active_dl, None]) * deg_per_m_lon
+                        pre_has_obs[active_dl, i] = np.any((proj_lon >= s_lon_min) & (proj_lon <= s_lon_max), axis=1)
+
         for idx, ts in enumerate(timestamps):
             py_dt = ts.to_pydatetime()
             ts_str = py_dt.isoformat()
@@ -1001,36 +1155,9 @@ class SimulationOrchestrator:
 
                 if use_discrete_panels:
                     # Discrete module-level physics simulation (vectorized across all physical panels)
-                    num_mods = len(discrete_modules)
-
-                    az_delta_rad = np.radians(angles.azimuth_deg - 180.0)
-                    cos_az_delta = np.cos(az_delta_rad)
-                    tan_az_delta = np.tan(az_delta_rad) if cos_az_delta > 0.001 else 0.0
-
-                    # Pre-calculate per-row POA irradiance and self-shading fraction
-                    n_rows = len(distinct_rows)
-                    poa_dir_vec = np.empty(n_rows, dtype=np.float64)
-                    poa_dif_vec = np.empty(n_rows, dtype=np.float64)
-                    rack_self_vec = np.zeros(n_rows, dtype=np.float64)
-                    ref_slant = layout.tables[0].slant_height_m if layout.tables else 4.56
-                    ref_az = layout.tables[0].azimuth_deg if layout.tables else 180.0
-                    can_self_shade = (cos_az_delta > 0.001) and (angles.elevation_deg > 0.0)
-                    for pos, r_idx in enumerate(distinct_rows):
-                        r_tilt = row_tilts.get(r_idx, seasonal_tilt)
-                        aoi_val = float(pvlib.irradiance.aoi(r_tilt, ref_az, angles.zenith_deg, angles.azimuth_deg))
-                        cos_inc = max(0.0, float(np.cos(np.radians(aoi_val))))
-                        poa_dir_vec[pos] = irradiance.dni_w_m2 * cos_inc
-                        poa_dif_vec[pos] = irradiance.dhi_w_m2 * 0.5 * (1.0 + float(np.cos(np.radians(r_tilt))))
-                        if can_self_shade:
-                            rack_self_vec[pos] = calculate_row_self_shading_fraction(
-                                row_pitch_m=layout.row_pitch_m,
-                                slant_height_m=ref_slant,
-                                tilt_deg=r_tilt,
-                                solar_azimuth_deg=angles.azimuth_deg,
-                                solar_elevation_deg=angles.elevation_deg,
-                                rack_azimuth_deg=ref_az,
-                                south_tilt_deg=south_tilt_by_row.get(r_idx)
-                            )
+                    poa_dir_vec = pre_poa_dir[daylight_counter]
+                    poa_dif_vec = pre_poa_dif[daylight_counter]
+                    rack_self_vec = pre_rack_self[daylight_counter]
 
                     direct_mod_w = poa_dir_vec[mod_row_pos] * module_conv
                     mod_diffuse_w = poa_dif_vec[mod_row_pos] * module_conv * mod_svf_arr
@@ -1044,22 +1171,7 @@ class SimulationOrchestrator:
                     else:
                         canopy_tau_cells = np.ones((num_mods, CELL_ROWS, CELL_COLS), dtype=np.float64)
 
-                    has_obstruction_arr = np.array(
-                        [
-                            (rack_self_arr[i] > 1e-4)
-                            and (not m["is_front_row"])
-                            and bool(m["south_tables"])
-                            and has_south_rack_obstruction(
-                                m["center_lon"],
-                                m["center_lat"],
-                                layout.row_pitch_m,
-                                tan_az_delta,
-                                m["south_tables"],
-                            )
-                            for i, m in enumerate(discrete_modules)
-                        ],
-                        dtype=bool,
-                    )
+                    has_obstruction_arr = pre_has_obs[daylight_counter]
 
                     geo_frac, self_frac, canopy_frac, direct_frac = compute_split_halfcut_modules_batch(
                         terrain_lit_cells=terrain_lit_cells,
@@ -1177,6 +1289,8 @@ class SimulationOrchestrator:
                         unshaded_power_kw=unshaded_power_kw,
                         incident_power_kw=incident_power_kw,
                         diffuse_power_kw=diffuse_power_kw,
+                        dni_w_m2=round(irradiance.dni_w_m2, 2),
+                        dhi_w_m2=round(irradiance.dhi_w_m2, 2),
                         canopy_loss_kw=canopy_loss_kw,
                         geological_loss_kw=geological_loss_kw,
                         self_shading_loss_kw=self_shading_loss_kw,
@@ -1230,20 +1344,15 @@ class SimulationOrchestrator:
         # When context_expansion is active, keep full-frame shading across the entire context window!
         # Only when NO context expansion is present and an oblong polygon is selected do we clip shadows to the polygon.
         def _clip_and_encode(t_masks, c_masks):
-            if polygon_mask is not None and t_masks and not has_context_expansion:
-                exp_t = []
-                exp_c = []
+            if visual_clip_mask is not None and t_masks:
+                outside = ~visual_clip_mask
                 for m, cm in zip(t_masks, c_masks):
-                    em = m.copy()
-                    em[~polygon_mask] = 1  # 1 = transparent in UI canvas
-                    exp_t.append(em)
-                    ecm = cm.copy()
-                    ecm[~polygon_mask] = 1
-                    exp_c.append(ecm)
-                return encode_masks_batch(exp_t), encode_masks_batch(exp_c)
+                    m[outside] = 1  # 1 = transparent in UI canvas
+                    cm[outside] = 1
             return encode_masks_batch(t_masks), encode_masks_batch(c_masks)
 
-        encoded_masks, encoded_canopy_masks = _clip_and_encode(daylight_masks, daylight_canopy_masks)
+        with with_span("luxterra.simulation.encode_masks", {"frame_count": len(daylight_masks)}):
+            encoded_masks, encoded_canopy_masks = _clip_and_encode(daylight_masks, daylight_canopy_masks)
         encoded_visual_masks = None
         encoded_visual_canopy_masks = None
         if visual_daylight_masks is not None and visual_daylight_canopy_masks is not None:
@@ -1259,9 +1368,9 @@ class SimulationOrchestrator:
             out = []
             for p_grid in paths:
                 lvl = quantize_canopy_shade_levels(p_grid, canopy_transmittance)
-                if polygon_mask is not None and not has_context_expansion:
+                if visual_clip_mask is not None:
                     lvl = lvl.copy()
-                    lvl[~polygon_mask] = 0
+                    lvl[~visual_clip_mask] = 0
                 flat = lvl.ravel()
                 if flat.size & 1:
                     flat = np.pad(flat, (0, 1), mode="constant")
@@ -1270,15 +1379,22 @@ class SimulationOrchestrator:
             return out
 
         encoded_canopy_shade_levels = _encode_shade_levels(visual_daylight_paths, visual_canopy_shade_levels_arr)
-        encoded_ground_canopy_shade_levels = _encode_shade_levels(daylight_canopy_paths, ground_canopy_shade_levels_arr)
+        if (
+            visual_daylight_paths is daylight_canopy_paths
+            and visual_canopy_shade_levels_arr is None
+            and ground_canopy_shade_levels_arr is None
+        ):
+            encoded_ground_canopy_shade_levels = encoded_canopy_shade_levels
+        else:
+            encoded_ground_canopy_shade_levels = _encode_shade_levels(daylight_canopy_paths, ground_canopy_shade_levels_arr)
 
         # Encode nighttime masks (0 = shaded inside shape, 1 = transparent outside)
         # When context_expansion is active, night covers the whole visual context boundary!
         night_grid = np.zeros((patch_h, patch_w), dtype=np.uint8)
         night_canopy_grid = np.ones((patch_h, patch_w), dtype=np.uint8)
-        if polygon_mask is not None and not has_context_expansion:
-            night_grid[~polygon_mask] = 1
-            night_canopy_grid[~polygon_mask] = 1
+        if visual_clip_mask is not None:
+            night_grid[~visual_clip_mask] = 1
+            night_canopy_grid[~visual_clip_mask] = 1
         encoded_night_mask = encode_mask_bitmask(night_grid)
         encoded_night_canopy_mask = encode_mask_bitmask(night_canopy_grid)
 
@@ -1325,6 +1441,7 @@ class SimulationOrchestrator:
             include_tree_canopy=request.include_tree_canopy,
             canopy_mode=request.canopy_mode,
             canopy_transmittance=round(canopy_transmittance, 3),
+            cloud_cover=round(float(request.cloud_cover), 3),
             avg_sky_view_factor=round(avg_svf, 3),
             date=request.date,
             time_step_minutes=step_min,

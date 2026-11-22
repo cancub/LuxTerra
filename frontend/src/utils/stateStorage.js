@@ -5,6 +5,8 @@
  * active selection (rectangle/oblong coordinates & shapeType), and date to localStorage.
  */
 
+import { logTelemetryEvent } from './telemetry.js';
+
 export const APP_STATE_STORAGE_KEY = 'luxterra_app_state';
 
 export const QUEBEC_CENTER = [-71.208, 46.813];
@@ -22,7 +24,8 @@ export const DEFAULT_APP_STATE = Object.freeze({
   layer: 'osm', // 'osm' | 'esri'
   selection: null, // { bbox: [minLon, minLat, maxLon, maxLat], polygon: [[lon, lat], ...], shapeType: 'rectangle'|'polygon' }
   shadeOverrides: Object.freeze([]),
-  date: '2026-06-21'
+  date: '2026-06-21',
+  cloudCover: 0.0
 });
 
 /**
@@ -137,14 +140,24 @@ export function validateSelection(selection) {
   const validPolygon = isValidPolygon(selection.polygon)
     ? selection.polygon.map((p) => [p[0], p[1]])
     : null;
+  const validPolygons = Array.isArray(selection.polygons)
+    ? selection.polygons
+        .filter((poly) => isValidPolygon(poly))
+        .map((poly) => poly.map((p) => [p[0], p[1]]))
+    : null;
   const validContextBbox = isValidBbox(selection.contextBbox) ? [...selection.contextBbox] : null;
+  const validContextPolygon = isValidPolygon(selection.contextPolygon)
+    ? selection.contextPolygon.map((p) => [p[0], p[1]])
+    : null;
 
-  if (!validBbox && !validPolygon) return null;
+  if (!validBbox && !validPolygon && (!validPolygons || validPolygons.length === 0)) return null;
 
   return {
     bbox: validBbox,
-    polygon: validPolygon,
+    polygon: validPolygon || (validPolygons && validPolygons[0]) || null,
+    polygons: validPolygons && validPolygons.length > 0 ? validPolygons : (validPolygon ? [validPolygon] : null),
     contextBbox: validContextBbox,
+    contextPolygon: validContextPolygon,
     shapeType: 'polygon'
   };
 }
@@ -250,17 +263,22 @@ export function loadAppState(customStorage = null) {
       layer: isValidLayer(parsed.layer) ? parsed.layer : DEFAULT_APP_STATE.layer,
       selection: validateSelection(parsed.selection),
       shadeOverrides: validateShadeOverrides(parsed.shadeOverrides),
-      date: isValidDate(parsed.date) ? parsed.date : DEFAULT_APP_STATE.date
+      date: isValidDate(parsed.date) ? parsed.date : DEFAULT_APP_STATE.date,
+      cloudCover: typeof parsed.cloudCover === 'number' && Number.isFinite(parsed.cloudCover)
+        ? Math.min(1.0, Math.max(0.0, parsed.cloudCover))
+        : DEFAULT_APP_STATE.cloudCover
     };
   } catch (err) {
     console.warn('Failed to parse app state from localStorage:', err);
+    logTelemetryEvent('WARN', 'Failed to parse app state from localStorage; falling back to defaults');
     return {
       version: DEFAULT_APP_STATE.version,
       map: { ...DEFAULT_APP_STATE.map },
       layer: DEFAULT_APP_STATE.layer,
       selection: null,
       shadeOverrides: [],
-      date: DEFAULT_APP_STATE.date
+      date: DEFAULT_APP_STATE.date,
+      cloudCover: DEFAULT_APP_STATE.cloudCover
     };
   }
 }
@@ -279,7 +297,10 @@ export function saveAppState(state, customStorage = null) {
       layer: isValidLayer(state.layer) ? state.layer : DEFAULT_APP_STATE.layer,
       selection: validateSelection(state.selection),
       shadeOverrides: validateShadeOverrides(state.shadeOverrides),
-      date: isValidDate(state.date) ? state.date : DEFAULT_APP_STATE.date
+      date: isValidDate(state.date) ? state.date : DEFAULT_APP_STATE.date,
+      cloudCover: typeof state.cloudCover === 'number' && Number.isFinite(state.cloudCover)
+        ? Math.min(1.0, Math.max(0.0, state.cloudCover))
+        : DEFAULT_APP_STATE.cloudCover
     };
     storage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(sanitized));
     return true;
@@ -335,6 +356,19 @@ export function updateDateState(date, customStorage = null) {
   const current = loadAppState(customStorage);
   if (isValidDate(date)) {
     current.date = date;
+    return saveAppState(current, customStorage);
+  }
+  return false;
+}
+
+/**
+ * Update cloud cover fraction (0..1) in persistent storage.
+ */
+export function updateCloudCoverState(cloudCover, customStorage = null) {
+  const current = loadAppState(customStorage);
+  const val = Number(cloudCover);
+  if (Number.isFinite(val)) {
+    current.cloudCover = Math.min(1.0, Math.max(0.0, val));
     return saveAppState(current, customStorage);
   }
   return false;
