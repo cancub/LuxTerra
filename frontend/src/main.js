@@ -21,7 +21,11 @@ import { rasterizePanelShadowMask, base64ToBytes, decodeBitmask } from './utils/
 import { normalizeBboxCoords as normalizeBboxKey, normalizePolygonCoords as normalizePolygonKey } from './utils/geometry.js';
 import { runSimulation } from './services/api.js';
 import { recordClientAction, recordFrameRenderMs, recordSimCacheLookup } from './utils/telemetry.js';
-import { applyCloudCoverToSimulation, cloudDirectTransmittance } from './utils/cloudModel.js';
+import {
+  applyCloudCoverToSimulation,
+  cloudDirectTransmittance,
+  computeCloudWeightedSolarPotential
+} from './utils/cloudModel.js';
 import {
   loadAppState,
   updateMapState,
@@ -172,6 +176,50 @@ if (appContainer) {
   let solarDashboard = null;
   let pendingRenderRafId = null;
   let latestScrubMetric = null;
+  let isSolarPotentialMode = false;
+  let potentialToggleBtn = null;
+  let potentialLegendEl = null;
+
+  const setPotentialLegendVisible = (visible) => {
+    if (!visible) {
+      if (potentialLegendEl) {
+        potentialLegendEl.style.display = 'none';
+      }
+      return;
+    }
+    if (!potentialLegendEl) {
+      const el = document.createElement('div');
+      el.className = 'glass-panel solar-potential-legend';
+      el.innerHTML = `
+        <span class="potential-legend-title">Daily Solar Potential</span>
+        <span class="potential-legend-val">0</span>
+        <div class="potential-legend-bar" title="0 = fully shaded & 0% diffuse sky; 100 = unshaded & 100% diffuse sky"></div>
+        <span class="potential-legend-val">100</span>
+      `;
+      document.body.appendChild(el);
+      potentialLegendEl = el;
+    }
+    potentialLegendEl.style.display = 'flex';
+  };
+
+  const syncPotentialButtonState = () => {
+    if (!potentialToggleBtn) return;
+    const hasPotential = Boolean(currentContextBbox && rawSimulationData && rawSimulationData.solar_potential);
+    if (!hasPotential) {
+      isSolarPotentialMode = false;
+      potentialToggleBtn.disabled = true;
+      potentialToggleBtn.classList.remove('active');
+      potentialToggleBtn.title = 'Add a Shadow Box and complete simulation to view Daily Solar Potential.';
+      setPotentialLegendVisible(false);
+    } else {
+      potentialToggleBtn.disabled = false;
+      potentialToggleBtn.classList.toggle('active', isSolarPotentialMode);
+      potentialToggleBtn.title = isSolarPotentialMode
+        ? 'Current: Daily Solar Potential Visible (0=Blue, 100=Red). Click to Hide.'
+        : 'Show Daily Solar Potential (0=Blue to 100=Red) across Shadow Box.';
+      setPotentialLegendVisible(isSolarPotentialMode);
+    }
+  };
 
   const renderScrubFrame = () => {
     pendingRenderRafId = null;
@@ -270,7 +318,14 @@ if (appContainer) {
         metric
       );
     }
-    recordFrameRenderMs(performance.now() - renderStartMs, metric.is_daylight ? 'daylight' : 'night');
+
+    if (isSolarPotentialMode && rawSimulationData?.solar_potential) {
+      shadowCanvasLayer.setVisible(true);
+      shadowCanvasLayer.setShadowOpacity(1.0);
+      const potBytes = computeCloudWeightedSolarPotential(rawSimulationData.solar_potential, currentCloudCover);
+      shadowCanvasLayer.renderSolarPotential(potBytes, meta.grid_rows, meta.grid_cols);
+    }
+    recordFrameRenderMs(performance.now() - renderStartMs, isSolarPotentialMode ? 'solar_potential' : (metric.is_daylight ? 'daylight' : 'night'));
   };
 
   const bottomDock = document.getElementById('bottom-dock');
@@ -501,6 +556,10 @@ if (appContainer) {
 
     shadowCanvasLayer.setPatchBounds(data.metadata.patch_bounds_wgs84);
     solarPanel3DLayer.setLayout(data.layout);
+    syncPotentialButtonState();
+    if (!isSolarPotentialMode) {
+      shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);
+    }
     solarDashboard.setSimulationData(effectiveData, 1.0);
     syncMobileKpis();
     timeScrubber.setTimeseries(effectiveData.timeseries, effectiveData.daily_summary);
@@ -764,6 +823,11 @@ if (appContainer) {
       currentPolygons = selection.polygons || (selection.polygon ? [selection.polygon] : null);
       currentContextBbox = selection.contextBbox || null;
       currentContextPolygon = selection.contextPolygon || null;
+      if (!currentContextBbox && isSolarPotentialMode) {
+        isSolarPotentialMode = false;
+        shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);
+        syncPotentialButtonState();
+      }
       updateSelectionState({
         bbox: selection.bbox,
         polygon: selection.polygon,
@@ -797,6 +861,8 @@ if (appContainer) {
       currentSimulationData = null;
       currentChmBytes = null;
       currentOutsideMaskBytes = null;
+      isSolarPotentialMode = false;
+      syncPotentialButtonState();
       if (timeScrubber) {
         timeScrubber.setTimeseries([]);
       }
@@ -916,6 +982,39 @@ if (appContainer) {
     }
   });
 
+  // Daily Solar Potential Heatmap Toggle Button (enabled when Shadow Box simulation is ready)
+  potentialToggleBtn = document.createElement('button');
+  potentialToggleBtn.id = 'potential-toggle-btn';
+  potentialToggleBtn.className = 'btn btn-sm panels-toggle-btn';
+  potentialToggleBtn.disabled = true;
+  potentialToggleBtn.title = 'Add a Shadow Box and complete simulation to view Daily Solar Potential.';
+  potentialToggleBtn.innerHTML = `
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="3" width="18" height="18" rx="2"></rect>
+      <circle cx="12" cy="12" r="4" fill="currentColor" opacity="0.45"></circle>
+      <line x1="12" y1="5" x2="12" y2="6.5"></line>
+      <line x1="12" y1="17.5" x2="12" y2="19"></line>
+      <line x1="5" y1="12" x2="6.5" y2="12"></line>
+      <line x1="17.5" y1="12" x2="19" y2="12"></line>
+    </svg>
+    <span class="panels-label-full">Potential</span>
+    <span class="panels-label-short">Pot</span>
+  `;
+  potentialToggleBtn.addEventListener('click', () => {
+    if (potentialToggleBtn.disabled) return;
+    isSolarPotentialMode = !isSolarPotentialMode;
+    syncPotentialButtonState();
+    if (isSolarPotentialMode) {
+      shadowCanvasLayer.setVisible(true);
+    } else {
+      shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);
+    }
+    if (latestScrubMetric && currentSimulationData) {
+      renderScrubFrame();
+    }
+    recordClientAction('toggle_solar_potential', { active: isSolarPotentialMode });
+  });
+
   // Ground Shadows Toggle Button
   const shadowsToggleBtn = document.createElement('button');
   shadowsToggleBtn.id = 'shadows-toggle-btn';
@@ -930,12 +1029,19 @@ if (appContainer) {
     <span class="panels-label-short">Sh</span>
   `;
   shadowsToggleBtn.addEventListener('click', () => {
-    const isNowVisible = !shadowCanvasLayer.isVisible();
-    shadowCanvasLayer.setVisible(isNowVisible);
+    if (isSolarPotentialMode) {
+      isSolarPotentialMode = false;
+      syncPotentialButtonState();
+    }
+    const isNowVisible = !overrideSavedShadowsVisible;
     overrideSavedShadowsVisible = isNowVisible;
+    shadowCanvasLayer.setVisible(isNowVisible);
     if (isNowVisible) {
       shadowsToggleBtn.classList.add('active');
       shadowsToggleBtn.title = 'Current: Shadows Visible. Click to Hide.';
+      if (latestScrubMetric && currentSimulationData) {
+        renderScrubFrame();
+      }
     } else {
       shadowsToggleBtn.classList.remove('active');
       shadowsToggleBtn.title = 'Current: Shadows Hidden. Click to Show.';
@@ -944,9 +1050,11 @@ if (appContainer) {
   });
 
   if (topRightControls) {
+    topRightControls.appendChild(potentialToggleBtn);
     topRightControls.appendChild(shadowsToggleBtn);
     topRightControls.appendChild(panelsToggleBtn);
   }
+  syncPotentialButtonState();
 
   new LayerToggle(map, topRightControls, {
     initialLayer: savedState.layer,

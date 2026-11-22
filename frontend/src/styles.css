@@ -1914,7 +1914,8 @@ input:focus, select:focus {
   }
 
   #panels-toggle-btn,
-  #shadows-toggle-btn {
+  #shadows-toggle-btn,
+  #potential-toggle-btn {
     width: 34px;
     height: 32px;
     padding: 0;
@@ -1928,7 +1929,8 @@ input:focus, select:focus {
   }
 
   #panels-toggle-btn.active,
-  #shadows-toggle-btn.active {
+  #shadows-toggle-btn.active,
+  #potential-toggle-btn.active {
     background: rgba(15, 23, 42, 0.9) !important;
     border: 1.5px solid #38bdf8 !important;
     color: #38bdf8 !important;
@@ -1936,7 +1938,8 @@ input:focus, select:focus {
   }
 
   #panels-toggle-btn svg,
-  #shadows-toggle-btn svg {
+  #shadows-toggle-btn svg,
+  #potential-toggle-btn svg {
     display: none;
   }
 
@@ -2565,5 +2568,60 @@ input:focus, select:focus {
 @media (max-width: 768px) {
   .bottom-dock:not(.mobile-expanded) .cloud-cover-control {
     display: none;
+  }
+}
+
+/* Daily Solar Potential Heatmap Legend */
+#potential-toggle-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.solar-potential-legend {
+  position: fixed;
+  top: 62px;
+  right: 16px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  pointer-events: auto;
+}
+
+.potential-legend-title {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.potential-legend-val {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-primary);
+}
+
+.potential-legend-bar {
+  width: 96px;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #1e40af 0%, #06b6d4 25%, #22c55e 50%, #facc15 75%, #ef4444 100%);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+@media (max-width: 768px), (max-height: 500px) {
+  .solar-potential-legend {
+    top: auto;
+    bottom: 64px;
+    right: 12px;
+    padding: 4px 10px;
+    font-size: 0.68rem;
+  }
+  .potential-legend-bar {
+    width: 68px;
+    height: 7px;
   }
 }
