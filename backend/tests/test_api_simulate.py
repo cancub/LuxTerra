@@ -739,6 +739,77 @@ async def test_simulate_multiple_panel_areas_and_combined_area_cap():
         assert res_over.status_code == 422
 
 
+@pytest.mark.asyncio
+async def test_simulate_solar_potential_with_shadow_box():
+    """
+    Verify solar_potential is None without a Shadow Box, and returns 0..100 grids
+    (with 255 outside context_polygon) when context_bbox is active.
+    """
+    import base64
+    import numpy as np
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        inner_bbox = {
+            "min_lon": -73.6180,
+            "min_lat": 45.5025,
+            "max_lon": -73.6174,
+            "max_lat": 45.5030,
+        }
+        res_no_ctx = await client.post("/api/simulate", json={
+            "bbox": inner_bbox,
+            "date": "2026-06-21",
+            "time_step_minutes": 60,
+        })
+        assert res_no_ctx.status_code == 200
+        assert res_no_ctx.json()["solar_potential"] is None
+
+        # Triangle context_polygon inside context_bbox so some pixels are inside (0..100) and some outside (255)
+        ctx_bbox = {
+            "min_lon": -73.6184,
+            "min_lat": 45.5022,
+            "max_lon": -73.6170,
+            "max_lat": 45.5033,
+        }
+        ctx_triangle = [
+            [-73.6184, 45.5022],
+            [-73.6170, 45.5022],
+            [-73.6177, 45.5033],
+            [-73.6184, 45.5022],
+        ]
+        res_ctx = await client.post("/api/simulate", json={
+            "bbox": inner_bbox,
+            "context_bbox": ctx_bbox,
+            "context_polygon": ctx_triangle,
+            "date": "2026-06-21",
+            "time_step_minutes": 60,
+        })
+        assert res_ctx.status_code == 200
+        body = res_ctx.json()
+        sp = body["solar_potential"]
+        assert sp is not None
+        assert sp["clear_sky_direct_wh_m2"] > 1000.0
+        assert sp["clear_sky_diffuse_wh_m2"] > 100.0
+
+        n_pixels = body["metadata"]["grid_rows"] * body["metadata"]["grid_cols"]
+        pot_arr = np.frombuffer(base64.b64decode(sp["potential_u8_b64"]), dtype=np.uint8)
+        dir_arr = np.frombuffer(base64.b64decode(sp["direct_ratio_u8_b64"]), dtype=np.uint8)
+        dif_arr = np.frombuffer(base64.b64decode(sp["diffuse_svf_u8_b64"]), dtype=np.uint8)
+        assert pot_arr.size == n_pixels
+        assert dir_arr.size == n_pixels
+        assert dif_arr.size == n_pixels
+
+        inside = pot_arr != 255
+        outside = pot_arr == 255
+        assert np.any(inside)
+        assert np.any(outside)
+        assert np.all(pot_arr[inside] <= 100)
+        assert np.all(dir_arr[inside] <= 100)
+        assert np.all(dif_arr[inside] <= 100)
+        assert int(np.max(pot_arr[inside])) > 50
+
+
+
 
 
 

@@ -325,6 +325,17 @@ class TimestepMetric(BaseModel):
     is_diffuse_only: bool = Field(default=False, description="True if sun is up but panel direct beam is 0, so power is pure diffuse")
 
 
+class SolarPotentialSummary(BaseModel):
+    """
+    Spatial daily solar potential map across the Shadow Box (0..100 scale, 255 = outside context polygon).
+    """
+    potential_u8_b64: str = Field(..., description="Base64 uint8 (0..100, 255=outside) daily combined solar potential grid")
+    direct_ratio_u8_b64: str = Field(..., description="Base64 uint8 (0..100, 255=outside) daily direct horizontal beam transmittance ratio grid")
+    diffuse_svf_u8_b64: str = Field(..., description="Base64 uint8 (0..100, 255=outside) local 3D Sky View Factor percentage grid")
+    clear_sky_direct_wh_m2: float = Field(..., description="Daily unobstructed clear-sky horizontal direct irradiance (Wh/m²)")
+    clear_sky_diffuse_wh_m2: float = Field(..., description="Daily unobstructed clear-sky horizontal diffuse irradiance (Wh/m²)")
+
+
 class SimulateResponse(BaseModel):
     """
     Complete response payload for full-day simulation.
@@ -344,3 +355,7 @@ class SimulateResponse(BaseModel):
     night_mask: Optional[str] = Field(default=None, description="Base64 bitmask for nighttime frames (shaded inside shape, transparent outside)")
     night_canopy_mask: Optional[str] = Field(default=None, description="Base64 bitmask for nighttime frames for canopy layer")
     chm_base64: Optional[str] = Field(default=None, description="Base64 encoded uint8 Canopy Height Model array in 0.5m units for the patch")
+    solar_potential: Optional[SolarPotentialSummary] = Field(
+        default=None,
+        description="Spatial daily solar potential heatmap (0..100) across the Shadow Box when context_bbox is active"
+    )

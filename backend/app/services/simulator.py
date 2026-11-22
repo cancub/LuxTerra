@@ -18,7 +18,8 @@ from ..schemas.simulate import (
     SimulateResponse,
     SimulateMetadata,
     DailySummary,
-    TimestepMetric
+    TimestepMetric,
+    SolarPotentialSummary,
 )
 from ..schemas.domain import PVConfig, DeploymentMode
 from ..constants import DEFAULT_TIMEZONE
@@ -766,6 +767,7 @@ class SimulationOrchestrator:
 
         # 5b. Precompute 360-degree 3D local Sky View Factor (SVF) grid for diffuse sky radiation
         is_rooftop_mode = (request.deployment_mode == DeploymentMode.ROOFTOP)
+        svf_roi_mask = visual_clip_mask if has_context_expansion else polygon_mask
         svf_grid = None
         if hasattr(self.occlusion_engine, "compute_sky_view_factor"):
             with with_span("luxterra.simulation.svf", {"grid_rows": patch_h, "grid_cols": patch_w}):
@@ -781,7 +783,7 @@ class SimulationOrchestrator:
                     ground_stand_height_m=1.5,
                     include_tree_canopy=has_canopy,
                     canopy_transmittance=transmittance.diffuse,
-                    roi_mask=polygon_mask,
+                    roi_mask=svf_roi_mask,
                 )
             if isinstance(res_svf, np.ndarray) and res_svf.shape == (patch_h, patch_w):
                 svf_grid = res_svf
@@ -1462,6 +1464,75 @@ class SimulationOrchestrator:
             chm_uint8 = np.clip(np.round(patch_chm * 2.0), 0, 255).astype(np.uint8)
             chm_base64 = base64.b64encode(chm_uint8.tobytes()).decode("ascii")
 
+        # 9. Compute spatial daily solar potential map across the Shadow Box when context_bbox is active
+        solar_potential: Optional[SolarPotentialSummary] = None
+        if has_context_expansion and daylight_angles:
+            with with_span("luxterra.simulation.solar_potential", {"grid_rows": patch_h, "grid_cols": patch_w}):
+                if request.cloud_cover > 0.0:
+                    cs_irradiance = self.solar_engine.calculate_irradiance_series(
+                        timestamps[daylight_indices],
+                        center_lat,
+                        center_lon,
+                        daylight_angles,
+                        altitude_m=median_elev,
+                    )
+                else:
+                    cs_irradiance = daylight_irradiance
+
+                sin_elev_arr = np.sin(np.radians([a.elevation_deg for a in daylight_angles])).astype(np.float32)
+                bhi_cs = np.array([ir.dni_w_m2 for ir in cs_irradiance], dtype=np.float32) * sin_elev_arr
+                dhi_cs = np.array([ir.dhi_w_m2 for ir in cs_irradiance], dtype=np.float32)
+                step_hours = step_min / 60.0
+                cs_direct_wh_m2 = float(np.sum(bhi_cs) * step_hours)
+                cs_diffuse_wh_m2 = float(np.sum(dhi_cs) * step_hours)
+
+                acc_direct = np.zeros((patch_h, patch_w), dtype=np.float32)
+                total_bhi_cs = float(np.sum(bhi_cs))
+                if total_bhi_cs > 1e-6:
+                    for k, w_bhi in enumerate(bhi_cs):
+                        if w_bhi <= 0.0:
+                            continue
+                        t_mask = (daylight_masks[k] > 0).astype(np.float32)
+                        if has_canopy and daylight_canopy_transmittance and k < len(daylight_canopy_transmittance):
+                            t_mask *= daylight_canopy_transmittance[k]
+                        elif has_canopy and daylight_canopy_masks and k < len(daylight_canopy_masks):
+                            c_lit = daylight_canopy_masks[k] > 0
+                            t_mask *= np.where(c_lit, 1.0, float(canopy_transmittance)).astype(np.float32)
+                        acc_direct += float(w_bhi) * t_mask
+                    direct_ratio_grid = np.clip(acc_direct / total_bhi_cs, 0.0, 1.0)
+                else:
+                    direct_ratio_grid = np.zeros((patch_h, patch_w), dtype=np.float32)
+
+                diffuse_svf_grid = np.clip(svf_grid, 0.0, 1.0).astype(np.float32)
+
+                bhi_eff = np.array([ir.dni_w_m2 for ir in daylight_irradiance], dtype=np.float32) * sin_elev_arr
+                dhi_eff = np.array([ir.dhi_w_m2 for ir in daylight_irradiance], dtype=np.float32)
+                eff_direct_sum = float(np.sum(bhi_eff))
+                eff_diffuse_sum = float(np.sum(dhi_eff))
+                eff_total = max(1e-6, eff_direct_sum + eff_diffuse_sum)
+                potential_grid = np.clip(
+                    (eff_direct_sum * direct_ratio_grid + eff_diffuse_sum * diffuse_svf_grid) / eff_total,
+                    0.0,
+                    1.0,
+                )
+
+                direct_u8 = np.clip(np.round(direct_ratio_grid * 100.0), 0, 100).astype(np.uint8)
+                diffuse_u8 = np.clip(np.round(diffuse_svf_grid * 100.0), 0, 100).astype(np.uint8)
+                potential_u8 = np.clip(np.round(potential_grid * 100.0), 0, 100).astype(np.uint8)
+                if visual_clip_mask is not None:
+                    outside_ctx = ~visual_clip_mask
+                    direct_u8[outside_ctx] = 255
+                    diffuse_u8[outside_ctx] = 255
+                    potential_u8[outside_ctx] = 255
+
+                solar_potential = SolarPotentialSummary(
+                    potential_u8_b64=base64.b64encode(potential_u8.tobytes()).decode("ascii"),
+                    direct_ratio_u8_b64=base64.b64encode(direct_u8.tobytes()).decode("ascii"),
+                    diffuse_svf_u8_b64=base64.b64encode(diffuse_u8.tobytes()).decode("ascii"),
+                    clear_sky_direct_wh_m2=round(cs_direct_wh_m2, 2),
+                    clear_sky_diffuse_wh_m2=round(cs_diffuse_wh_m2, 2),
+                )
+
         return SimulateResponse(
             metadata=metadata,
             daily_summary=daily_summary,
@@ -1477,5 +1548,6 @@ class SimulationOrchestrator:
             layout=layout,
             night_mask=encoded_night_mask,
             night_canopy_mask=encoded_night_canopy_mask,
-            chm_base64=chm_base64
+            chm_base64=chm_base64,
+            solar_potential=solar_potential,
         )
