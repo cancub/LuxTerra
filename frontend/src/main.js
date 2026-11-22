@@ -177,6 +177,7 @@ if (appContainer) {
   let pendingRenderRafId = null;
   let latestScrubMetric = null;
   let isSolarPotentialMode = false;
+  let currentPotentialScale = 'colorblind';
   let potentialToggleBtn = null;
   let potentialLegendEl = null;
 
@@ -198,6 +199,10 @@ if (appContainer) {
       `;
       document.body.appendChild(el);
       potentialLegendEl = el;
+    }
+    const bar = potentialLegendEl.querySelector('.potential-legend-bar');
+    if (bar) {
+      bar.classList.toggle('is-rainbow', currentPotentialScale === 'rainbow');
     }
     potentialLegendEl.style.display = 'flex';
   };
@@ -323,7 +328,7 @@ if (appContainer) {
       shadowCanvasLayer.setVisible(true);
       shadowCanvasLayer.setShadowOpacity(1.0);
       const potBytes = computeCloudWeightedSolarPotential(rawSimulationData.solar_potential, currentCloudCover);
-      shadowCanvasLayer.renderSolarPotential(potBytes, meta.grid_rows, meta.grid_cols);
+      shadowCanvasLayer.renderSolarPotential(potBytes, meta.grid_rows, meta.grid_cols, currentPotentialScale);
     }
     recordFrameRenderMs(performance.now() - renderStartMs, isSolarPotentialMode ? 'solar_potential' : (metric.is_daylight ? 'daylight' : 'night'));
   };
@@ -453,6 +458,29 @@ if (appContainer) {
   });
 
   const pvConfigPanel = new PVConfigPanel(settingsMount, (newConfig) => {
+    if (newConfig.potentialScale && newConfig.potentialScale !== currentPotentialScale) {
+      currentPotentialScale = newConfig.potentialScale;
+      if (isSolarPotentialMode) {
+        setPotentialLegendVisible(true);
+        if (latestScrubMetric && currentSimulationData) {
+          renderScrubFrame();
+        }
+      }
+      if (
+        !currentSimulationData ||
+        !baseSimulationConfig ||
+        (
+          newConfig.deploymentMode === baseSimulationConfig.deploymentMode &&
+          newConfig.includeTreeCanopy === baseSimulationConfig.includeTreeCanopy &&
+          newConfig.canopyMode === baseSimulationConfig.canopyMode &&
+          newConfig.gcr === baseSimulationConfig.gcr &&
+          newConfig.moduleEfficiency === baseSimulationConfig.moduleEfficiency &&
+          newConfig.systemDerate === baseSimulationConfig.systemDerate
+        )
+      ) {
+        return;
+      }
+    }
     if (!currentSimulationData || !baseSimulationConfig) return;
 
     // If deployment mode or canopy settings changed, trigger a fresh simulation
@@ -474,6 +502,7 @@ if (appContainer) {
     solarDashboard.setScaleFactor(scaleFactor);
     syncMobileKpis();
   }, { isModal: true });
+  currentPotentialScale = pvConfigPanel.getConfig().potentialScale || 'colorblind';
 
   const toastContainer = document.getElementById('toast-container');
 

@@ -2608,8 +2608,12 @@ input:focus, select:focus {
   width: 96px;
   height: 8px;
   border-radius: 999px;
-  background: linear-gradient(90deg, #1e40af 0%, #06b6d4 25%, #22c55e 50%, #facc15 75%, #ef4444 100%);
+  background: linear-gradient(90deg, #1e3a8a 0%, #3b82f6 25%, #e2e8f0 50%, #f87171 75%, #dc2626 100%);
   border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.potential-legend-bar.is-rainbow {
+  background: linear-gradient(90deg, #1e40af 0%, #06b6d4 25%, #22c55e 50%, #facc15 75%, #ef4444 100%);
 }
 
 @media (max-width: 768px), (max-height: 500px) {

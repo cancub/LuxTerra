@@ -5,6 +5,7 @@
  */
 
 export const PV_DEPLOYMENT_MODE_KEY = 'luxterra_deployment_mode';
+export const SOLAR_POTENTIAL_SCALE_KEY = 'luxterra_potential_scale';
 
 export class PVConfigPanel {
   constructor(container, onConfigChange = () => {}, options = {}) {
@@ -13,13 +14,16 @@ export class PVConfigPanel {
     this.isModal = Boolean(options.isModal);
 
     let savedMode = null;
+    let savedPotentialScale = null;
     try {
       if (typeof localStorage !== 'undefined') {
         savedMode = localStorage.getItem(PV_DEPLOYMENT_MODE_KEY);
+        savedPotentialScale = localStorage.getItem(SOLAR_POTENTIAL_SCALE_KEY);
       }
     } catch (e) {}
 
     this.deploymentMode = (savedMode === 'rooftop' || savedMode === 'ground_mount') ? savedMode : 'ground_mount';
+    this.potentialScale = (savedPotentialScale === 'rainbow' || savedPotentialScale === 'colorblind') ? savedPotentialScale : 'colorblind';
     this.moduleEfficiency = 0.20; // 20%
     this.systemDerate = 0.80; // 80%
     this.gcr = this.deploymentMode === 'rooftop' ? 1.0 : 0.45; // 45% for ground-mount, 100% for rooftop
@@ -116,6 +120,15 @@ export class PVConfigPanel {
             </select>
           </div>
         </div>
+
+        <!-- Solar Potential Heatmap Color Scale -->
+        <div style="border-top: 1px solid var(--border-card); padding-top: 8px; margin-top: 2px; display: flex; flex-direction: column; gap: 4px;">
+          <span style="font-size: 0.74rem; color: var(--text-secondary);">Solar Potential Color Scale:</span>
+          <select class="potential-scale-select" style="width: 100%; background: rgba(0,0,0,0.3); color: var(--text-primary); border: 1px solid var(--border-card); border-radius: 6px; padding: 4px 8px; font-size: 0.76rem; cursor: pointer;">
+            <option value="colorblind" ${this.potentialScale === 'colorblind' ? 'selected' : ''}>Colorblind-Safe (Blue – Red)</option>
+            <option value="rainbow" ${this.potentialScale === 'rainbow' ? 'selected' : ''}>Classic Rainbow (Blue – Green – Red)</option>
+          </select>
+        </div>
       </div>
     `;
 
@@ -139,6 +152,7 @@ export class PVConfigPanel {
     this.canopyToggle = this.element.querySelector('.canopy-toggle-input');
     this.canopyModeSelect = this.element.querySelector('.canopy-mode-select');
     this.canopyModeContainer = this.element.querySelector('.canopy-mode-container');
+    this.potentialScaleSelect = this.element.querySelector('.potential-scale-select');
 
     this.modeButtons.forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -173,6 +187,18 @@ export class PVConfigPanel {
     if (this.canopyModeSelect) {
       this.canopyModeSelect.addEventListener('change', (e) => {
         this.canopyMode = e.target.value;
+        this.notifyChange();
+      });
+    }
+
+    if (this.potentialScaleSelect) {
+      this.potentialScaleSelect.addEventListener('change', (e) => {
+        this.potentialScale = e.target.value === 'rainbow' ? 'rainbow' : 'colorblind';
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(SOLAR_POTENTIAL_SCALE_KEY, this.potentialScale);
+          }
+        } catch (_) {}
         this.notifyChange();
       });
     }
@@ -231,7 +257,8 @@ export class PVConfigPanel {
       moduleEfficiency: this.moduleEfficiency,
       systemDerate: this.systemDerate,
       includeTreeCanopy: this.includeTreeCanopy,
-      canopyMode: this.canopyMode
+      canopyMode: this.canopyMode,
+      potentialScale: this.potentialScale
     });
   }
 
@@ -242,7 +269,8 @@ export class PVConfigPanel {
       moduleEfficiency: this.moduleEfficiency,
       systemDerate: this.systemDerate,
       includeTreeCanopy: this.includeTreeCanopy,
-      canopyMode: this.canopyMode
+      canopyMode: this.canopyMode,
+      potentialScale: this.potentialScale
     };
   }
 }
