@@ -2,19 +2,33 @@
 Geospatial transformation and geodesic buffering utilities for LuxTerra.
 """
 
-from functools import lru_cache
+import threading
 from typing import Tuple, Dict, Any, Optional, List
 import pyproj
 import shapely
 from shapely.geometry import box, Polygon
 
 
-@lru_cache(maxsize=32)
+_thread_local = threading.local()
+
+
 def get_transformer(from_crs: str, to_crs: str) -> pyproj.Transformer:
     """
-    Cached factory for pyproj.Transformer instances to avoid repeated initialization overhead.
+    Thread-local cached factory for pyproj.Transformer instances.
+    PROJ contexts are not thread-safe, so each worker thread maintains its own cache.
     """
-    return pyproj.Transformer.from_crs(from_crs, to_crs, always_xy=True)
+    cache: Optional[Dict[Tuple[str, str], pyproj.Transformer]] = getattr(_thread_local, "transformers", None)
+    if cache is None:
+        cache = {}
+        _thread_local.transformers = cache
+    key = (from_crs, to_crs)
+    transformer = cache.get(key)
+    if transformer is None:
+        if len(cache) >= 32:
+            cache.clear()
+        transformer = pyproj.Transformer.from_crs(from_crs, to_crs, always_xy=True)
+        cache[key] = transformer
+    return transformer
 
 
 def transform_geometry(geom: shapely.Geometry, from_crs: str, to_crs: str) -> shapely.Geometry:

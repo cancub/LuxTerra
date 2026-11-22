@@ -89,9 +89,11 @@ export function decodeCanopyShadeLevels(base64Str, totalPixels) {
  * If panelShadowBytes is provided, panel shadows are merged as TERRAIN_SHADOW_WORD
  * without double-darkening on intersection.
  */
-export function decodeBitmaskToImageData(base64Str, rows, cols, ctx, panelShadowBytes = null, outTerrain = null) {
+export function decodeBitmaskToImageData(base64Str, rows, cols, ctx, panelShadowBytes = null, outTerrain = null, outImageData = null) {
   const totalPixels = rows * cols;
-  const imgData = ctx ? ctx.createImageData(cols, rows) : { data: new Uint8ClampedArray(totalPixels * 4) };
+  const imgData = (outImageData && outImageData.width === cols && outImageData.height === rows)
+    ? outImageData
+    : (ctx ? ctx.createImageData(cols, rows) : { width: cols, height: rows, data: new Uint8ClampedArray(totalPixels * 4) });
   const data32 = new Uint32Array(imgData.data.buffer);
   
   if (totalPixels === 0 || !base64Str) return imgData;
@@ -126,14 +128,16 @@ export function decodeBitmaskToImageData(base64Str, rows, cols, ctx, panelShadow
  *   - panel shadow = TERRAIN_SHADOW_WORD
  *   - geological + panel shadow = TERRAIN_SHADOW_WORD (no darkening)
  */
-export function decodeDualBitmasksToImageData(terrainB64, canopyB64, rows, cols, ctx, panelShadowBytes = null, canopyShadeB64 = null, outMasks = null) {
+export function decodeDualBitmasksToImageData(terrainB64, canopyB64, rows, cols, ctx, panelShadowBytes = null, canopyShadeB64 = null, outMasks = null, outImageData = null) {
   const totalPixels = rows * cols;
   const packedCanopy = canopyB64 ? base64ToBytes(canopyB64) : null;
   if (!packedCanopy) {
-    return decodeBitmaskToImageData(terrainB64, rows, cols, ctx, panelShadowBytes, outMasks ? outMasks.terrain : null);
+    return decodeBitmaskToImageData(terrainB64, rows, cols, ctx, panelShadowBytes, outMasks ? outMasks.terrain : null, outImageData);
   }
 
-  const imgData = ctx ? ctx.createImageData(cols, rows) : { data: new Uint8ClampedArray(totalPixels * 4) };
+  const imgData = (outImageData && outImageData.width === cols && outImageData.height === rows)
+    ? outImageData
+    : (ctx ? ctx.createImageData(cols, rows) : { width: cols, height: rows, data: new Uint8ClampedArray(totalPixels * 4) });
   const data32 = new Uint32Array(imgData.data.buffer);
 
   if (totalPixels === 0 || (!terrainB64 && !canopyB64)) return imgData;
@@ -282,7 +286,7 @@ function marchShadowRay(originX, originY, hMeters, deltaX, deltaY, cols, rows, c
  * or null if unshaded / nighttime.
  * If chmBytes is provided, performs Option B ray-marching truncation against tree canopy heights.
  */
-export function rasterizePanelShadowMask(layout, solarAzimuthDeg, solarElevationDeg, patchBounds, rows, cols, chmBytes = null, outsideMaskBytes = null) {
+export function rasterizePanelShadowMask(layout, solarAzimuthDeg, solarElevationDeg, patchBounds, rows, cols, chmBytes = null, outsideMaskBytes = null, outMask = null) {
   if (!layout || !layout.tables || layout.tables.length === 0 || !patchBounds || rows <= 0 || cols <= 0 || solarElevationDeg <= 0) {
     return null;
   }
@@ -311,7 +315,14 @@ export function rasterizePanelShadowMask(layout, solarAzimuthDeg, solarElevation
   const dX_grid_unit = dX_m * dX_grid_per_meter;
   const dY_grid_unit = dY_m * dY_grid_per_meter;
 
-  const mask = new Uint8Array(rows * cols);
+  const total = rows * cols;
+  let mask;
+  if (outMask && outMask.length === total) {
+    mask = outMask;
+    mask.fill(0);
+  } else {
+    mask = new Uint8Array(total);
+  }
 
   for (let t = 0; t < layout.tables.length; t++) {
     const tbl = layout.tables[t];
@@ -368,9 +379,11 @@ export function rasterizePanelShadowMask(layout, solarAzimuthDeg, solarElevation
       // 2. Projected rack face quad
       rasterizeQuad(seg_p0_proj, seg_p1_proj, seg_p2_proj, seg_p3_proj, mask, cols, rows, chmBytes, outsideMaskBytes);
 
-      // 3. Bridging quads
+      // 3. Bridging quads (North, South, West, East sides)
       rasterizeQuad(seg_p3, seg_p2, seg_p2_proj, seg_p3_proj, mask, cols, rows, chmBytes, outsideMaskBytes);
       rasterizeQuad(seg_p0, seg_p1, seg_p1_proj, seg_p0_proj, mask, cols, rows, chmBytes, outsideMaskBytes);
+      rasterizeQuad(seg_p0, seg_p3, seg_p3_proj, seg_p0_proj, mask, cols, rows, chmBytes, outsideMaskBytes);
+      rasterizeQuad(seg_p1, seg_p2, seg_p2_proj, seg_p1_proj, mask, cols, rows, chmBytes, outsideMaskBytes);
     }
   }
 

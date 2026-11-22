@@ -46,6 +46,14 @@ class CuPyOcclusionEngine(OcclusionEngine):
     def _validate_slices(self, elevation_grid: np.ndarray, patch_slice_y: slice, patch_slice_x: slice) -> Tuple[int, int, int, int]:
         return validate_patch_slices(elevation_grid, patch_slice_y, patch_slice_x)
 
+    def _release_vram_pool(self) -> None:
+        """Return unused CuPy memory pool blocks back to the GPU so idle VRAM is not hoarded."""
+        try:
+            self.cp.get_default_memory_pool().free_all_blocks()
+            self.cp.get_default_pinned_memory_pool().free_all_blocks()
+        except Exception:
+            pass
+
     @staticmethod
     def _grid_dims(patch_W: int, patch_H: int) -> Tuple[Tuple[int, int, int], Tuple[int, int, int]]:
         block_dim = (16, 16, 1)
@@ -103,7 +111,10 @@ class CuPyOcclusionEngine(OcclusionEngine):
             )
         )
 
-        return cp.asnumpy(d_mask)
+        res = cp.asnumpy(d_mask)
+        del d_elevation, d_mask
+        self._release_vram_pool()
+        return res
 
     def compute_shadow_masks_batch(
         self,
@@ -156,6 +167,8 @@ class CuPyOcclusionEngine(OcclusionEngine):
             )
             results.append(cp.asnumpy(d_mask))
 
+        del d_elevation, d_mask
+        self._release_vram_pool()
         return results
 
     def compute_dual_shadow_mask(
@@ -224,7 +237,10 @@ class CuPyOcclusionEngine(OcclusionEngine):
             )
         )
 
-        return cp.asnumpy(d_terrain_mask), cp.asnumpy(d_canopy_mask)
+        res = cp.asnumpy(d_terrain_mask), cp.asnumpy(d_canopy_mask)
+        del d_dtm, d_dsm, d_terrain_mask, d_canopy_mask
+        self._release_vram_pool()
+        return res
 
     def compute_dual_shadow_masks_batch(
         self,
@@ -322,6 +338,8 @@ class CuPyOcclusionEngine(OcclusionEngine):
         h_terrain = cp.asnumpy(d_terrain_batch)
         h_canopy = cp.asnumpy(d_canopy_batch)
         h_path = cp.asnumpy(d_path_batch) if include_path else None
+        del d_dtm, d_dsm, d_terrain_batch, d_canopy_batch, d_path_batch
+        self._release_vram_pool()
 
         t_list = [h_terrain[i] for i in range(num_angles)]
         c_list = [h_canopy[i] for i in range(num_angles)]
@@ -421,6 +439,8 @@ class CuPyOcclusionEngine(OcclusionEngine):
         h_t_t = cp.asnumpy(d_t_t)
         h_t_c = cp.asnumpy(d_t_c)
         h_t_p = cp.asnumpy(d_t_p)
+        del d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p
+        self._release_vram_pool()
 
         return (
             [h_g_t[i] for i in range(num_angles)],
@@ -490,6 +510,7 @@ class CuPyOcclusionEngine(OcclusionEngine):
 
         d_g_lvl_packed = _nibble_pack(d_g_lvl)
         d_t_lvl_packed = _nibble_pack(d_t_lvl)
+        del d_g_p, d_t_p, d_g_lvl, d_t_lvl
 
         h_g_t = cp.asnumpy(d_g_t)
         h_g_c = cp.asnumpy(d_g_c)
@@ -498,6 +519,8 @@ class CuPyOcclusionEngine(OcclusionEngine):
         h_t_t = cp.asnumpy(d_t_t)
         h_t_c = cp.asnumpy(d_t_c)
         h_t_lvl = cp.asnumpy(d_t_lvl_packed)
+        del d_g_t, d_g_c, d_g_tau, d_g_lvl_packed, d_t_t, d_t_c, d_t_lvl_packed
+        self._release_vram_pool()
 
         return (
             [h_g_t[i] for i in range(num_angles)],
@@ -571,4 +594,7 @@ class CuPyOcclusionEngine(OcclusionEngine):
             )
         )
 
-        return cp.asnumpy(d_svf)
+        res = cp.asnumpy(d_svf)
+        del d_dtm, d_dsm, d_svf, d_roi
+        self._release_vram_pool()
+        return res

@@ -84,7 +84,7 @@ class NumPyOcclusionEngine(OcclusionEngine):
             in_bounds = (r_f >= 0.0) & (r_f < float(H - 1)) & (c_f >= 0.0) & (c_f < float(W - 1)) & unshaded_mask
 
             if not np.any(in_bounds):
-                continue
+                break
 
             rf_ib = r_f[in_bounds]
             cf_ib = c_f[in_bounds]
@@ -188,7 +188,7 @@ class NumPyOcclusionEngine(OcclusionEngine):
             in_bounds = (r_f >= 0.0) & (r_f < float(H - 1)) & (c_f >= 0.0) & (c_f < float(W - 1)) & terrain_unshaded
 
             if not np.any(in_bounds):
-                continue
+                break
 
             rf_ib = r_f[in_bounds]
             cf_ib = c_f[in_bounds]
@@ -341,7 +341,7 @@ class NumPyOcclusionEngine(OcclusionEngine):
 
             in_bounds = (r_f >= 0.0) & (r_f < float(H - 1)) & (c_f >= 0.0) & (c_f < float(W - 1)) & t_t_unshaded
             if not np.any(in_bounds):
-                continue
+                break
 
             rf_ib = r_f[in_bounds]
             cf_ib = c_f[in_bounds]

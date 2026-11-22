@@ -365,14 +365,25 @@ _compiled_ground_and_top_kernel = None
 _compiled_svf_kernel = None
 
 
+def _compile_kernel(kernel_name: str):
+    import time
+    import cupy as cp
+    from ...telemetry import cuda_compile_histogram, with_span
+
+    start_ms = time.perf_counter() * 1000.0
+    with with_span("luxterra.cuda.compile", {"cuda.kernel": kernel_name}):
+        kernel = cp.RawKernel(RAYMARCH_CUDA_SOURCE, kernel_name)
+    cuda_compile_histogram.record(time.perf_counter() * 1000.0 - start_ms, {"kernel": kernel_name})
+    return kernel
+
+
 def get_compiled_raymarch_kernel():
     """
     Returns the lazily compiled CuPy RawKernel instance for terrain ray-marching.
     """
     global _compiled_terrain_kernel
     if _compiled_terrain_kernel is None:
-        import cupy as cp
-        _compiled_terrain_kernel = cp.RawKernel(RAYMARCH_CUDA_SOURCE, "raymarch_terrain_kernel")
+        _compiled_terrain_kernel = _compile_kernel("raymarch_terrain_kernel")
     return _compiled_terrain_kernel
 
 
@@ -382,8 +393,7 @@ def get_compiled_dual_raymarch_kernel():
     """
     global _compiled_dual_kernel
     if _compiled_dual_kernel is None:
-        import cupy as cp
-        _compiled_dual_kernel = cp.RawKernel(RAYMARCH_CUDA_SOURCE, "raymarch_dual_surface_kernel")
+        _compiled_dual_kernel = _compile_kernel("raymarch_dual_surface_kernel")
     return _compiled_dual_kernel
 
 
@@ -393,8 +403,7 @@ def get_compiled_ground_and_top_kernel():
     """
     global _compiled_ground_and_top_kernel
     if _compiled_ground_and_top_kernel is None:
-        import cupy as cp
-        _compiled_ground_and_top_kernel = cp.RawKernel(RAYMARCH_CUDA_SOURCE, "raymarch_ground_and_top_kernel")
+        _compiled_ground_and_top_kernel = _compile_kernel("raymarch_ground_and_top_kernel")
     return _compiled_ground_and_top_kernel
 
 
@@ -404,6 +413,5 @@ def get_compiled_svf_kernel():
     """
     global _compiled_svf_kernel
     if _compiled_svf_kernel is None:
-        import cupy as cp
-        _compiled_svf_kernel = cp.RawKernel(RAYMARCH_CUDA_SOURCE, "compute_svf_kernel")
+        _compiled_svf_kernel = _compile_kernel("compute_svf_kernel")
     return _compiled_svf_kernel

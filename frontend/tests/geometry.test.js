@@ -11,7 +11,8 @@ import {
   polygonToGeoJSON,
   computeDistanceMeters,
   computeScreenAlignedRect,
-  MAX_PATCH_AREA_M2
+  MAX_PATCH_AREA_M2,
+  MAX_CONTEXT_AREA_M2
 } from '../src/utils/geometry.js';
 
 test('normalizeBbox handles reversed coordinates', () => {
@@ -171,21 +172,21 @@ test('clampContextBboxToMaxArea symmetrically clamps large Shadow Box around nea
   const innerDims = computeBboxDimensions(...innerBbox);
   assert.ok(innerDims.areaM2 > 80000 && innerDims.areaM2 < MAX_PATCH_AREA_M2);
 
-  // Add 40m margin on all 4 sides (which pushes total area well over 100,000 m²)
-  const dLat = 40.0 / 111320.0;
-  const dLon = 40.0 / (111320.0 * Math.cos(45.50335 * Math.PI / 180.0));
+  // Add 200m margin on all 4 sides (which pushes total area well over 300,000 m²)
+  const dLat = 200.0 / 111320.0;
+  const dLon = 200.0 / (111320.0 * Math.cos(45.50335 * Math.PI / 180.0));
   const rawContext = [
     innerBbox[0] - dLon,
     innerBbox[1] - dLat,
     innerBbox[2] + dLon,
     innerBbox[3] + dLat
   ];
-  assert.ok(computeBboxDimensions(...rawContext).areaM2 > MAX_PATCH_AREA_M2);
+  assert.ok(computeBboxDimensions(...rawContext).areaM2 > MAX_CONTEXT_AREA_M2);
 
   const clamped = clampContextBboxToMaxArea(rawContext, innerBbox);
   const clampedDims = computeBboxDimensions(...clamped);
 
-  assert.ok(clampedDims.areaM2 <= MAX_PATCH_AREA_M2, `Expected <= ${MAX_PATCH_AREA_M2}, got ${clampedDims.areaM2}`);
+  assert.ok(clampedDims.areaM2 <= MAX_CONTEXT_AREA_M2, `Expected <= ${MAX_CONTEXT_AREA_M2}, got ${clampedDims.areaM2}`);
   assert.ok(clamped[0] <= innerBbox[0]);
   assert.ok(clamped[1] <= innerBbox[1]);
   assert.ok(clamped[2] >= innerBbox[2]);

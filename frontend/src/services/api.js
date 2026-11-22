@@ -2,49 +2,59 @@
  * Client API Service for LuxTerra Backend
  */
 
+import { recordSimulationMetric, recordWandMetric, withFrontendSpan } from '../utils/telemetry.js';
+
 const DEFAULT_SIMULATE_TIMEOUT_MS = 120000;
 
 export async function runSimulation(requestPayload, signal = null, timeoutMs = DEFAULT_SIMULATE_TIMEOUT_MS) {
-  const controller = new AbortController();
-  let timedOut = false;
+  const startedAt = performance.now();
+  return withFrontendSpan(
+    'luxterra.simulate',
+    { 'luxterra.date': requestPayload?.date || '' },
+    async () => {
+      const controller = new AbortController();
+      let timedOut = false;
 
-  const onCallerAbort = () => controller.abort(signal.reason);
-  if (signal) {
-    if (signal.aborted) {
-      controller.abort(signal.reason);
-    } else {
-      signal.addEventListener('abort', onCallerAbort, { once: true });
-    }
-  }
+      const onCallerAbort = () => controller.abort(signal.reason);
+      if (signal) {
+        if (signal.aborted) {
+          controller.abort(signal.reason);
+        } else {
+          signal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      }
 
-  const timerId = timeoutMs > 0
-    ? setTimeout(() => {
-        timedOut = true;
-        controller.abort(new Error(`Simulation request timed out after ${Math.round(timeoutMs / 1000)}s`));
-      }, timeoutMs)
-    : null;
+      const timerId = timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            controller.abort(new Error(`Simulation request timed out after ${Math.round(timeoutMs / 1000)}s`));
+          }, timeoutMs)
+        : null;
 
-  let response;
-  try {
-    response = await fetch('/api/simulate', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(requestPayload),
-      signal: controller.signal
-    });
-  } catch (err) {
-    if (timedOut) {
-      throw new Error(`Simulation request timed out after ${Math.round(timeoutMs / 1000)}s`);
-    }
-    throw err;
-  } finally {
-    if (timerId !== null) clearTimeout(timerId);
-    if (signal) signal.removeEventListener('abort', onCallerAbort);
-  }
+      let response;
+      try {
+        response = await fetch('/api/simulate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(requestPayload),
+          signal: controller.signal
+        });
+      } catch (err) {
+        const outcome = timedOut ? 'timeout' : (err?.name === 'AbortError' ? 'aborted' : 'network_error');
+        recordSimulationMetric(performance.now() - startedAt, outcome);
+        if (timedOut) {
+          throw new Error(`Simulation request timed out after ${Math.round(timeoutMs / 1000)}s`);
+        }
+        throw err;
+      } finally {
+        if (timerId !== null) clearTimeout(timerId);
+        if (signal) signal.removeEventListener('abort', onCallerAbort);
+      }
 
-  if (!response.ok) {
+      if (!response.ok) {
+        recordSimulationMetric(performance.now() - startedAt, `http_${response.status}`);
     let errorDetail = `Simulation request failed with HTTP ${response.status}`;
     try {
       const rawText = await response.text();
@@ -66,5 +76,90 @@ export async function runSimulation(requestPayload, signal = null, timeoutMs = D
     throw new Error(errorDetail);
   }
 
-  return await response.json();
+      const data = await response.json();
+      recordSimulationMetric(performance.now() - startedAt, 'success');
+      return data;
+    }
+  );
+}
+
+/**
+ * Region-grows a distinct building or canopy object around (lon, lat) from DSM - DTM.
+ */
+export async function selectCanopyObject(lon, lat, options = {}) {
+  const startedAt = performance.now();
+  const aggr = options.aggressiveness ?? 0.5;
+  const expandPx = options.expandPx ?? 0;
+
+  return withFrontendSpan(
+    'luxterra.wand.select',
+    { 'wand.aggressiveness': aggr, 'wand.expand_px': expandPx },
+    async () => {
+      const controller = new AbortController();
+      const timeoutMs = options.timeoutMs ?? 15000;
+      let timedOut = false;
+      const callerSignal = options.signal || null;
+
+      const onCallerAbort = () => controller.abort(callerSignal.reason);
+      if (callerSignal) {
+        if (callerSignal.aborted) {
+          controller.abort(callerSignal.reason);
+        } else {
+          callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+      }
+
+      const timerId = timeoutMs > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            controller.abort(new Error(`Object selection timed out after ${Math.round(timeoutMs / 1000)}s`));
+          }, timeoutMs)
+        : null;
+
+      let response;
+      try {
+        response = await fetch('/api/elevation/select-object', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            lon,
+            lat,
+            max_radius_m: options.maxRadiusM ?? 45.0,
+            min_height_m: options.minHeightM ?? 1.5,
+            aggressiveness: aggr,
+            expand_px: expandPx,
+          }),
+          signal: controller.signal,
+        });
+      } catch (err) {
+        const outcome = timedOut ? 'timeout' : (err?.name === 'AbortError' ? 'aborted' : 'network_error');
+        recordWandMetric(performance.now() - startedAt, outcome);
+        if (timedOut) {
+          throw new Error(`Object selection timed out after ${Math.round(timeoutMs / 1000)}s`);
+        }
+        throw err;
+      } finally {
+        if (timerId !== null) clearTimeout(timerId);
+        if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+
+      if (!response.ok) {
+        recordWandMetric(performance.now() - startedAt, `http_${response.status}`);
+        let errorDetail = `HTTP ${response.status} ${response.statusText}`;
+        try {
+          const errJson = await response.json();
+          if (errJson?.detail) {
+            errorDetail = Array.isArray(errJson.detail)
+              ? errJson.detail.map((d) => d?.msg || JSON.stringify(d)).join('; ')
+              : String(errJson.detail);
+          }
+        } catch (_) {}
+        throw new Error(errorDetail);
+      }
+
+      const data = await response.json();
+      recordWandMetric(performance.now() - startedAt, data?.found ? 'found' : 'not_found');
+      return data;
+    }
+  );
 }

@@ -6,6 +6,7 @@
 export const EARTH_RADIUS_METERS = 6371008.8; // Mean Earth radius (IUGG / WGS84)
 export const METERS_PER_DEG_LAT = 111320.0;
 export const MAX_PATCH_AREA_M2 = 100000.0; // 10 hectares (LuxTerra specification limit)
+export const MAX_CONTEXT_AREA_M2 = 300000.0; // 3x limit for Shadow Box context envelope
 
 export function metersPerDegLon(latDeg) {
   return METERS_PER_DEG_LAT * Math.max(0.1, Math.cos((latDeg * Math.PI) / 180.0));
@@ -390,7 +391,7 @@ export function circleToPolygonAndBbox(centerLngLat, radiusM, steps = 32) {
  * Clamps a context (Shadow Box) bbox [minLon, minLat, maxLon, maxLat] to maxAreaM2
  * while preserving full enclosure of innerBbox by scaling outer padding symmetrically.
  */
-export function clampContextBboxToMaxArea(bbox, innerBbox = null, maxAreaM2 = MAX_PATCH_AREA_M2 * 0.998) {
+export function clampContextBboxToMaxArea(bbox, innerBbox = null, maxAreaM2 = MAX_CONTEXT_AREA_M2 * 0.998) {
   let minLon = Math.min(bbox[0], bbox[2]);
   let minLat = Math.min(bbox[1], bbox[3]);
   let maxLon = Math.max(bbox[0], bbox[2]);
