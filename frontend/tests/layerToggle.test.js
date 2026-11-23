@@ -62,8 +62,6 @@ function buildMockDOM() {
   const primaryBtn = createMockElement('button');
   const primaryThumb = createMockElement('div');
   const mobileExpand = createMockElement('button');
-  const osmBtn = makeTileBtn({ baseLayer: 'osm' });
-  const esriBtn = makeTileBtn({ baseLayer: 'esri' });
   const geoBtn = makeTileBtn({ overlay: 'geology' });
   const canopyBtn = makeTileBtn({ overlay: 'canopy' });
   const shadowsBtn = makeTileBtn({ overlay: 'shadows' });
@@ -77,12 +75,11 @@ function buildMockDOM() {
     return null;
   };
   wrapper.querySelectorAll = (sel) => {
-    if (sel === '[data-base-layer]') return [osmBtn, esriBtn];
     if (sel === '[data-overlay]') return [geoBtn, canopyBtn, shadowsBtn, potentialBtn];
     return [];
   };
 
-  return { wrapper, primaryBtn, primaryThumb, osmBtn, esriBtn, geoBtn, canopyBtn, shadowsBtn, potentialBtn };
+  return { wrapper, primaryBtn, primaryThumb, geoBtn, canopyBtn, shadowsBtn, potentialBtn };
 }
 
 test('LayerToggle single-click toggles Map <-> Satellite and manages Shadow Box overlay mutual exclusivity', () => {

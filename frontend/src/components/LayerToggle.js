@@ -103,21 +103,7 @@ export class LayerToggle {
     this.wrapper = document.createElement('div');
     this.wrapper.className = 'layers-widget';
     this.wrapper.innerHTML = `
-      <div class="glass-panel layers-drawer" role="region" aria-label="Map and Shadow Box layers">
-        <div class="layers-group">
-          <div class="layers-group-label">Base Map</div>
-          <div class="layers-tiles-row">
-            <button type="button" class="layer-tile-btn" data-base-layer="osm" title="Switch to Street Map">
-              <div class="layer-tile-thumb">${THUMB_ART.osm}</div>
-              <span class="layer-tile-label">Map</span>
-            </button>
-            <button type="button" class="layer-tile-btn" data-base-layer="esri" title="Switch to Satellite Imagery">
-              <div class="layer-tile-thumb">${THUMB_ART.esri}</div>
-              <span class="layer-tile-label">Satellite</span>
-            </button>
-          </div>
-        </div>
-        <div class="layers-group-divider"></div>
+      <div class="glass-panel layers-drawer" role="region" aria-label="Shadow Box layers">
         <div class="layers-group">
           <div class="layers-group-label">Shadow Box</div>
           <div class="layers-tiles-row">
@@ -167,7 +153,6 @@ export class LayerToggle {
     this.button = this.wrapper.querySelector('.layers-primary-btn');
     this.primaryThumb = this.wrapper.querySelector('.layers-primary-thumb');
     this.mobileExpandBtn = this.wrapper.querySelector('.layers-mobile-expand');
-    this.baseBtns = Array.from(this.wrapper.querySelectorAll('[data-base-layer]'));
     this.overlayBtns = Array.from(this.wrapper.querySelectorAll('[data-overlay]'));
 
     this.button.addEventListener('click', (e) => {
@@ -181,14 +166,6 @@ export class LayerToggle {
         this.setDrawerOpen(!this.isDrawerOpen);
       });
     }
-
-    this.baseBtns.forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const layerId = btn.dataset.baseLayer;
-        this.setLayer(layerId);
-      });
-    });
 
     this.overlayBtns.forEach((btn) => {
       btn.addEventListener('click', (e) => {
@@ -253,11 +230,6 @@ export class LayerToggle {
       this.button.title = this.activeLayer === 'esri'
         ? 'Current: Satellite Imagery. Click to switch to Street Map.'
         : 'Current: Street Map. Click to switch to Satellite Imagery.';
-    }
-    if (this.baseBtns) {
-      this.baseBtns.forEach((btn) => {
-        btn.classList.toggle('active', btn.dataset.baseLayer === this.activeLayer);
-      });
     }
   }
 
