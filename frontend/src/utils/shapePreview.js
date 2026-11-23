@@ -91,10 +91,10 @@ function loadTileImage(url) {
 }
 
 /**
- * Capture an offscreen satellite tile canvas centered on bbox.
+ * Capture an offscreen tile canvas centered on bbox for 'esri' (satellite) or 'osm' (street).
  * Returns { canvas, squareBounds, outputSize } or null on failure.
  */
-export async function captureSatelliteBaseCanvas(bbox, outputSize = 100, scale = 1.5) {
+export async function captureSatelliteBaseCanvas(bbox, outputSize = 100, scale = 1.5, layerId = 'esri') {
   if (typeof document === 'undefined' || !Array.isArray(bbox) || bbox.length !== 4) {
     return null;
   }
@@ -108,7 +108,7 @@ export async function captureSatelliteBaseCanvas(bbox, outputSize = 100, scale =
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
 
-  ctx.fillStyle = '#0f172a';
+  ctx.fillStyle = layerId === 'osm' ? '#e2e8f0' : '#0f172a';
   ctx.fillRect(0, 0, outputSize, outputSize);
 
   const { zoom, pxMinX, pxMaxX, pxMinY, pxMaxY, txMin, txMax, tyMin, tyMax, squareBounds } = plan;
@@ -118,7 +118,9 @@ export async function captureSatelliteBaseCanvas(bbox, outputSize = 100, scale =
   const tilePromises = [];
   for (let ty = tyMin; ty <= tyMax; ty++) {
     for (let tx = txMin; tx <= txMax; tx++) {
-      const url = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${ty}/${tx}`;
+      const url = layerId === 'osm'
+        ? `https://tile.openstreetmap.org/${zoom}/${tx}/${ty}.png`
+        : `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${ty}/${tx}`;
       tilePromises.push(
         loadTileImage(url).then((img) => ({ img, tx, ty }))
       );
@@ -145,11 +147,11 @@ export async function captureSatelliteBaseCanvas(bbox, outputSize = 100, scale =
 }
 
 /**
- * Composite a rendered patch overlay canvas onto a cloned satellite base canvas,
- * aligned via Mercator bounds, and return a PNG data URL.
+ * Composite a rendered patch overlay canvas (or none, if overlayCanvas is null) onto
+ * a cloned base map canvas aligned via Mercator bounds, and return a PNG data URL.
  */
 export function compositeOverlayOnSatellite(baseSat, overlayCanvas, patchBounds, alpha = 1.0) {
-  if (typeof document === 'undefined' || !baseSat?.canvas || !overlayCanvas || !Array.isArray(patchBounds) || patchBounds.length !== 4) {
+  if (typeof document === 'undefined' || !baseSat?.canvas) {
     return null;
   }
   const { canvas: srcCanvas, squareBounds, outputSize } = baseSat;
@@ -161,21 +163,23 @@ export function compositeOverlayOnSatellite(baseSat, overlayCanvas, patchBounds,
 
   ctx.drawImage(srcCanvas, 0, 0);
 
-  const [minLon, minLat, maxLon, maxLat] = patchBounds;
-  const mx0 = lonToMercatorX(minLon);
-  const mx1 = lonToMercatorX(maxLon);
-  const my0 = latToMercatorY(maxLat); // North = smaller Y
-  const my1 = latToMercatorY(minLat); // South = larger Y
+  if (overlayCanvas && Array.isArray(patchBounds) && patchBounds.length === 4) {
+    const [minLon, minLat, maxLon, maxLat] = patchBounds;
+    const mx0 = lonToMercatorX(minLon);
+    const mx1 = lonToMercatorX(maxLon);
+    const my0 = latToMercatorY(maxLat); // North = smaller Y
+    const my1 = latToMercatorY(minLat); // South = larger Y
 
-  const dx = ((mx0 - squareBounds.minX) / squareBounds.span) * outputSize;
-  const dy = ((my0 - squareBounds.minY) / squareBounds.span) * outputSize;
-  const dw = ((mx1 - mx0) / squareBounds.span) * outputSize;
-  const dh = ((my1 - my0) / squareBounds.span) * outputSize;
+    const dx = ((mx0 - squareBounds.minX) / squareBounds.span) * outputSize;
+    const dy = ((my0 - squareBounds.minY) / squareBounds.span) * outputSize;
+    const dw = ((mx1 - mx0) / squareBounds.span) * outputSize;
+    const dh = ((my1 - my0) / squareBounds.span) * outputSize;
 
-  ctx.save();
-  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
-  ctx.drawImage(overlayCanvas, dx, dy, dw, dh);
-  ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.drawImage(overlayCanvas, dx, dy, dw, dh);
+    ctx.restore();
+  }
 
   try {
     return out.toDataURL('image/png');

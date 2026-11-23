@@ -190,13 +190,14 @@ if (appContainer) {
   let currentPotentialScale = 'colorblind';
   let potentialLegendEl = null;
   const previewShadowRenderer = new ShadowRenderer();
-  let cachedSatBase = { key: null, baseSat: null };
+  let cachedTileBases = { key: null, osm: null, esri: null };
   let thumbPreviewSeq = 0;
 
   const refreshLayerPreviewThumbnails = async () => {
     if (!layerToggle) return;
     if (!rawSimulationData || !rawSimulationData.metadata?.patch_bounds_wgs84) {
       layerToggle.setOverlayThumbnails({});
+      layerToggle.setPrimaryThumbnail(null);
       return;
     }
 
@@ -205,54 +206,110 @@ if (appContainer) {
     const bounds = meta.patch_bounds_wgs84;
     const key = bounds.map((v) => Number(v).toFixed(5)).join(',');
 
-    let baseSat = cachedSatBase.key === key ? cachedSatBase.baseSat : null;
-    if (!baseSat) {
-      baseSat = await captureSatelliteBaseCanvas(bounds, 88, 1.15);
-      if (seq !== thumbPreviewSeq) return;
-      cachedSatBase = { key, baseSat };
+    if (cachedTileBases.key !== key) {
+      cachedTileBases = { key, osm: null, esri: null };
     }
-    if (!baseSat) {
-      layerToggle.setOverlayThumbnails({});
-      return;
-    }
+
+    const curLayer = activeBaseLayer === 'esri' ? 'esri' : 'osm';
+    const altLayer = curLayer === 'esri' ? 'osm' : 'esri';
+
+    const [baseCur, baseAlt] = await Promise.all([
+      cachedTileBases[curLayer] || captureSatelliteBaseCanvas(bounds, 88, 1.15, curLayer),
+      cachedTileBases[altLayer] || captureSatelliteBaseCanvas(bounds, 88, 1.15, altLayer)
+    ]);
+    if (seq !== thumbPreviewSeq) return;
+    if (baseCur) cachedTileBases[curLayer] = baseCur;
+    if (baseAlt) cachedTileBases[altLayer] = baseAlt;
 
     const rows = meta.grid_rows;
     const cols = meta.grid_cols;
     const thumbs = { geology: null, canopy: null, shadows: null, potential: null };
 
-    if (currentGeologyBytes) {
-      const cGeo = previewShadowRenderer.renderComposite({ rows, cols, geologyBytes: currentGeologyBytes });
-      thumbs.geology = compositeOverlayOnSatellite(baseSat, cGeo, bounds, 1.0);
-    }
-
-    if (currentChmBytes) {
-      const cCanopy = previewShadowRenderer.renderComposite({ rows, cols, chmBytes: currentChmBytes });
-      thumbs.canopy = compositeOverlayOnSatellite(baseSat, cCanopy, bounds, 1.0);
-    }
-
-    // Use solar-noon or current daylight mask for the Shadows thumbnail
     const ts = rawSimulationData.timeseries || [];
     const activeMetric = (latestScrubMetric && latestScrubMetric.is_daylight && latestScrubMetric.mask_index !== null)
       ? latestScrubMetric
       : ts.find((m) => m.is_daylight && m.mask_index !== null && new Date(m.timestamp).getHours() >= 11) || ts.find((m) => m.is_daylight && m.mask_index !== null);
+
+    let shadowMaskStr = null;
+    let shadowCanopyStr = null;
+    let shadowShadeStr = null;
     if (activeMetric && rawSimulationData.masks) {
       const mIdx = activeMetric.mask_index;
-      const maskStr = (rawSimulationData.visual_masks && rawSimulationData.visual_masks[mIdx]) || rawSimulationData.masks[mIdx];
-      const canopyMaskStr = (rawSimulationData.visual_canopy_masks && rawSimulationData.visual_canopy_masks[mIdx])
+      shadowMaskStr = (curLayer === 'esri' && rawSimulationData.visual_masks?.[mIdx]) || rawSimulationData.masks[mIdx];
+      shadowCanopyStr = (curLayer === 'esri' && rawSimulationData.visual_canopy_masks?.[mIdx])
         || (rawSimulationData.canopy_masks ? rawSimulationData.canopy_masks[mIdx] : null);
-      const canopyShadeStr = rawSimulationData.canopy_shade_levels ? rawSimulationData.canopy_shade_levels[mIdx] : null;
-      const cShadow = previewShadowRenderer.renderMask(maskStr, rows, cols, canopyMaskStr, null, canopyShadeStr);
-      thumbs.shadows = compositeOverlayOnSatellite(baseSat, cShadow, bounds, cloudDirectTransmittance(currentCloudCover));
+      shadowShadeStr = (curLayer === 'esri'
+        ? rawSimulationData.canopy_shade_levels?.[mIdx]
+        : (rawSimulationData.ground_canopy_shade_levels?.[mIdx] || rawSimulationData.canopy_shade_levels?.[mIdx])) || null;
     }
 
-    if (currentContextBbox && rawSimulationData.solar_potential) {
-      const potBytes = computeCloudWeightedSolarPotential(rawSimulationData.solar_potential, currentCloudCover);
-      const cPot = previewShadowRenderer.renderSolarPotential(potBytes, rows, cols, currentPotentialScale);
-      thumbs.potential = compositeOverlayOnSatellite(baseSat, cPot, bounds, 1.0);
+    const effShadowOpacity = cloudDirectTransmittance(currentCloudCover);
+
+    if (baseCur) {
+      if (currentGeologyBytes) {
+        const cGeo = previewShadowRenderer.renderComposite({ rows, cols, geologyBytes: currentGeologyBytes });
+        thumbs.geology = compositeOverlayOnSatellite(baseCur, cGeo, bounds, 1.0);
+      }
+
+      if (currentChmBytes) {
+        const cCanopy = previewShadowRenderer.renderComposite({ rows, cols, chmBytes: currentChmBytes });
+        thumbs.canopy = compositeOverlayOnSatellite(baseCur, cCanopy, bounds, 1.0);
+      }
+
+      if (shadowMaskStr) {
+        const cShadow = previewShadowRenderer.renderMask(shadowMaskStr, rows, cols, shadowCanopyStr, null, shadowShadeStr);
+        thumbs.shadows = compositeOverlayOnSatellite(baseCur, cShadow, bounds, effShadowOpacity);
+      }
+
+      if (currentContextBbox && rawSimulationData.solar_potential) {
+        const potBytes = computeCloudWeightedSolarPotential(rawSimulationData.solar_potential, currentCloudCover);
+        const cPot = previewShadowRenderer.renderSolarPotential(potBytes, rows, cols, currentPotentialScale);
+        thumbs.potential = compositeOverlayOnSatellite(baseCur, cPot, bounds, 1.0);
+      }
+    }
+
+    let primaryUrl = null;
+    if (baseAlt) {
+      const showPotential = Boolean(isSolarPotentialMode && currentContextBbox && rawSimulationData.solar_potential);
+      const showGeology = Boolean(!showPotential && layerOverlays.geology && currentGeologyBytes);
+      const showCanopy = Boolean(!showPotential && layerOverlays.canopy && currentChmBytes);
+      const showShadows = Boolean(!showPotential && layerOverlays.shadows && shadowMaskStr);
+
+      if (showPotential) {
+        const potBytes = computeCloudWeightedSolarPotential(rawSimulationData.solar_potential, currentCloudCover);
+        const cPot = previewShadowRenderer.renderSolarPotential(potBytes, rows, cols, currentPotentialScale);
+        primaryUrl = compositeOverlayOnSatellite(baseAlt, cPot, bounds, 1.0);
+      } else if (showGeology || showCanopy || showShadows) {
+        const altMaskStr = activeMetric && rawSimulationData.masks
+          ? ((altLayer === 'esri' && rawSimulationData.visual_masks?.[activeMetric.mask_index]) || rawSimulationData.masks[activeMetric.mask_index])
+          : null;
+        const altCanopyStr = activeMetric && rawSimulationData.canopy_masks
+          ? ((altLayer === 'esri' && rawSimulationData.visual_canopy_masks?.[activeMetric.mask_index]) || rawSimulationData.canopy_masks[activeMetric.mask_index])
+          : null;
+        const altShadeStr = activeMetric
+          ? (altLayer === 'esri'
+              ? rawSimulationData.canopy_shade_levels?.[activeMetric.mask_index]
+              : (rawSimulationData.ground_canopy_shade_levels?.[activeMetric.mask_index] || rawSimulationData.canopy_shade_levels?.[activeMetric.mask_index]))
+          : null;
+        const cAlt = previewShadowRenderer.renderComposite({
+          rows,
+          cols,
+          geologyBytes: showGeology ? currentGeologyBytes : null,
+          chmBytes: showCanopy ? currentChmBytes : null,
+          shadowBase64: showShadows ? altMaskStr : null,
+          canopyBase64: showShadows ? altCanopyStr : null,
+          canopyShadeBase64: showShadows ? altShadeStr : null,
+          shadowOpacity: showShadows ? effShadowOpacity : 0.0
+        });
+        primaryUrl = compositeOverlayOnSatellite(baseAlt, cAlt, bounds, (showGeology || showCanopy) ? 1.0 : effShadowOpacity);
+      } else {
+        primaryUrl = compositeOverlayOnSatellite(baseAlt, null, bounds, 1.0);
+      }
     }
 
     if (seq === thumbPreviewSeq) {
       layerToggle.setOverlayThumbnails(thumbs);
+      layerToggle.setPrimaryThumbnail(primaryUrl);
     }
   };
 
@@ -1177,6 +1234,7 @@ if (appContainer) {
         const curIdx = timeScrubber.currentIndex !== undefined ? timeScrubber.currentIndex : 0;
         timeScrubber.setStep(curIdx);
       }
+      void refreshLayerPreviewThumbnails();
     },
     onOverlaysChange: (overlays) => {
       layerOverlays = { ...overlays };
@@ -1186,6 +1244,7 @@ if (appContainer) {
       if (latestScrubMetric && currentSimulationData) {
         renderScrubFrame();
       }
+      void refreshLayerPreviewThumbnails();
       recordClientAction('toggle_layers_overlay', layerOverlays);
     }
   });

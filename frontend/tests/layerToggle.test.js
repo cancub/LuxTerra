@@ -153,6 +153,12 @@ test('LayerToggle single-click toggles Map <-> Satellite and manages Shadow Box 
     assert.equal(dom.geoBtn.querySelector('.layer-tile-thumb').innerHTML, '');
     toggle.setOverlayThumbnails({});
     assert.ok(dom.geoBtn.querySelector('.layer-tile-thumb').innerHTML.includes('<svg'));
+
+    // Primary button live preview updates and falls back cleanly
+    toggle.setPrimaryThumbnail('data:image/png;base64,CCC');
+    assert.equal(dom.primaryThumb.innerHTML, '');
+    toggle.setPrimaryThumbnail(null);
+    assert.ok(dom.primaryThumb.innerHTML.includes('#dbeafe'));
   } finally {
     global.document = origDoc;
   }

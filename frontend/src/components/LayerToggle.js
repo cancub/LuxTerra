@@ -97,6 +97,7 @@ export class LayerToggle {
     this._hoverCloseTimer = null;
     this._shadowsBeforePotential = true;
     this.overlayThumbnails = {};
+    this.primaryThumbnailUrl = null;
     this.render();
   }
 
@@ -224,7 +225,15 @@ export class LayerToggle {
   updateButtonUI() {
     const previewLayer = this.activeLayer === 'esri' ? 'osm' : 'esri';
     if (this.primaryThumb) {
-      this.primaryThumb.innerHTML = THUMB_ART[previewLayer];
+      if (this.primaryThumbnailUrl) {
+        this.primaryThumb.innerHTML = '';
+        const img = document.createElement('img');
+        img.src = this.primaryThumbnailUrl;
+        img.alt = `${previewLayer === 'esri' ? 'Satellite' : 'Map'} preview`;
+        this.primaryThumb.appendChild(img);
+      } else {
+        this.primaryThumb.innerHTML = THUMB_ART[previewLayer];
+      }
     }
     if (this.button) {
       this.button.classList.toggle('active', this.activeLayer === 'esri');
@@ -232,6 +241,11 @@ export class LayerToggle {
         ? 'Current: Satellite Imagery. Click to switch to Street Map.'
         : 'Current: Street Map. Click to switch to Satellite Imagery.';
     }
+  }
+
+  setPrimaryThumbnail(url = null) {
+    this.primaryThumbnailUrl = url || null;
+    this.updateButtonUI();
   }
 
   _isOverlayAvailable(key) {
