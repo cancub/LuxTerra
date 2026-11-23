@@ -11,6 +11,7 @@ import { LayerToggle } from './components/LayerToggle.js';
 import { BoxDrawer } from './components/BoxDrawer.js';
 import { ShapeToolbar } from './components/ShapeToolbar.js';
 import { ShadowCanvasLayer } from './components/ShadowCanvasLayer.js';
+import { ShadowRenderer } from './components/ShadowRenderer.js';
 import { DateSelector } from './components/DateSelector.js';
 import { TimeScrubber } from './components/TimeScrubber.js';
 import { PlaybackEngine } from './components/PlaybackEngine.js';
@@ -26,6 +27,7 @@ import {
   cloudDirectTransmittance,
   computeCloudWeightedSolarPotential
 } from './utils/cloudModel.js';
+import { captureSatelliteBaseCanvas, compositeOverlayOnSatellite } from './utils/shapePreview.js';
 import {
   loadAppState,
   updateMapState,
@@ -187,6 +189,72 @@ if (appContainer) {
   let isSolarPotentialMode = false;
   let currentPotentialScale = 'colorblind';
   let potentialLegendEl = null;
+  const previewShadowRenderer = new ShadowRenderer();
+  let cachedSatBase = { key: null, baseSat: null };
+  let thumbPreviewSeq = 0;
+
+  const refreshLayerPreviewThumbnails = async () => {
+    if (!layerToggle) return;
+    if (!rawSimulationData || !rawSimulationData.metadata?.patch_bounds_wgs84) {
+      layerToggle.setOverlayThumbnails({});
+      return;
+    }
+
+    const seq = ++thumbPreviewSeq;
+    const meta = rawSimulationData.metadata;
+    const bounds = meta.patch_bounds_wgs84;
+    const key = bounds.map((v) => Number(v).toFixed(5)).join(',');
+
+    let baseSat = cachedSatBase.key === key ? cachedSatBase.baseSat : null;
+    if (!baseSat) {
+      baseSat = await captureSatelliteBaseCanvas(bounds, 88, 1.15);
+      if (seq !== thumbPreviewSeq) return;
+      cachedSatBase = { key, baseSat };
+    }
+    if (!baseSat) {
+      layerToggle.setOverlayThumbnails({});
+      return;
+    }
+
+    const rows = meta.grid_rows;
+    const cols = meta.grid_cols;
+    const thumbs = { geology: null, canopy: null, shadows: null, potential: null };
+
+    if (currentGeologyBytes) {
+      const cGeo = previewShadowRenderer.renderComposite({ rows, cols, geologyBytes: currentGeologyBytes });
+      thumbs.geology = compositeOverlayOnSatellite(baseSat, cGeo, bounds, 1.0);
+    }
+
+    if (currentChmBytes) {
+      const cCanopy = previewShadowRenderer.renderComposite({ rows, cols, chmBytes: currentChmBytes });
+      thumbs.canopy = compositeOverlayOnSatellite(baseSat, cCanopy, bounds, 1.0);
+    }
+
+    // Use solar-noon or current daylight mask for the Shadows thumbnail
+    const ts = rawSimulationData.timeseries || [];
+    const activeMetric = (latestScrubMetric && latestScrubMetric.is_daylight && latestScrubMetric.mask_index !== null)
+      ? latestScrubMetric
+      : ts.find((m) => m.is_daylight && m.mask_index !== null && new Date(m.timestamp).getHours() >= 11) || ts.find((m) => m.is_daylight && m.mask_index !== null);
+    if (activeMetric && rawSimulationData.masks) {
+      const mIdx = activeMetric.mask_index;
+      const maskStr = (rawSimulationData.visual_masks && rawSimulationData.visual_masks[mIdx]) || rawSimulationData.masks[mIdx];
+      const canopyMaskStr = (rawSimulationData.visual_canopy_masks && rawSimulationData.visual_canopy_masks[mIdx])
+        || (rawSimulationData.canopy_masks ? rawSimulationData.canopy_masks[mIdx] : null);
+      const canopyShadeStr = rawSimulationData.canopy_shade_levels ? rawSimulationData.canopy_shade_levels[mIdx] : null;
+      const cShadow = previewShadowRenderer.renderMask(maskStr, rows, cols, canopyMaskStr, null, canopyShadeStr);
+      thumbs.shadows = compositeOverlayOnSatellite(baseSat, cShadow, bounds, cloudDirectTransmittance(currentCloudCover));
+    }
+
+    if (currentContextBbox && rawSimulationData.solar_potential) {
+      const potBytes = computeCloudWeightedSolarPotential(rawSimulationData.solar_potential, currentCloudCover);
+      const cPot = previewShadowRenderer.renderSolarPotential(potBytes, rows, cols, currentPotentialScale);
+      thumbs.potential = compositeOverlayOnSatellite(baseSat, cPot, bounds, 1.0);
+    }
+
+    if (seq === thumbPreviewSeq) {
+      layerToggle.setOverlayThumbnails(thumbs);
+    }
+  };
 
   const setPotentialLegendVisible = (visible) => {
     if (!visible) {
@@ -460,6 +528,7 @@ if (appContainer) {
         pendingRenderRafId = requestAnimationFrame(renderScrubFrame);
       }
     }
+    void refreshLayerPreviewThumbnails();
   };
 
   const timeScrubber = new TimeScrubber(timelineScrubberMount, (index, metric) => {
@@ -539,6 +608,7 @@ if (appContainer) {
   const pvConfigPanel = new PVConfigPanel(settingsMount, (newConfig) => {
     if (newConfig.potentialScale && newConfig.potentialScale !== currentPotentialScale) {
       currentPotentialScale = newConfig.potentialScale;
+      void refreshLayerPreviewThumbnails();
       if (isSolarPotentialMode) {
         setPotentialLegendVisible(true);
         if (latestScrubMetric && currentSimulationData) {
@@ -666,6 +736,7 @@ if (appContainer) {
     shadowCanvasLayer.setPatchBounds(data.metadata.patch_bounds_wgs84);
     solarPanel3DLayer.setLayout(effectiveData.layout);
     syncLayerAvailability();
+    void refreshLayerPreviewThumbnails();
     if (!isSolarPotentialMode) {
       shadowCanvasLayer.setVisible(Boolean(layerOverlays.shadows || layerOverlays.geology || layerOverlays.canopy));
     }
@@ -972,6 +1043,7 @@ if (appContainer) {
       currentOutsideMaskBytes = null;
       isSolarPotentialMode = false;
       syncLayerAvailability();
+      void refreshLayerPreviewThumbnails();
       if (timeScrubber) {
         timeScrubber.setTimeseries([]);
       }

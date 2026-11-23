@@ -54,6 +54,8 @@ function buildMockDOM() {
   const makeTileBtn = (attrs) => {
     const btn = createMockElement('button');
     btn.dataset = { ...attrs };
+    const thumb = createMockElement('div');
+    btn.querySelector = (sel) => (sel === '.layer-tile-thumb' ? thumb : null);
     buttons.push(btn);
     return btn;
   };
@@ -86,7 +88,7 @@ test('LayerToggle single-click toggles Map <-> Satellite and manages Shadow Box 
   const origDoc = global.document;
   const dom = buildMockDOM();
   global.document = {
-    createElement: () => dom.wrapper,
+    createElement: (tag) => (tag === 'img' ? createMockElement('img') : dom.wrapper),
     addEventListener: () => {}
   };
   try {
@@ -145,6 +147,12 @@ test('LayerToggle single-click toggles Map <-> Satellite and manages Shadow Box 
     // Clicking Geology turns Potential back off
     dom.geoBtn.dispatchEvent({ type: 'click', stopPropagation: () => {} });
     assert.deepEqual(latestOverlays, { geology: true, canopy: false, shadows: false, potential: false });
+
+    // Live satellite layer thumbnails replace SVG art when set and fall back when cleared
+    toggle.setOverlayThumbnails({ geology: 'data:image/png;base64,AAA', shadows: 'data:image/png;base64,BBB' });
+    assert.equal(dom.geoBtn.querySelector('.layer-tile-thumb').innerHTML, '');
+    toggle.setOverlayThumbnails({});
+    assert.ok(dom.geoBtn.querySelector('.layer-tile-thumb').innerHTML.includes('<svg'));
   } finally {
     global.document = origDoc;
   }

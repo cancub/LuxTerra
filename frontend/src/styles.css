@@ -2785,6 +2785,13 @@ input:focus, select:focus {
   transition: border-color 0.14s ease, transform 0.12s ease, box-shadow 0.14s ease;
 }
 
+.layer-tile-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 .layer-tile-btn:hover:not(:disabled) .layer-tile-thumb {
   border-color: rgba(56, 189, 248, 0.65);
   transform: translateY(-1px);

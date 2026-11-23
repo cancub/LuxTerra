@@ -96,6 +96,7 @@ export class LayerToggle {
     this.isDrawerOpen = false;
     this._hoverCloseTimer = null;
     this._shadowsBeforePotential = true;
+    this.overlayThumbnails = {};
     this.render();
   }
 
@@ -302,6 +303,26 @@ export class LayerToggle {
     }
     this.syncOverlayButtonsUI();
     this.onOverlaysChange({ ...this.overlays });
+  }
+
+  setOverlayThumbnails(thumbs = {}) {
+    this.overlayThumbnails = { ...(thumbs || {}) };
+    if (!this.overlayBtns) return;
+    this.overlayBtns.forEach((btn) => {
+      const key = btn.dataset.overlay;
+      const thumbEl = btn.querySelector('.layer-tile-thumb');
+      if (!thumbEl) return;
+      const url = this.overlayThumbnails[key];
+      if (url) {
+        thumbEl.innerHTML = '';
+        const img = document.createElement('img');
+        img.src = url;
+        img.alt = `${key} layer preview`;
+        thumbEl.appendChild(img);
+      } else {
+        thumbEl.innerHTML = THUMB_ART[key] || '';
+      }
+    });
   }
 
   getOverlays() {

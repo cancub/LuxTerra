@@ -91,15 +91,15 @@ function loadTileImage(url) {
 }
 
 /**
- * Capture a 100x100px satellite thumbnail centered on the shape, framed at
- * 1.5x the largest dimension of the shape's bounding box.
+ * Capture an offscreen satellite tile canvas centered on bbox.
+ * Returns { canvas, squareBounds, outputSize } or null on failure.
  */
-export async function captureShapeThumbnail(bbox, polygon = null, outputSize = 100) {
+export async function captureSatelliteBaseCanvas(bbox, outputSize = 100, scale = 1.5) {
   if (typeof document === 'undefined' || !Array.isArray(bbox) || bbox.length !== 4) {
     return null;
   }
 
-  const plan = computeThumbnailTilePlan(bbox, 1.5, outputSize);
+  const plan = computeThumbnailTilePlan(bbox, scale, outputSize);
   if (!plan) return null;
 
   const canvas = document.createElement('canvas');
@@ -140,6 +140,61 @@ export async function captureShapeThumbnail(bbox, polygon = null, outputSize = 1
   if (loadedCount === 0) {
     return null;
   }
+
+  return { canvas, squareBounds, outputSize };
+}
+
+/**
+ * Composite a rendered patch overlay canvas onto a cloned satellite base canvas,
+ * aligned via Mercator bounds, and return a PNG data URL.
+ */
+export function compositeOverlayOnSatellite(baseSat, overlayCanvas, patchBounds, alpha = 1.0) {
+  if (typeof document === 'undefined' || !baseSat?.canvas || !overlayCanvas || !Array.isArray(patchBounds) || patchBounds.length !== 4) {
+    return null;
+  }
+  const { canvas: srcCanvas, squareBounds, outputSize } = baseSat;
+  const out = document.createElement('canvas');
+  out.width = outputSize;
+  out.height = outputSize;
+  const ctx = out.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.drawImage(srcCanvas, 0, 0);
+
+  const [minLon, minLat, maxLon, maxLat] = patchBounds;
+  const mx0 = lonToMercatorX(minLon);
+  const mx1 = lonToMercatorX(maxLon);
+  const my0 = latToMercatorY(maxLat); // North = smaller Y
+  const my1 = latToMercatorY(minLat); // South = larger Y
+
+  const dx = ((mx0 - squareBounds.minX) / squareBounds.span) * outputSize;
+  const dy = ((my0 - squareBounds.minY) / squareBounds.span) * outputSize;
+  const dw = ((mx1 - mx0) / squareBounds.span) * outputSize;
+  const dh = ((my1 - my0) / squareBounds.span) * outputSize;
+
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+  ctx.drawImage(overlayCanvas, dx, dy, dw, dh);
+  ctx.restore();
+
+  try {
+    return out.toDataURL('image/png');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Capture a 100x100px satellite thumbnail centered on the shape, framed at
+ * 1.5x the largest dimension of the shape's bounding box.
+ */
+export async function captureShapeThumbnail(bbox, polygon = null, outputSize = 100) {
+  const baseSat = await captureSatelliteBaseCanvas(bbox, outputSize, 1.5);
+  if (!baseSat) return null;
+
+  const { canvas, squareBounds } = baseSat;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
 
   // Draw subtle outline of the shape inside the 1.5x square
   const ring = Array.isArray(polygon) && polygon.length >= 3
