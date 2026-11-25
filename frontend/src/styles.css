@@ -1902,7 +1902,7 @@ input:focus, select:focus {
 
   .top-right-controls {
     position: absolute;
-    top: 108px;
+    top: 102px;
     right: 0;
     z-index: 25;
     flex-direction: column;
@@ -1952,10 +1952,6 @@ input:focus, select:focus {
   }
 
   .layers-primary-footer {
-    padding: 2px 3px;
-  }
-
-  .layers-primary-text {
     display: none;
   }
 
@@ -1967,7 +1963,7 @@ input:focus, select:focus {
 
   .layers-drawer {
     position: fixed;
-    top: 118px;
+    top: 112px;
     right: 64px;
     max-width: calc(100vw - 76px);
     flex-wrap: wrap;
@@ -1979,7 +1975,7 @@ input:focus, select:focus {
   }
 
   .maplibregl-ctrl-top-right {
-    top: 234px !important;
+    top: 242px !important;
     right: 13px !important;
   }
 
