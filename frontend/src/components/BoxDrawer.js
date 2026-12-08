@@ -611,6 +611,7 @@ export class BoxDrawer {
     this.shapeType = mode;
     this.isDrawingActive = true;
     this.isDragging = false;
+    this.appendDragPolygon = null;
     this.points = [];
     this.isSnapToStart = false;
 
@@ -1282,6 +1283,18 @@ export class BoxDrawer {
           return;
         }
 
+        // Append panel area drag-box mode: preserve existing polygons and clamp to remaining area
+        if (this.appendOnDrawFinish && this.currentPolygons.length > 0) {
+          const rectData = this.computeScreenRectangle(this.startLngLat, e.point);
+          if (rectData) {
+            this.appendDragPolygon = rectData.coordinates;
+            this.renderPreviewShape(rectData.coordinates, rectData.isClamped);
+            const msg = `${rectData.widthM.toFixed(0)}m × ${rectData.heightM.toFixed(0)}m · ${rectData.areaM2.toLocaleString('en-US', { maximumFractionDigits: 0 })} m²${rectData.isClamped ? ' (Max 100,000 m² reached)' : ''} • Release to add`;
+            this.showTooltip(clientX, clientY, msg, rectData.isClamped);
+          }
+          return;
+        }
+
         // Quick drag-box mode
         const clamped = clampBboxToMaxArea(
           this.startLngLat.lng,
@@ -1434,6 +1447,19 @@ export class BoxDrawer {
         const dragPoly = this.overrideDragPolygon;
         this.overrideDragPolygon = null;
         if (dragPoly && dragPoly.length >= 4) {
+          this.justFinishedDrag = true;
+          setTimeout(() => { this.justFinishedDrag = false; }, 100);
+          this.finalizePolygon(dragPoly);
+        } else {
+          this.cancelDrawing();
+        }
+        return;
+      }
+      if (this.isDragging && this.appendOnDrawFinish && this.currentPolygons.length > 0) {
+        this.isDragging = false;
+        const dragPoly = this.appendDragPolygon;
+        this.appendDragPolygon = null;
+        if (dragPoly && dragPoly.length >= 4 && computePolygonDimensions(dragPoly).areaM2 >= 25) {
           this.justFinishedDrag = true;
           setTimeout(() => { this.justFinishedDrag = false; }, 100);
           this.finalizePolygon(dragPoly);

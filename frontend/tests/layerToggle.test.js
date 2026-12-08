@@ -64,6 +64,7 @@ function buildMockDOM() {
   const primaryBtn = createMockElement('button');
   const primaryThumb = createMockElement('div');
   const mobileExpand = createMockElement('button');
+  const labelsBtn = createMockElement('button');
   const geoBtn = makeTileBtn({ overlay: 'geology' });
   const canopyBtn = makeTileBtn({ overlay: 'canopy' });
   const shadowsBtn = makeTileBtn({ overlay: 'shadows' });
@@ -74,6 +75,7 @@ function buildMockDOM() {
     if (sel === '.layers-primary-btn') return primaryBtn;
     if (sel === '.layers-primary-thumb') return primaryThumb;
     if (sel === '.layers-mobile-expand') return mobileExpand;
+    if (sel === '[data-satellite-labels]') return labelsBtn;
     return null;
   };
   wrapper.querySelectorAll = (sel) => {
@@ -81,7 +83,7 @@ function buildMockDOM() {
     return [];
   };
 
-  return { wrapper, primaryBtn, primaryThumb, geoBtn, canopyBtn, shadowsBtn, potentialBtn };
+  return { wrapper, primaryBtn, primaryThumb, labelsBtn, geoBtn, canopyBtn, shadowsBtn, potentialBtn };
 }
 
 test('LayerToggle single-click toggles Map <-> Satellite and manages Shadow Box overlay mutual exclusivity', () => {
@@ -159,6 +161,27 @@ test('LayerToggle single-click toggles Map <-> Satellite and manages Shadow Box 
     assert.equal(dom.primaryThumb.innerHTML, '');
     toggle.setPrimaryThumbnail(null);
     assert.ok(dom.primaryThumb.innerHTML.includes('#dbeafe'));
+
+    // Satellite Labels default to on, enabled only in Satellite mode, and toggle both label layers
+    assert.equal(toggle.satelliteLabels, true);
+    assert.equal(dom.labelsBtn.disabled, false);
+    assert.equal(layoutProps['esri-labels-roads-layer:visibility'], 'visible');
+    assert.equal(layoutProps['esri-labels-places-layer:visibility'], 'visible');
+
+    dom.labelsBtn.dispatchEvent({ type: 'click', stopPropagation: () => {} });
+    assert.equal(toggle.satelliteLabels, false);
+    assert.equal(layoutProps['esri-labels-roads-layer:visibility'], 'none');
+    assert.equal(layoutProps['esri-labels-places-layer:visibility'], 'none');
+
+    dom.labelsBtn.dispatchEvent({ type: 'click', stopPropagation: () => {} });
+    assert.equal(toggle.satelliteLabels, true);
+    assert.equal(layoutProps['esri-labels-roads-layer:visibility'], 'visible');
+    assert.equal(layoutProps['esri-labels-places-layer:visibility'], 'visible');
+
+    toggle.setLayer('osm');
+    assert.equal(dom.labelsBtn.disabled, true);
+    assert.equal(layoutProps['esri-labels-roads-layer:visibility'], 'none');
+    assert.equal(layoutProps['esri-labels-places-layer:visibility'], 'none');
   } finally {
     global.document = origDoc;
   }

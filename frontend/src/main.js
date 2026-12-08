@@ -4,10 +4,13 @@
  * 24-hour timeline scrubbing, and real-time PV generation telemetry.
  */
 
+import maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import './styles.css';
 import { initMap } from './components/MapViewer.js';
 import { LayerToggle } from './components/LayerToggle.js';
+import { TownSearch } from './components/TownSearch.js';
+import { isQuebecCoordinate } from './services/quebecGeocoder.js';
 import { BoxDrawer } from './components/BoxDrawer.js';
 import { ShapeToolbar } from './components/ShapeToolbar.js';
 import { ShadowCanvasLayer } from './components/ShadowCanvasLayer.js';
@@ -35,7 +38,8 @@ import {
   updateSelectionState,
   updateShadeOverridesState,
   updateDateState,
-  updateCloudCoverState
+  updateCloudCoverState,
+  updateSatelliteLabelsState
 } from './utils/stateStorage.js';
 
 void import('./utils/telemetry.js').then((m) => m.initTelemetry());
@@ -50,16 +54,26 @@ if (appContainer) {
       <div class="top-left-column">
         <div class="glass-panel top-command-bar">
           <div class="brand-badge-inline">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <circle cx="12" cy="12" r="5"></circle>
-              <line x1="12" y1="1" x2="12" y2="3"></line>
-              <line x1="12" y1="21" x2="12" y2="23"></line>
-              <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line>
-              <line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
-              <line x1="1" y1="12" x2="3" y2="12"></line>
-              <line x1="21" y1="12" x2="23" y2="12"></line>
-              <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line>
-              <line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+            <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+              <defs>
+                <clipPath id="luxterra-brand-clip">
+                  <rect x="0.5" y="0.5" width="23" height="23" rx="5.5" />
+                </clipPath>
+                <linearGradient id="luxterra-brand-sun" x1="0" y1="1" x2="1" y2="0">
+                  <stop offset="0%" stop-color="#ea580c" />
+                  <stop offset="100%" stop-color="#f59e0b" />
+                </linearGradient>
+                <linearGradient id="luxterra-brand-lit" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#52525b" />
+                  <stop offset="100%" stop-color="#27272a" />
+                </linearGradient>
+              </defs>
+              <rect x="0.5" y="0.5" width="23" height="23" rx="5.5" fill="#fcfbf8" stroke="#d4d4d8" stroke-width="0.9" />
+              <g clip-path="url(#luxterra-brand-clip)">
+                <circle cx="11.5" cy="9.6" r="5.3" fill="url(#luxterra-brand-sun)" />
+                <polygon points="0,24 0,20.5 13,9.2 20,16.5 24,12.5 24,24" fill="#18181b" />
+                <polygon points="0,24 0,20.5 13,9.2 12.6,24" fill="url(#luxterra-brand-lit)" />
+              </g>
             </svg>
             <span>LuxTerra</span>
           </div>
@@ -75,6 +89,7 @@ if (appContainer) {
         </div>
         <div id="shape-toolbar-mount"></div>
       </div>
+      <div class="town-search-mount" id="town-search-mount"></div>
       <div class="top-right-controls" id="top-right-controls"></div>
     </div>
 
@@ -112,7 +127,8 @@ if (appContainer) {
       zoom: savedState.map.zoom,
       pitch: savedState.map.pitch,
       bearing: savedState.map.bearing,
-      activeLayer: savedState.layer
+      activeLayer: savedState.layer,
+      satelliteLabels: savedState.satelliteLabels
     });
   } catch (err) {
     console.error('Failed to initialize map:', err);
@@ -130,6 +146,7 @@ if (appContainer) {
     throw err;
   }
   const shapeToolbarMount = document.getElementById('shape-toolbar-mount');
+  const townSearchMount = document.getElementById('town-search-mount');
   const topRightControls = document.getElementById('top-right-controls');
   const dateSelectorMount = document.getElementById('date-selector-mount');
   const timelineScrubberMount = document.getElementById('timeline-scrubber-mount');
@@ -960,9 +977,56 @@ if (appContainer) {
   let overrideToggleEl = null;
 
   function renderCanopyOnlyFrame() {
-    if (currentSimulationData && currentChmBytes) {
+    if (currentSimulationData && (currentChmBytes || currentGeologyBytes)) {
       const meta = currentSimulationData.metadata;
-      shadowCanvasLayer.renderCanopyOnly(currentChmBytes, meta.grid_rows, meta.grid_cols);
+      const metric = latestScrubMetric;
+      const isSatellite = activeBaseLayer === 'esri';
+      const hasDaylightMasks = Boolean(metric?.is_daylight && metric.mask_index !== null && currentSimulationData.masks);
+      const maskStr = hasDaylightMasks
+        ? (isSatellite
+          ? ((currentSimulationData.visual_masks && currentSimulationData.visual_masks[metric.mask_index]) || currentSimulationData.masks[metric.mask_index])
+          : currentSimulationData.masks[metric.mask_index])
+        : null;
+      const canopyMaskStr = hasDaylightMasks
+        ? (isSatellite
+          ? ((currentSimulationData.visual_canopy_masks && currentSimulationData.visual_canopy_masks[metric.mask_index]) || (currentSimulationData.canopy_masks ? currentSimulationData.canopy_masks[metric.mask_index] : null))
+          : (currentSimulationData.canopy_masks ? currentSimulationData.canopy_masks[metric.mask_index] : null))
+        : null;
+      const canopyShadeStr = hasDaylightMasks
+        ? (isSatellite
+          ? (currentSimulationData.canopy_shade_levels ? currentSimulationData.canopy_shade_levels[metric.mask_index] : null)
+          : ((currentSimulationData.ground_canopy_shade_levels && currentSimulationData.ground_canopy_shade_levels[metric.mask_index])
+            || (currentSimulationData.canopy_shade_levels ? currentSimulationData.canopy_shade_levels[metric.mask_index] : null)))
+        : null;
+      let panelShadowBytes = null;
+      if (hasDaylightMasks && overrideSaved3DVisible && currentSimulationData.layout) {
+        const needed = meta.grid_rows * meta.grid_cols;
+        if (!scratchPanelShadowBytes || scratchPanelShadowBytes.length !== needed) {
+          scratchPanelShadowBytes = new Uint8Array(needed);
+        }
+        panelShadowBytes = rasterizePanelShadowMask(
+          currentSimulationData.layout,
+          meta.patch_bounds_wgs84,
+          meta.grid_rows,
+          meta.grid_cols,
+          metric.solar_azimuth_deg,
+          metric.solar_elevation_deg,
+          scratchPanelShadowBytes
+        );
+      }
+      const effShadowOpacity = hasDaylightMasks ? cloudDirectTransmittance(currentCloudCover) : 0.0;
+
+      shadowCanvasLayer.renderComposite({
+        rows: meta.grid_rows,
+        cols: meta.grid_cols,
+        geologyBytes: currentGeologyBytes || null,
+        chmBytes: currentChmBytes || null,
+        shadowBase64: maskStr,
+        canopyBase64: canopyMaskStr,
+        panelShadowBytes,
+        canopyShadeBase64: canopyShadeStr,
+        shadowOpacity: effShadowOpacity
+      });
     } else {
       shadowCanvasLayer.clear();
     }
@@ -977,7 +1041,7 @@ if (appContainer) {
     el.innerHTML = `
       <span class="override-view-badge"></span>
       <div class="override-view-segmented">
-        <button type="button" class="override-view-btn" data-mode="canopy">Canopy View</button>
+        <button type="button" class="override-view-btn" data-mode="canopy">All Elements</button>
         <button type="button" class="override-view-btn" data-mode="shadow">Shadow View</button>
       </div>
     `;
@@ -1001,9 +1065,11 @@ if (appContainer) {
   function applyOverrideViewMode(mode) {
     overrideViewMode = mode;
     if (mode === 'canopy') {
-      solarPanel3DLayer.setVisible(false);
+      solarPanel3DLayer.setVisible(overrideSaved3DVisible);
       shadowCanvasLayer.setVisible(true);
-      boxDrawer.setShapeVisibility(false);
+      boxDrawer.setShapeVisibility(true);
+      boxDrawer.setHandlesVisible(false);
+      boxDrawer.setFillVisible(false);
       renderCanopyOnlyFrame();
     } else {
       solarPanel3DLayer.setVisible(overrideSaved3DVisible);
@@ -1226,6 +1292,7 @@ if (appContainer) {
 
   layerToggle = new LayerToggle(map, topRightControls, {
     initialLayer: savedState.layer,
+    satelliteLabels: savedState.satelliteLabels,
     initialOverlays: layerOverlays,
     onLayerChange: (layerId) => {
       activeBaseLayer = layerId;
@@ -1235,6 +1302,10 @@ if (appContainer) {
         timeScrubber.setStep(curIdx);
       }
       void refreshLayerPreviewThumbnails();
+    },
+    onSatelliteLabelsChange: (enabled) => {
+      updateSatelliteLabelsState(enabled);
+      recordClientAction('toggle_satellite_labels', { enabled });
     },
     onOverlaysChange: (overlays) => {
       layerOverlays = { ...overlays };
@@ -1249,4 +1320,68 @@ if (appContainer) {
     }
   });
   syncLayerAvailability();
+
+  if (townSearchMount) {
+    let userLocationMarker = null;
+    const townSearch = new TownSearch(townSearchMount, {
+      onSelectTown: (place) => {
+        map.flyTo({
+          center: [place.lon, place.lat],
+          zoom: place.zoom || 12,
+          duration: 1400,
+          essential: true
+        });
+        recordClientAction('town_search.select', { town: place.name, region: place.region });
+      },
+      onLocateMe: () => {
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+          showToast('Geolocation is not supported by your browser.', 'warning');
+          return;
+        }
+        townSearch.setLocating(true);
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            townSearch.setLocating(false);
+            const lon = pos?.coords?.longitude;
+            const lat = pos?.coords?.latitude;
+            if (!Number.isFinite(lon) || !Number.isFinite(lat)) {
+              showToast('Unable to read your current coordinates.', 'warning');
+              return;
+            }
+            if (!userLocationMarker) {
+              const dotEl = document.createElement('div');
+              dotEl.className = 'user-location-dot';
+              dotEl.title = 'Your current location';
+              userLocationMarker = new maplibregl.Marker({ element: dotEl })
+                .setLngLat([lon, lat])
+                .addTo(map);
+            } else {
+              userLocationMarker.setLngLat([lon, lat]);
+            }
+            map.flyTo({
+              center: [lon, lat],
+              zoom: 15,
+              duration: 1400,
+              essential: true
+            });
+            const inQuebec = isQuebecCoordinate(lon, lat);
+            if (!inQuebec) {
+              showToast('Zoomed to your location (note: LuxTerra terrain data covers Quebec only).', 'warning', 5500);
+            }
+            recordClientAction('town_search.locate_me', { inQuebec });
+          },
+          (err) => {
+            townSearch.setLocating(false);
+            const msg = err?.code === 1
+              ? 'Location permission denied. Please allow location access in your browser.'
+              : err?.code === 3
+                ? 'Location request timed out. Please try again.'
+                : 'Unable to determine your current location.';
+            showToast(msg, 'warning');
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+        );
+      }
+    });
+  }
 }

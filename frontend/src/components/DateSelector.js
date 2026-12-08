@@ -189,10 +189,10 @@ export class DateSelector {
 
       if (cellDateStr === this.currentDate) {
         dayCell.classList.add('active');
-        dayCell.style.background = '#2563eb';
+        dayCell.style.background = 'var(--accent-sun, #ea580c)';
         dayCell.style.color = '#ffffff';
         dayCell.style.fontWeight = '700';
-        dayCell.style.boxShadow = '0 0 10px rgba(37, 99, 235, 0.6)';
+        dayCell.style.boxShadow = '0 2px 10px rgba(234, 88, 12, 0.4)';
       } else {
         dayCell.style.background = 'transparent';
         dayCell.style.border = '1px solid transparent';

@@ -261,6 +261,7 @@ export function loadAppState(customStorage = null) {
       version: parsed.version || 1,
       map: validateMapState(parsed.map),
       layer: isValidLayer(parsed.layer) ? parsed.layer : DEFAULT_APP_STATE.layer,
+      satelliteLabels: typeof parsed.satelliteLabels === 'boolean' ? parsed.satelliteLabels : true,
       selection: validateSelection(parsed.selection),
       shadeOverrides: validateShadeOverrides(parsed.shadeOverrides),
       date: isValidDate(parsed.date) ? parsed.date : DEFAULT_APP_STATE.date,
@@ -372,6 +373,15 @@ export function updateCloudCoverState(cloudCover, customStorage = null) {
     return saveAppState(current, customStorage);
   }
   return false;
+}
+
+/**
+ * Update satellite labels visibility preference in persistent storage.
+ */
+export function updateSatelliteLabelsState(enabled, customStorage = null) {
+  const current = loadAppState(customStorage);
+  current.satelliteLabels = Boolean(enabled);
+  return saveAppState(current, customStorage);
 }
 
 /**

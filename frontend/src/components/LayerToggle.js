@@ -61,6 +61,15 @@ const THUMB_ART = {
     <rect width="48" height="48" fill="url(#ltPotGrad)"/>
     <circle cx="34" cy="14" r="9" fill="#ef4444" opacity="0.55"/>
     <circle cx="13" cy="34" r="10" fill="#1d4ed8" opacity="0.55"/>
+  </svg>`,
+  labels: `<svg viewBox="0 0 48 48" width="100%" height="100%" aria-hidden="true">
+    <rect width="48" height="48" fill="#1e3a24"/>
+    <ellipse cx="14" cy="34" rx="14" ry="12" fill="#2f5233"/>
+    <path d="M0 32 Q18 22 30 18 T48 8" fill="none" stroke="#fde047" stroke-width="1.6" opacity="0.85"/>
+    <rect x="8" y="9" width="24" height="7" rx="2.5" fill="rgba(15,23,42,0.75)"/>
+    <line x1="12" y1="12.5" x2="28" y2="12.5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+    <rect x="16" y="29" width="22" height="6" rx="2" fill="rgba(15,23,42,0.75)"/>
+    <line x1="20" y1="32" x2="34" y2="32" stroke="#e2e8f0" stroke-width="1.6" stroke-linecap="round"/>
   </svg>`
 };
 
@@ -69,8 +78,10 @@ export class LayerToggle {
     this.map = map;
     this.container = container;
     this.activeLayer = options.initialLayer === 'esri' ? 'esri' : 'osm';
+    this.satelliteLabels = options.satelliteLabels !== false;
     this.onLayerChange = options.onLayerChange || (() => {});
     this.onOverlaysChange = options.onOverlaysChange || (() => {});
+    this.onSatelliteLabelsChange = options.onSatelliteLabelsChange || (() => {});
 
     this.overlays = {
       geology: false,
@@ -127,6 +138,15 @@ export class LayerToggle {
             </button>
           </div>
         </div>
+        <div class="layers-group">
+          <div class="layers-group-label">Satellite</div>
+          <div class="layers-tiles-row">
+            <button type="button" class="layer-tile-btn" data-satellite-labels title="Toggle city, street &amp; river labels on Satellite map">
+              <div class="layer-tile-thumb">${THUMB_ART.labels}</div>
+              <span class="layer-tile-label">Labels</span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="layers-primary-group">
@@ -156,6 +176,7 @@ export class LayerToggle {
     this.primaryThumb = this.wrapper.querySelector('.layers-primary-thumb');
     this.mobileExpandBtn = this.wrapper.querySelector('.layers-mobile-expand');
     this.overlayBtns = Array.from(this.wrapper.querySelectorAll('[data-overlay]'));
+    this.labelsBtn = this.wrapper.querySelector('[data-satellite-labels]');
 
     this.button.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -177,6 +198,14 @@ export class LayerToggle {
         this.toggleOverlay(key);
       });
     });
+
+    if (this.labelsBtn) {
+      this.labelsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.labelsBtn.disabled) return;
+        this.toggleSatelliteLabels();
+      });
+    }
 
     // Desktop hover open/close with short grace timer
     this.wrapper.addEventListener('mouseenter', () => {
@@ -240,6 +269,35 @@ export class LayerToggle {
       this.button.title = this.activeLayer === 'esri'
         ? 'Current: Satellite Imagery. Click to switch to Street Map.'
         : 'Current: Street Map. Click to switch to Satellite Imagery.';
+    }
+    this.syncLabelsButtonUI();
+  }
+
+  syncLabelsButtonUI() {
+    if (!this.labelsBtn) return;
+    const isSatellite = this.activeLayer === 'esri';
+    this.labelsBtn.disabled = !isSatellite;
+    this.labelsBtn.classList.toggle('active', isSatellite && this.satelliteLabels);
+    this.labelsBtn.classList.toggle('is-disabled', !isSatellite);
+    this.labelsBtn.title = isSatellite
+      ? 'Toggle city, street & river labels on Satellite map'
+      : 'Labels toggle is available in Satellite view';
+  }
+
+  toggleSatelliteLabels(forceValue = null) {
+    if (this.activeLayer !== 'esri') return;
+    this.satelliteLabels = forceValue === null ? !this.satelliteLabels : Boolean(forceValue);
+    this.syncLabelsButtonUI();
+    this._applySatelliteLabelsVisibility();
+    this.onSatelliteLabelsChange(this.satelliteLabels);
+  }
+
+  _applySatelliteLabelsVisibility() {
+    const vis = this.activeLayer === 'esri' && this.satelliteLabels ? 'visible' : 'none';
+    for (const id of ['esri-labels-roads-layer', 'esri-labels-places-layer']) {
+      if (this.map.getLayer(id)) {
+        this.map.setLayoutProperty(id, 'visibility', vis);
+      }
     }
   }
 
@@ -361,6 +419,7 @@ export class LayerToggle {
           this.map.setLayoutProperty('esri-layer', 'visibility', 'visible');
           this.map.setLayoutProperty('osm-layer', 'visibility', 'none');
         }
+        this._applySatelliteLabelsVisibility();
         if (typeof this.map.triggerRepaint === 'function') {
           this.map.triggerRepaint();
         }

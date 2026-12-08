@@ -770,3 +770,29 @@ test('BoxDrawer: supports adding multiple panel areas (append mode), removing in
   assert.equal(lastSel.bbox, null);
 });
 
+test('BoxDrawer: click-and-drag in append mode preserves existing panel areas', () => {
+  const map = createMockMap(0);
+  let lastSel = null;
+  const drawer = new BoxDrawer(map, null, (sel) => { lastSel = sel; });
+
+  const poly1 = [
+    [-73.6180, 45.5025],
+    [-73.6174, 45.5025],
+    [-73.6174, 45.5030],
+    [-73.6180, 45.5030],
+    [-73.6180, 45.5025],
+  ];
+  drawer.setPolygon(poly1);
+  assert.equal(drawer.getSelection().polygons.length, 1);
+
+  assert.equal(drawer.startDrawing('polygon', { append: true }), true);
+  map.trigger('mousedown', { point: { x: 100, y: 100 }, lngLat: { lng: -73.616, lat: 45.504 } });
+  map.trigger('mousemove', { point: { x: 140, y: 140 }, lngLat: { lng: -73.615, lat: 45.5035 } });
+  assert.equal(map.getSource('draw-box-source').data.features.length, 2);
+
+  map.trigger('mouseup', { point: { x: 140, y: 140 }, lngLat: { lng: -73.615, lat: 45.5035 } });
+  assert.equal(lastSel.polygons.length, 2);
+  assert.equal(map.getSource('draw-box-source').data.features.length, 2);
+});
+
+

@@ -46,7 +46,7 @@ export class TimeScrubber {
       </div>
 
       <div class="slider-container" style="position: relative; width: 100%; height: 16px; display: flex; align-items: center;">
-        <div class="sky-gradient-track" style="position: absolute; left: 0; right: 0; height: 8px; border-radius: 4px; background: linear-gradient(to right, #090e17 0%, #1e1b4b 20%, #d97706 28%, #38bdf8 50%, #d97706 72%, #1e1b4b 80%, #090e17 100%); pointer-events: none; z-index: 1; box-shadow: inset 0 1px 2px rgba(0,0,0,0.5);"></div>
+        <div class="sky-gradient-track" style="position: absolute; left: 0; right: 0; height: 8px; border-radius: 4px; background: linear-gradient(to right, #cbd5e1 0%, #cbd5e1 18%, #f59e0b 28%, #ea580c 50%, #f59e0b 72%, #cbd5e1 82%, #cbd5e1 100%); pointer-events: none; z-index: 1; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.16);"></div>
         <input type="range" class="timeline-slider" min="0" max="1439" value="720" style="width: calc(100% + 18px); margin: 0 -9px; height: 16px; z-index: 2; cursor: pointer;" />
       </div>
 
@@ -177,15 +177,15 @@ export class TimeScrubber {
         const duskEnd = Math.min(100, (sunsetPct + 7)).toFixed(1);
 
         this.skyTrack.style.background = `linear-gradient(to right,
-          #070b13 0%,
-          #070b13 ${dawnStart}%,
-          #b45309 ${dawnPeak}%,
-          #0284c7 ${morningSky}%,
-          #38bdf8 ${noonPct}%,
-          #0284c7 ${afternoonSky}%,
-          #b45309 ${duskPeak}%,
-          #070b13 ${duskEnd}%,
-          #070b13 100%
+          #cbd5e1 0%,
+          #cbd5e1 ${dawnStart}%,
+          #f59e0b ${dawnPeak}%,
+          #fb923c ${morningSky}%,
+          #ea580c ${noonPct}%,
+          #fb923c ${afternoonSky}%,
+          #f59e0b ${duskPeak}%,
+          #cbd5e1 ${duskEnd}%,
+          #cbd5e1 100%
         )`;
       }
     }

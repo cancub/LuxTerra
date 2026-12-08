@@ -14,6 +14,8 @@ export function initMap(containerId = 'map', options = {}) {
   const pitch = options.pitch !== undefined ? options.pitch : 0;
   const bearing = options.bearing !== undefined ? options.bearing : 0;
   const activeLayer = options.activeLayer === 'esri' ? 'esri' : 'osm';
+  const showSatelliteLabels = options.satelliteLabels !== false;
+  const satelliteLabelsVisibility = activeLayer === 'esri' && showSatelliteLabels ? 'visible' : 'none';
 
   const style = {
     version: 8,
@@ -35,6 +37,22 @@ export function initMap(containerId = 'map', options = {}) {
         tileSize: 256,
         maxzoom: 19,
         attribution: '&copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics'
+      },
+      'esri-labels-roads': {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'
+        ],
+        tileSize: 256,
+        maxzoom: 19
+      },
+      'esri-labels-places': {
+        type: 'raster',
+        tiles: [
+          'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'
+        ],
+        tileSize: 256,
+        maxzoom: 19
       }
     },
     layers: [
@@ -50,6 +68,20 @@ export function initMap(containerId = 'map', options = {}) {
         type: 'raster',
         source: 'esri',
         layout: { visibility: activeLayer === 'esri' ? 'visible' : 'none' },
+        minzoom: 0
+      },
+      {
+        id: 'esri-labels-roads-layer',
+        type: 'raster',
+        source: 'esri-labels-roads',
+        layout: { visibility: satelliteLabelsVisibility },
+        minzoom: 0
+      },
+      {
+        id: 'esri-labels-places-layer',
+        type: 'raster',
+        source: 'esri-labels-places',
+        layout: { visibility: satelliteLabelsVisibility },
         minzoom: 0
       }
     ]

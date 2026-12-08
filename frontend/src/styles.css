@@ -1,18 +1,18 @@
-/* LuxTerra - Modern Dark Glassmorphic Solar Studio Stylesheet */
+/* LuxTerra - Nordic Daylight Studio Glassmorphic Stylesheet */
 :root {
-  --bg-primary: #090d16;
-  --bg-card: rgba(15, 23, 42, 0.85);
-  --bg-card-hover: rgba(30, 41, 59, 0.9);
-  --border-card: rgba(255, 255, 255, 0.12);
-  --accent-sun: #f59e0b;
-  --accent-sun-glow: rgba(245, 158, 11, 0.35);
-  --accent-solar: #38bdf8;
-  --accent-solar-glow: rgba(56, 189, 248, 0.3);
-  --accent-success: #10b981;
-  --accent-danger: #ef4444;
-  --text-primary: #f8fafc;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
+  --bg-primary: #f1f5f9;
+  --bg-card: rgba(252, 251, 248, 0.88);
+  --bg-card-hover: rgba(241, 240, 236, 0.96);
+  --border-card: rgba(15, 23, 42, 0.11);
+  --accent-sun: #ea580c;
+  --accent-sun-glow: rgba(234, 88, 12, 0.28);
+  --accent-solar: #0284c7;
+  --accent-solar-glow: rgba(2, 132, 199, 0.22);
+  --accent-success: #059669;
+  --accent-danger: #dc2626;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #71717a;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -51,11 +51,11 @@ body, html {
 /* Glassmorphism Panel Base */
 .glass-panel {
   background: var(--bg-card);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid var(--border-card);
-  border-radius: 10px;
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+  backdrop-filter: blur(16px) saturate(140%);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.08), inset 0 0 0 1px rgba(15, 23, 42, 0.06);
   color: var(--text-primary);
   transition: all 0.2s ease;
 }
@@ -219,6 +219,226 @@ body, html {
   gap: 10px;
 }
 
+/* Quebec Town Search (Option 1: Top-Center) */
+.town-search-mount {
+  flex: 1 1 220px;
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+
+.town-search-wrapper {
+  position: relative;
+  width: 100%;
+  max-width: 340px;
+}
+
+.town-search-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 14px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.town-search-pill:focus-within {
+  border-color: rgba(234, 88, 12, 0.65);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 0 0 2px rgba(234, 88, 12, 0.16);
+}
+
+.town-search-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.town-search-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 0.875rem;
+}
+
+.town-search-input::placeholder {
+  color: var(--text-secondary);
+}
+
+.town-search-spinner {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 2px solid rgba(148, 163, 184, 0.3);
+  border-top-color: #38bdf8;
+  border-radius: 50%;
+  animation: townSearchSpin 0.7s linear infinite;
+}
+
+@keyframes townSearchSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.town-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.town-search-clear:hover {
+  background: rgba(15, 23, 42, 0.15);
+  color: var(--text-primary);
+}
+
+.town-search-locate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border: 1px solid rgba(15, 23, 42, 0.1);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.town-search-locate:hover {
+  background: rgba(234, 88, 12, 0.1);
+  border-color: rgba(234, 88, 12, 0.35);
+  color: #c2410c;
+}
+
+.town-search-locate.is-locating {
+  color: var(--accent-solar);
+  border-color: rgba(2, 132, 199, 0.45);
+  background: rgba(2, 132, 199, 0.1);
+  animation: townLocatePulse 1s ease-in-out infinite;
+}
+
+.town-search-locate.hidden {
+  display: none;
+}
+
+@keyframes townLocatePulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.user-location-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #0284c7;
+  border: 2.5px solid #ffffff;
+  box-shadow: 0 0 0 4px rgba(2, 132, 199, 0.25), 0 2px 8px rgba(15, 23, 42, 0.35);
+}
+
+.town-search-results {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border-radius: 14px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.town-search-results.hidden,
+.town-search-spinner.hidden,
+.town-search-clear.hidden {
+  display: none;
+}
+
+.town-search-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.town-search-item:hover,
+.town-search-item.active {
+  background: rgba(234, 88, 12, 0.12);
+}
+
+.town-search-item-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.town-search-item-name {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.town-search-item-region {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.town-search-item-type {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #c2410c;
+  background: rgba(234, 88, 12, 0.1);
+  border: 1px solid rgba(234, 88, 12, 0.25);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.town-search-empty {
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
 /* MapLibre Controls Dark Theme Styling & Alignment */
 .maplibregl-ctrl-top-right {
   top: 16px !important;
@@ -260,16 +480,17 @@ body, html {
 }
 
 .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
-  filter: invert(1) brightness(1.2);
+  filter: none;
+  opacity: 0.85;
 }
 
 .maplibregl-ctrl-scale {
-  background-color: rgba(15, 23, 42, 0.8) !important;
+  background-color: rgba(252, 251, 248, 0.88) !important;
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
-  border: 1px solid var(--border-card) !important;
+  border: 1px solid rgba(15, 23, 42, 0.22) !important;
   border-top: none !important;
-  color: var(--text-secondary) !important;
+  color: var(--text-primary) !important;
   font-family: var(--font-mono) !important;
   font-size: 11px !important;
   padding: 2px 6px !important;
@@ -292,8 +513,8 @@ body, html {
 }
 
 .maplibregl-ctrl-attrib.maplibregl-compact {
-  background: rgba(15, 23, 42, 0.78) !important;
-  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  background: rgba(252, 251, 248, 0.88) !important;
+  border: 1px solid rgba(15, 23, 42, 0.14) !important;
   border-radius: 8px !important;
   backdrop-filter: blur(8px);
   color: var(--text-primary) !important;
@@ -301,8 +522,8 @@ body, html {
 
 .maplibregl-ctrl-attrib.maplibregl-compact .maplibregl-ctrl-attrib-button {
   background-color: transparent !important;
-  filter: invert(1);
-  opacity: 0.85;
+  filter: none;
+  opacity: 0.78;
 }
 
 .maplibregl-ctrl-attrib:not(.maplibregl-compact-show) .maplibregl-ctrl-attrib-inner {
@@ -311,7 +532,7 @@ body, html {
 
 .maplibregl-ctrl-attrib-inner,
 .maplibregl-ctrl-attrib-inner a {
-  color: rgba(241, 245, 249, 0.92) !important;
+  color: var(--text-primary) !important;
 }
 
 /* Bottom Timeline Dock */
@@ -373,11 +594,11 @@ body, html {
   display: none;
   position: absolute;
   inset: -2px -4px;
-  background: rgba(15, 23, 42, 0.88);
+  background: rgba(252, 251, 248, 0.88);
   backdrop-filter: blur(2px);
   -webkit-backdrop-filter: blur(2px);
   border-radius: 6px;
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  border: 1px solid rgba(2, 132, 199, 0.35);
   align-items: center;
   justify-content: center;
   z-index: 2;
@@ -415,13 +636,13 @@ body, html {
   left: 50%;
   transform: translateX(-50%) translateY(4px);
   width: 240px;
-  background: rgba(15, 23, 42, 0.96);
+  background: rgba(252, 251, 248, 0.96);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(56, 189, 248, 0.4);
+  border: 1px solid rgba(2, 132, 199, 0.35);
   border-radius: 8px;
   padding: 8px 10px;
-  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.6), 0 0 12px rgba(56, 189, 248, 0.15);
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.16), 0 0 12px rgba(2, 132, 199, 0.12);
   pointer-events: none;
   opacity: 0;
   visibility: hidden;
@@ -438,9 +659,9 @@ body, html {
   transform: translateX(-50%) rotate(45deg);
   width: 8px;
   height: 8px;
-  background: rgba(15, 23, 42, 0.96);
-  border-right: 1px solid rgba(56, 189, 248, 0.4);
-  border-bottom: 1px solid rgba(56, 189, 248, 0.4);
+  background: rgba(252, 251, 248, 0.96);
+  border-right: 1px solid rgba(2, 132, 199, 0.35);
+  border-bottom: 1px solid rgba(2, 132, 199, 0.35);
 }
 
 .diffuse-badge-pill:hover .diffuse-tooltip {
@@ -598,9 +819,10 @@ body, html {
 }
 
 .toast-info {
-  background: rgba(15, 23, 42, 0.92);
+  background: rgba(252, 251, 248, 0.95);
   color: var(--text-primary);
   border: 1px solid var(--accent-solar);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
 }
 
 .toast-success {
@@ -691,9 +913,9 @@ body, html {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: rgba(30, 41, 59, 0.85);
+  background: rgba(255, 255, 255, 0.72);
   color: var(--text-primary);
-  border: 1px solid var(--border-card);
+  border: 1px solid rgba(15, 23, 42, 0.13);
   padding: 8px 14px;
   border-radius: 8px;
   font-size: 0.85rem;
@@ -704,36 +926,36 @@ body, html {
 }
 
 .btn:hover {
-  background: var(--bg-card-hover);
-  border-color: rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(15, 23, 42, 0.24);
 }
 
 .btn.active, .btn-primary {
-  background: #2563eb;
-  border-color: #3b82f6;
-  color: white;
-  box-shadow: 0 0 12px rgba(37, 99, 235, 0.4);
+  background: #ea580c;
+  border-color: #c2410c;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(234, 88, 12, 0.32);
 }
 
 .btn-accent {
-  background: rgba(245, 158, 11, 0.2);
+  background: rgba(234, 88, 12, 0.12);
   border-color: var(--accent-sun);
-  color: #fbbf24;
+  color: #c2410c;
 }
 
 .btn-accent:hover {
-  background: rgba(245, 158, 11, 0.35);
+  background: rgba(234, 88, 12, 0.22);
 }
 
 .btn-danger {
-  background: rgba(239, 68, 68, 0.2);
+  background: rgba(220, 38, 38, 0.12);
   border-color: var(--accent-danger);
-  color: #fca5a5;
+  color: #b91c1c;
 }
 
 /* Input Fields */
 input, select {
-  background: rgba(15, 23, 42, 0.8);
+  background: rgba(255, 255, 255, 0.82);
   border: 1px solid var(--border-card);
   color: var(--text-primary);
   border-radius: 6px;
@@ -856,21 +1078,21 @@ input:focus, select:focus {
 }
 
 .speed-btn.active {
-  background: rgba(56, 189, 248, 0.16);
-  border-color: rgba(56, 189, 248, 0.35);
-  color: var(--accent-solar);
+  background: rgba(234, 88, 12, 0.12);
+  border-color: rgba(234, 88, 12, 0.45);
+  color: #c2410c;
 }
 
 .cal-day-btn:hover:not(.active) {
-  background: rgba(255, 255, 255, 0.12) !important;
-  border-color: rgba(255, 255, 255, 0.25) !important;
-  color: #ffffff !important;
+  background: rgba(15, 23, 42, 0.08) !important;
+  border-color: rgba(15, 23, 42, 0.16) !important;
+  color: var(--text-primary) !important;
 }
 
 .sleek-presets-select {
-  background: rgba(30, 41, 59, 0.95) !important;
-  border: 1px solid rgba(255, 255, 255, 0.25) !important;
-  color: #f8fafc !important;
+  background: rgba(255, 255, 255, 0.82) !important;
+  border: 1px solid rgba(15, 23, 42, 0.14) !important;
+  color: var(--text-primary) !important;
   font-size: 0.78rem !important;
   font-weight: 500;
   height: 28px !important;
@@ -884,14 +1106,14 @@ input:focus, select:focus {
 }
 
 .sleek-presets-select:hover, .sleek-presets-select:focus {
-  border-color: var(--accent-solar) !important;
-  background: rgba(51, 65, 85, 0.95) !important;
-  box-shadow: 0 0 8px var(--accent-solar-glow) !important;
+  border-color: var(--accent-sun) !important;
+  background: rgba(255, 255, 255, 0.96) !important;
+  box-shadow: 0 0 8px var(--accent-sun-glow) !important;
 }
 
 .sleek-presets-select option {
-  background: #0f172a;
-  color: #f8fafc;
+  background: #fcfbf8;
+  color: #18181b;
 }
 
 /* Central Simulation Computing Loading Pill */
@@ -906,9 +1128,9 @@ input:focus, select:focus {
   gap: 10px;
   padding: 8px 18px;
   border-radius: 20px;
-  background: rgba(15, 23, 42, 0.92);
-  border: 1px solid var(--accent-solar);
-  box-shadow: 0 0 24px var(--accent-solar-glow);
+  background: rgba(252, 251, 248, 0.94);
+  border: 1px solid var(--accent-sun);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14), 0 0 16px var(--accent-sun-glow);
   color: var(--text-primary);
   font-size: 0.85rem;
   font-weight: 500;
@@ -1088,7 +1310,7 @@ input:focus, select:focus {
   width: 1px;
   align-self: stretch;
   margin: 5px 2px;
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(15, 23, 42, 0.12);
 }
 
 #shape-toolbar-primary-mount {
@@ -1123,7 +1345,7 @@ input:focus, select:focus {
 
 .command-nav-btn:hover,
 .command-nav-btn.active {
-  background: rgba(255, 255, 255, 0.11);
+  background: rgba(15, 23, 42, 0.07);
   color: var(--text-primary);
 }
 
@@ -1865,8 +2087,8 @@ input:focus, select:focus {
   .top-command-bar .command-nav-btn,
   .top-command-bar .toolbar-btn {
     flex: 0 0 auto;
-    background: rgba(255, 255, 255, 0.08);
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: rgba(15, 23, 42, 0.05);
+    border: 1px solid rgba(15, 23, 42, 0.11);
     border-radius: 999px;
     height: 28px;
     padding: 0 14px;
@@ -1877,10 +2099,10 @@ input:focus, select:focus {
 
   .top-command-bar .command-nav-btn.active,
   .top-command-bar .command-icon-btn.active {
-    background: rgba(56, 189, 248, 0.2);
-    border-color: rgba(56, 189, 248, 0.7);
-    color: #38bdf8;
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.25);
+    background: rgba(234, 88, 12, 0.14);
+    border-color: rgba(234, 88, 12, 0.65);
+    color: #c2410c;
+    box-shadow: 0 0 10px rgba(234, 88, 12, 0.18);
   }
 
   .toast-container,
@@ -1898,6 +2120,27 @@ input:focus, select:focus {
     height: 28px;
     padding: 0 !important;
     flex: 0 0 30px !important;
+  }
+
+  .town-search-mount {
+    flex: 0 0 auto;
+    width: 100%;
+    position: relative;
+    z-index: 28;
+  }
+
+  .town-search-wrapper {
+    max-width: none;
+  }
+
+  .town-search-pill {
+    height: 34px;
+    border-radius: 12px;
+    padding: 0 10px;
+  }
+
+  .town-search-input {
+    font-size: 0.82rem;
   }
 
   .top-right-controls {
@@ -1931,10 +2174,10 @@ input:focus, select:focus {
   }
 
   #panels-toggle-btn.active {
-    background: rgba(15, 23, 42, 0.9) !important;
-    border: 1.5px solid #38bdf8 !important;
-    color: #38bdf8 !important;
-    box-shadow: 0 0 10px rgba(56, 189, 248, 0.3);
+    background: rgba(234, 88, 12, 0.14) !important;
+    border: 1.5px solid #ea580c !important;
+    color: #c2410c !important;
+    box-shadow: 0 0 10px rgba(234, 88, 12, 0.22);
   }
 
   #panels-toggle-btn svg {
@@ -1999,18 +2242,18 @@ input:focus, select:focus {
   }
 
   .maplibregl-ctrl-scale {
-    background: transparent !important;
-    border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+    background: rgba(252, 251, 248, 0.85) !important;
+    border: 1.5px solid rgba(15, 23, 42, 0.65) !important;
     border-top: none !important;
-    color: #f8fafc !important;
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+    color: var(--text-primary) !important;
+    text-shadow: none;
     padding: 0 6px !important;
-    font-weight: 500;
+    font-weight: 600;
   }
 
   .maplibregl-ctrl-attrib.maplibregl-compact {
-    background: rgba(15, 23, 42, 0.78) !important;
-    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    background: rgba(252, 251, 248, 0.88) !important;
+    border: 1px solid rgba(15, 23, 42, 0.14) !important;
     border-radius: 8px !important;
     backdrop-filter: blur(8px);
     color: var(--text-primary) !important;
@@ -2018,8 +2261,8 @@ input:focus, select:focus {
 
   .maplibregl-ctrl-attrib.maplibregl-compact .maplibregl-ctrl-attrib-button {
     background-color: transparent !important;
-    filter: invert(1);
-    opacity: 0.85;
+    filter: none;
+    opacity: 0.78;
   }
 
   .maplibregl-ctrl-attrib:not(.maplibregl-compact-show) .maplibregl-ctrl-attrib-inner {
@@ -2028,7 +2271,7 @@ input:focus, select:focus {
 
   .maplibregl-ctrl-attrib-inner,
   .maplibregl-ctrl-attrib-inner a {
-    color: rgba(241, 245, 249, 0.92) !important;
+    color: var(--text-primary) !important;
   }
 
   .cal-mobile-close {
@@ -2050,8 +2293,8 @@ input:focus, select:focus {
     transform: translateX(-50%);
     z-index: 1600;
     width: min(300px, calc(100vw - 24px)) !important;
-    background: rgba(15, 23, 42, 0.95) !important;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.85);
+    background: rgba(252, 251, 248, 0.96) !important;
+    box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25);
   }
 
   .bottom-dock {
@@ -2145,15 +2388,15 @@ input:focus, select:focus {
     font-size: 0.76rem;
     font-weight: 600;
     border-radius: 8px;
-    background: rgba(30, 41, 59, 0.85);
-    border: 1px solid rgba(148, 163, 184, 0.25);
+    background: rgba(15, 23, 42, 0.06);
+    border: 1px solid rgba(15, 23, 42, 0.14);
     color: var(--text-primary);
   }
 
   .mobile-date-pill.active {
-    background: rgba(56, 189, 248, 0.2);
-    border-color: rgba(56, 189, 248, 0.7);
-    color: #38bdf8;
+    background: rgba(234, 88, 12, 0.14);
+    border-color: rgba(234, 88, 12, 0.65);
+    color: #c2410c;
   }
 
   .mobile-dock-expand-btn {
@@ -2219,8 +2462,8 @@ input:focus, select:focus {
   }
 
   .timeline-panel {
-    background: rgba(15, 23, 42, 0.55) !important;
-    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    background: rgba(255, 255, 255, 0.55) !important;
+    border: 1px solid rgba(15, 23, 42, 0.08) !important;
     box-shadow: none !important;
     padding: 8px 10px !important;
     gap: 6px !important;
@@ -2388,6 +2631,27 @@ input:focus, select:focus {
     max-width: min(440px, calc(100vw - 140px));
   }
 
+  .town-search-mount {
+    flex: 0 0 auto;
+    width: 100%;
+    position: relative;
+    z-index: 28;
+  }
+
+  .town-search-wrapper {
+    max-width: none;
+  }
+
+  .town-search-pill {
+    height: 34px;
+    border-radius: 12px;
+    padding: 0 10px;
+  }
+
+  .town-search-input {
+    font-size: 0.82rem;
+  }
+
   .top-right-controls {
     top: 0;
     right: 0;
@@ -2518,10 +2782,10 @@ input:focus, select:focus {
   right: 0;
   height: 6px;
   border-radius: 3px;
-  background: linear-gradient(to right, #f59e0b 0%, #38bdf8 28%, #94a3b8 62%, #475569 85%, #1e293b 100%);
+  background: linear-gradient(to right, #ea580c 0%, #f59e0b 28%, #94a3b8 62%, #64748b 85%, #475569 100%);
   pointer-events: none;
   z-index: 1;
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.45);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.2);
 }
 
 .cloud-slider {
@@ -2691,18 +2955,18 @@ input:focus, select:focus {
   height: 54px;
   padding: 0;
   border-radius: 10px;
-  border: 2px solid rgba(255, 255, 255, 0.78);
-  background: #0f172a;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  background: #e2e8f0;
   overflow: hidden;
   cursor: pointer;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.22);
   transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
 .layers-primary-btn:hover {
-  border-color: #38bdf8;
+  border-color: var(--accent-sun);
   transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.28);
 }
 
 .layers-primary-thumb {

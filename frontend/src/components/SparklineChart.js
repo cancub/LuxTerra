@@ -31,7 +31,7 @@ export class SparklineChart {
     this.element.style.gap = '4px';
     this.element.style.padding = '0 0 8px 0';
     this.element.style.marginBottom = '6px';
-    this.element.style.borderBottom = '1px solid rgba(255, 255, 255, 0.08)';
+    this.element.style.borderBottom = '1px solid rgba(15, 23, 42, 0.08)';
 
     this.element.innerHTML = `
       <!-- Collapsible Card Header -->
@@ -42,7 +42,7 @@ export class SparklineChart {
           </svg>
           <span style="text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); font-size: 0.70rem;">24-Hour Power Curve</span>
         </span>
-        <button class="curve-collapse-btn" title="Toggle 24-Hour Power Curve" style="background: rgba(255, 255, 255, 0.08); border: 1px solid var(--border-card); border-radius: 4px; color: var(--text-primary); cursor: pointer; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0;">
+        <button class="curve-collapse-btn" title="Toggle 24-Hour Power Curve" style="background: rgba(15, 23, 42, 0.06); border: 1px solid var(--border-card); border-radius: 4px; color: var(--text-primary); cursor: pointer; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0;">
           <svg class="curve-chevron-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition: transform 0.2s ease;">
             <polyline points="18 15 12 9 6 15"></polyline>
           </svg>
@@ -55,44 +55,44 @@ export class SparklineChart {
           <svg class="sparkline-svg" viewBox="0 0 ${this.width} ${this.height}" style="width: 100%; height: ${this.height}px; display: block; overflow: visible;">
             <defs>
               <linearGradient id="powerGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55" />
-                <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.05" />
+                <stop offset="0%" stop-color="#0284c7" stop-opacity="0.45" />
+                <stop offset="100%" stop-color="#0284c7" stop-opacity="0.04" />
               </linearGradient>
               <linearGradient id="canopyLossGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#10b981" stop-opacity="0.32" />
-                <stop offset="100%" stop-color="#10b981" stop-opacity="0.08" />
+                <stop offset="0%" stop-color="#059669" stop-opacity="0.28" />
+                <stop offset="100%" stop-color="#059669" stop-opacity="0.06" />
               </linearGradient>
             </defs>
 
             <!-- Baseline -->
-            <line x1="0" y1="${this.height - 4}" x2="${this.width}" y2="${this.height - 4}" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
+            <line x1="0" y1="${this.height - 4}" x2="${this.width}" y2="${this.height - 4}" stroke="rgba(15, 23, 42, 0.14)" stroke-width="1" />
 
             <!-- Tree Canopy Shading Loss Area (between Potential and Actual) -->
             <polygon class="canopy-loss-area" points="" fill="url(#canopyLossGradient)" style="display: none;" />
 
             <!-- Clear-Sky Potential Curve (Dashed Amber Reference) -->
-            <polyline class="potential-line" points="" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="3,2" stroke-opacity="0.65" style="display: none;" />
+            <polyline class="potential-line" points="" fill="none" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="3,2" stroke-opacity="0.7" style="display: none;" />
 
             <!-- Actual / Clear-Sky Envelope Area -->
             <polygon class="chart-area" points="" fill="url(#powerGradient)" />
 
             <!-- 100% Clear-Sky Reference Curve (Dotted Blue when clouded) -->
-            <polyline class="clear-sky-line" points="" fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="3,2" stroke-opacity="0.75" style="display: none;" />
+            <polyline class="clear-sky-line" points="" fill="none" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="3,2" stroke-opacity="0.7" style="display: none;" />
 
             <!-- Actual Generated Power Line -->
-            <polyline class="chart-line" points="" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <polyline class="chart-line" points="" fill="none" stroke="#0284c7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
 
             <!-- Playhead Vertical Drop Line (linking potential to actual) -->
-            <line class="playhead-drop-line" x1="0" y1="0" x2="0" y2="0" stroke="#10b981" stroke-width="1.5" stroke-dasharray="2,2" style="display: none;" />
+            <line class="playhead-drop-line" x1="0" y1="0" x2="0" y2="0" stroke="#059669" stroke-width="1.5" stroke-dasharray="2,2" style="display: none;" />
 
             <!-- Playhead Line -->
-            <line class="playhead-line" x1="0" y1="0" x2="0" y2="${this.height}" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="2,2" style="display: none;" />
+            <line class="playhead-line" x1="0" y1="0" x2="0" y2="${this.height}" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="2,2" style="display: none;" />
 
             <!-- Playhead Potential Dot -->
-            <circle class="playhead-potential-dot" cx="0" cy="0" r="2.5" fill="#f59e0b" stroke="#ffffff" stroke-width="1" style="display: none;" />
+            <circle class="playhead-potential-dot" cx="0" cy="0" r="2.5" fill="#ea580c" stroke="#ffffff" stroke-width="1" style="display: none;" />
 
             <!-- Playhead Actual Dot -->
-            <circle class="playhead-dot" cx="0" cy="0" r="3.5" fill="#38bdf8" stroke="#ffffff" stroke-width="1.5" style="display: none;" />
+            <circle class="playhead-dot" cx="0" cy="0" r="3.5" fill="#0284c7" stroke="#ffffff" stroke-width="1.5" style="display: none;" />
           </svg>
 
         </div>
