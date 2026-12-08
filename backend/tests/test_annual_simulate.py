@@ -173,6 +173,12 @@ def test_annual_simulation_unshaded_calibration_and_options():
     assert res_trees.annual_canopy_loss_kwh > 0.0
     assert res_trees.annual_shade_loss_pct > res_fixed_nat.annual_shade_loss_pct
 
+    # Conifer forest cover retains winter shade -> lower winter yield than hardwood cover
+    res_conifer = orch_trees.run_annual_simulation(req_fixed_nat.model_copy(update={"forest_cover_type": "conifer"}))
+    res_hardwood = orch_trees.run_annual_simulation(req_fixed_nat.model_copy(update={"forest_cover_type": "hardwood"}))
+    assert res_conifer.monthly[0].canopy_transmittance < res_hardwood.monthly[0].canopy_transmittance
+    assert res_conifer.annual_energy_kwh < res_hardwood.annual_energy_kwh
+
 
 @pytest.mark.asyncio
 async def test_api_simulate_annual_montreal_cached_tile():

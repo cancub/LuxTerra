@@ -1,22 +1,27 @@
 /**
  * CostEstimatorPanel Component
  * Interactive Quebec solar cost estimator with:
- * - Draggable "Home / Tie-In" pin on MapLibre & dashed trench route visualization
- * - Live Government of Quebec open-data checks (MELCCFP wetlands, MRNF GRHQ streams, bedrock/snow zone)
- * - CEC voltage-drop wire sizing, tree-clearing cost from Removed canopy polygons,
- *   Hydro-Québec LogisVert grant, GST+QST, and Rate D payback estimate.
+ * - Draggable "Home / Tie-In" pin, auto-detect from Geology override, and user-routable trench waypoints
+ * - Live Government of Quebec open-data checks (MELCCFP wetlands, MRNF GRHQ streams, MRNF surficial deposits & forest cover)
+ * - Direct spatial conflict warnings + Infolot (MRNF) Cadastre verification link
+ * - Stage 3: 12-month HRDEM LiDAR climatology yield (with conifer/hardwood winter phenology),
+ *   monthly solar-vs-demand SVG chart, CEC voltage-drop wire sizing, LogisVert grant, GST+QST, and 25-year Rate D ROI.
  */
 
 import maplibregl from 'maplibre-gl';
 import {
   DEFAULT_COST_CONFIG,
+  computePolygonCentroid,
   computeTrenchRoutes,
   estimateSystemCost
 } from '../utils/costEstimator.js';
+import { computeDistanceMeters } from '../utils/geometry.js';
 import { fetchSiteConstraints, runAnnualSimulation } from '../services/api.js';
 
 const COST_CONFIG_STORAGE_KEY = 'luxterra_cost_config_v1';
 const HOME_POINT_STORAGE_KEY = 'luxterra_home_point_v1';
+const TRENCH_WAYPOINTS_STORAGE_KEY = 'luxterra_trench_waypoints_v1';
+const MAX_HOME_DISTANCE_M = 2000; // Guard against stale cross-town Home pins
 
 const TRENCH_SOURCE_ID = 'luxterra-trench-source';
 const TRENCH_LAYER_ID = 'luxterra-trench-line';
@@ -27,10 +32,49 @@ const STREAMS_SOURCE_ID = 'luxterra-streams-source';
 const STREAMS_BUFFER_LAYER_ID = 'luxterra-streams-buffer';
 const STREAMS_LINE_LAYER_ID = 'luxterra-streams-line';
 
+function escapeHtml(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function formatCad(amount) {
   const n = Math.round(Number(amount) || 0);
   const sign = n < 0 ? '-' : '';
   return `${sign}$${Math.abs(n).toLocaleString('en-CA')}`;
+}
+
+function hashPolygonsSignature(polys) {
+  if (!Array.isArray(polys) || polys.length === 0) return '';
+  return polys
+    .map((ring) => {
+      if (!Array.isArray(ring)) return '';
+      return ring.map((pt) => `${Number(pt[0]).toFixed(5)},${Number(pt[1]).toFixed(5)}`).join(';');
+    })
+    .join('|');
+}
+
+function hashOverridesSignature(overrides) {
+  if (!Array.isArray(overrides) || overrides.length === 0) return '';
+  return overrides
+    .map((ov) => {
+      if (Array.isArray(ov?.polygon)) {
+        return `${ov.type}:${ov.polygon.map((pt) => `${Number(pt[0]).toFixed(5)},${Number(pt[1]).toFixed(5)}`).join(';')}`;
+      }
+      if (Array.isArray(ov?.center)) {
+        return `${ov.type}:${Number(ov.center[0]).toFixed(5)},${Number(ov.center[1]).toFixed(5)},${Number(ov.radius_m || 0).toFixed(1)}`;
+      }
+      return String(ov?.type || '');
+    })
+    .join('|');
+}
+
+function hashPointsSignature(points) {
+  if (!Array.isArray(points) || points.length === 0) return '';
+  return points.map((pt) => `${Number(pt[0]).toFixed(5)},${Number(pt[1]).toFixed(5)}`).join(';');
 }
 
 export class CostEstimatorPanel {
@@ -38,11 +82,14 @@ export class CostEstimatorPanel {
     this.map = map;
     this.showToast = options.showToast || (() => {});
     this.onCostUpdated = options.onCostUpdated || (() => {});
+    this.onSiteLayoutChanged = options.onSiteLayoutChanged || (() => {});
 
     this.config = this._loadConfig();
     this.homePoint = this._loadHomePoint();
+    this.trenchWaypoints = this._loadTrenchWaypoints();
     this.isOpen = false;
     this.isPickingHome = false;
+    this.isPickingWaypoint = false;
     this.showAdvancedRates = false;
     this.showConstraintsOverlay = true;
 
@@ -73,15 +120,43 @@ export class CostEstimatorPanel {
     this._annualCache = new Map();
 
     this.homeMarker = null;
+    this.waypointMarkers = [];
     this.latestEstimate = null;
 
-    this._onMapClickPickHome = this._onMapClickPickHome.bind(this);
+    this._onMapClickPick = this._onMapClickPick.bind(this);
     this._onKeyDown = this._onKeyDown.bind(this);
+    this._onStyleData = this._onStyleData.bind(this);
 
     this.renderShell();
     this._bindEvents();
     this._ensureMapLayers();
     this._syncHomeMarkerAndTrench();
+  }
+
+  getPerViewState() {
+    return {
+      homePoint: this.homePoint ? [...this.homePoint] : null,
+      trenchWaypoints: this.trenchWaypoints.map((pt) => [...pt])
+    };
+  }
+
+  applyViewState({ homePoint = null, trenchWaypoints = [] } = {}) {
+    this.homePoint = (Array.isArray(homePoint) && homePoint.length >= 2 && Number.isFinite(homePoint[0]) && Number.isFinite(homePoint[1]))
+      ? [Number(homePoint[0]), Number(homePoint[1])]
+      : null;
+    this.trenchWaypoints = Array.isArray(trenchWaypoints)
+      ? trenchWaypoints
+          .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+          .map((pt) => [Number(pt[0]), Number(pt[1])])
+      : [];
+    this._saveHomePoint();
+    this._saveTrenchWaypoints();
+    this._lastConstraintsKey = null;
+    this._syncHomeMarkerAndTrench();
+    if (this.isOpen) {
+      this._refreshConstraintsIfNeeded(true);
+    }
+    this.recomputeAndRender();
   }
 
   _loadConfig() {
@@ -131,6 +206,35 @@ export class CostEstimatorPanel {
     } catch (_) {}
   }
 
+  _loadTrenchWaypoints() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        const raw = localStorage.getItem(TRENCH_WAYPOINTS_STORAGE_KEY);
+        if (raw) {
+          const pts = JSON.parse(raw);
+          if (Array.isArray(pts)) {
+            return pts
+              .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+              .map((pt) => [Number(pt[0]), Number(pt[1])]);
+          }
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  _saveTrenchWaypoints() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        if (this.trenchWaypoints.length > 0) {
+          localStorage.setItem(TRENCH_WAYPOINTS_STORAGE_KEY, JSON.stringify(this.trenchWaypoints));
+        } else {
+          localStorage.removeItem(TRENCH_WAYPOINTS_STORAGE_KEY);
+        }
+      }
+    } catch (_) {}
+  }
+
   renderShell() {
     this.el = document.createElement('div');
     this.el.id = 'cost-estimator-panel';
@@ -166,12 +270,19 @@ export class CostEstimatorPanel {
   _bindEvents() {
     this.closeBtn.addEventListener('click', () => this.close());
     window.addEventListener('keydown', this._onKeyDown);
+    if (this.map && typeof this.map.on === 'function') {
+      this.map.on('styledata', this._onStyleData);
+    }
+  }
+
+  _onStyleData() {
+    this._ensureMapLayers();
   }
 
   _onKeyDown(e) {
     if (e.key === 'Escape') {
-      if (this.isPickingHome) {
-        this.stopPickingHome();
+      if (this.isPickingHome || this.isPickingWaypoint) {
+        this.stopPickingMode();
       } else if (this.isOpen) {
         this.close();
       }
@@ -181,6 +292,7 @@ export class CostEstimatorPanel {
   open() {
     this.isOpen = true;
     this.el.classList.remove('hidden');
+    this._enforceHomeProximityGuard();
     this._syncHomeMarkerAndTrench();
     this._updateConstraintsGeoJSON();
     this._refreshConstraintsIfNeeded();
@@ -190,7 +302,7 @@ export class CostEstimatorPanel {
 
   close() {
     this.isOpen = false;
-    this.stopPickingHome();
+    this.stopPickingMode();
     this.el.classList.add('hidden');
     this._updateConstraintsGeoJSON();
   }
@@ -200,10 +312,52 @@ export class CostEstimatorPanel {
     else this.open();
   }
 
+  _enforceHomeProximityGuard() {
+    if (!this.homePoint) return;
+    let refPt = null;
+    if (Array.isArray(this.context.panelPolygons) && this.context.panelPolygons.length > 0) {
+      refPt = computePolygonCentroid(this.context.panelPolygons[0]);
+    } else if (Array.isArray(this.context.bbox) && this.context.bbox.length >= 4) {
+      refPt = [
+        (this.context.bbox[0] + this.context.bbox[2]) / 2,
+        (this.context.bbox[1] + this.context.bbox[3]) / 2
+      ];
+    }
+    if (!refPt) return;
+
+    const dist = computeDistanceMeters(this.homePoint[0], this.homePoint[1], refPt[0], refPt[1]);
+    if (dist > MAX_HOME_DISTANCE_M) {
+      this.homePoint = null;
+      this.trenchWaypoints = [];
+      this._saveHomePoint();
+      this._saveTrenchWaypoints();
+      this._lastConstraintsKey = null;
+      this._syncHomeMarkerAndTrench();
+      this.showToast('Cleared previous Home pin (>2 km from current site). Place a new pin for this lot.', 'info', 4000);
+    }
+  }
+
   setSimulationContext(nextContext = {}) {
     this.context = { ...this.context, ...nextContext };
+
+    const hasSystem = Boolean(this.context.installedDcKw > 0 && Array.isArray(this.context.bbox) && this.context.bbox.length >= 4);
+    if (!hasSystem) {
+      if (this._constraintsAbort) this._constraintsAbort.abort();
+      if (this._annualAbort) this._annualAbort.abort();
+      this.siteConstraints = null;
+      this.annualSimulation = null;
+      this.annualError = null;
+      this.isLoadingConstraints = false;
+      this.isLoadingAnnual = false;
+      this._lastConstraintsKey = null;
+      this._lastAnnualKey = null;
+      this._updateConstraintsGeoJSON();
+    } else {
+      this._enforceHomeProximityGuard();
+    }
+
     this._syncHomeMarkerAndTrench();
-    if (this.isOpen) {
+    if (this.isOpen && hasSystem) {
       this._refreshConstraintsIfNeeded();
       this._refreshAnnualIfNeeded();
     }
@@ -215,42 +369,108 @@ export class CostEstimatorPanel {
       this.homePoint = [Number(point[0]), Number(point[1])];
     } else {
       this.homePoint = null;
+      this.trenchWaypoints = [];
+      this._saveTrenchWaypoints();
     }
     this._saveHomePoint();
     this._syncHomeMarkerAndTrench();
-    this._refreshConstraintsIfNeeded(true);
+    this.onSiteLayoutChanged(this.getPerViewState());
+    if (this.isOpen) {
+      this._refreshConstraintsIfNeeded(true);
+    } else {
+      this._lastConstraintsKey = null;
+    }
     this.recomputeAndRender();
+  }
+
+  setTrenchWaypoints(points) {
+    this.trenchWaypoints = Array.isArray(points)
+      ? points
+          .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+          .map((pt) => [Number(pt[0]), Number(pt[1])])
+      : [];
+    this._saveTrenchWaypoints();
+    this._syncHomeMarkerAndTrench();
+    this.onSiteLayoutChanged(this.getPerViewState());
+    if (this.isOpen) {
+      this._refreshConstraintsIfNeeded(true);
+    } else {
+      this._lastConstraintsKey = null;
+    }
+    this.recomputeAndRender();
+  }
+
+  _findAutoDetectHomePoint() {
+    const geoOverrides = (this.context.shadeOverrides || [])
+      .filter((ov) => ov?.type === 'to_geology');
+    for (const ov of geoOverrides) {
+      if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+        const c = computePolygonCentroid(ov.polygon);
+        if (c) return c;
+      } else if (Array.isArray(ov.center) && ov.center.length >= 2) {
+        return [Number(ov.center[0]), Number(ov.center[1])];
+      }
+    }
+    return null;
   }
 
   startPickingHome() {
     if (this.isPickingHome) {
-      this.stopPickingHome();
+      this.stopPickingMode();
       return;
     }
+    this.stopPickingMode(false);
     this.isPickingHome = true;
     if (this.map?.getCanvas) {
       this.map.getCanvas().style.cursor = 'crosshair';
     }
-    this.map.on('click', this._onMapClickPickHome);
+    this.map.on('click', this._onMapClickPick);
     this.showToast('Click the map to place your Home / electrical tie-in point (Esc to cancel)', 'info', 4000);
     this.recomputeAndRender();
   }
 
-  stopPickingHome() {
-    if (!this.isPickingHome) return;
-    this.isPickingHome = false;
-    if (this.map?.getCanvas) {
-      this.map.getCanvas().style.cursor = '';
+  startPickingWaypoint() {
+    if (!this.homePoint) {
+      this.showToast('Place your Home pin first before adding trench bends.', 'info', 3000);
+      return;
     }
-    this.map.off('click', this._onMapClickPickHome);
+    if (this.isPickingWaypoint) {
+      this.stopPickingMode();
+      return;
+    }
+    this.stopPickingMode(false);
+    this.isPickingWaypoint = true;
+    if (this.map?.getCanvas) {
+      this.map.getCanvas().style.cursor = 'crosshair';
+    }
+    this.map.on('click', this._onMapClickPick);
+    this.showToast('Click the map to add a trench bend around obstacles (Esc to cancel)', 'info', 4000);
     this.recomputeAndRender();
   }
 
-  _onMapClickPickHome(e) {
-    if (!this.isPickingHome || !e?.lngLat) return;
-    this.stopPickingHome();
-    this.setHomePoint([e.lngLat.lng, e.lngLat.lat]);
-    this.showToast('Home tie-in pin placed — drag pin anytime to adjust trench route', 'success', 3500);
+  stopPickingMode(render = true) {
+    if (!this.isPickingHome && !this.isPickingWaypoint) return;
+    this.isPickingHome = false;
+    this.isPickingWaypoint = false;
+    if (this.map?.getCanvas) {
+      this.map.getCanvas().style.cursor = '';
+    }
+    this.map.off('click', this._onMapClickPick);
+    if (render) this.recomputeAndRender();
+  }
+
+  _onMapClickPick(e) {
+    if (!e?.lngLat) return;
+    const pt = [e.lngLat.lng, e.lngLat.lat];
+    if (this.isPickingHome) {
+      this.stopPickingMode(false);
+      this.setHomePoint(pt);
+      this.showToast('Home tie-in pin placed — drag anytime or add trench bends to route around obstacles', 'success', 3500);
+    } else if (this.isPickingWaypoint) {
+      this.stopPickingMode(false);
+      this.setTrenchWaypoints([...this.trenchWaypoints, pt]);
+      this.showToast('Trench bend added — drag dot to refine, right-click dot to remove', 'success', 3500);
+    }
   }
 
   _ensureMapLayers() {
@@ -352,7 +572,12 @@ export class CostEstimatorPanel {
     const src = this.map.getSource(TRENCH_SOURCE_ID);
     if (!src) return;
 
-    const routes = computeTrenchRoutes(this.homePoint, this.context.panelPolygons, this.config.trenchTopology);
+    const routes = computeTrenchRoutes(
+      this.homePoint,
+      this.context.panelPolygons,
+      this.config.trenchTopology,
+      this.trenchWaypoints
+    );
     const features = routes.segments.map((seg, idx) => ({
       type: 'Feature',
       id: idx + 1,
@@ -364,6 +589,15 @@ export class CostEstimatorPanel {
     }));
 
     src.setData({ type: 'FeatureCollection', features });
+    return routes;
+  }
+
+  _updateLiveDragBadge(routes) {
+    if (!this.isOpen || !this.bodyEl || !routes) return;
+    const badge = this.bodyEl.querySelector('.cost-trench-badge');
+    if (badge) {
+      badge.textContent = `${Math.round(routes.totalMeters)} m (dragging...)`;
+    }
   }
 
   _updateConstraintsGeoJSON() {
@@ -379,6 +613,41 @@ export class CostEstimatorPanel {
     if (sSrc) {
       sSrc.setData(show && this.siteConstraints?.hydrography?.geojson ? this.siteConstraints.hydrography.geojson : empty);
     }
+  }
+
+  _syncWaypointMarkers() {
+    for (const m of this.waypointMarkers) {
+      m.remove();
+    }
+    this.waypointMarkers = [];
+    if (!this.map || !this.homePoint || this.trenchWaypoints.length === 0) return;
+
+    this.trenchWaypoints.forEach((pt, idx) => {
+      const dotEl = document.createElement('div');
+      dotEl.className = 'trench-waypoint-marker';
+      dotEl.title = `Trench bend #${idx + 1} (drag to move, right-click to remove)`;
+      dotEl.addEventListener('contextmenu', (ev) => {
+        ev.preventDefault();
+        const next = this.trenchWaypoints.filter((_, i) => i !== idx);
+        this.setTrenchWaypoints(next);
+      });
+      const marker = new maplibregl.Marker({ element: dotEl, draggable: true })
+        .setLngLat(pt)
+        .addTo(this.map);
+
+      marker.on('drag', () => {
+        const ll = marker.getLngLat();
+        this.trenchWaypoints[idx] = [ll.lng, ll.lat];
+        const routes = this._updateTrenchGeoJSON();
+        this._updateLiveDragBadge(routes);
+      });
+      marker.on('dragend', () => {
+        const ll = marker.getLngLat();
+        const next = this.trenchWaypoints.map((w, i) => (i === idx ? [ll.lng, ll.lat] : w));
+        this.setTrenchWaypoints(next);
+      });
+      this.waypointMarkers.push(marker);
+    });
   }
 
   _syncHomeMarkerAndTrench() {
@@ -403,8 +672,8 @@ export class CostEstimatorPanel {
         this.homeMarker.on('drag', () => {
           const ll = this.homeMarker.getLngLat();
           this.homePoint = [ll.lng, ll.lat];
-          this._updateTrenchGeoJSON();
-          this.recomputeAndRender();
+          const routes = this._updateTrenchGeoJSON();
+          this._updateLiveDragBadge(routes);
         });
         this.homeMarker.on('dragend', () => {
           const ll = this.homeMarker.getLngLat();
@@ -418,6 +687,7 @@ export class CostEstimatorPanel {
       this.homeMarker = null;
     }
 
+    this._syncWaypointMarkers();
     this._ensureMapLayers();
     this._updateTrenchGeoJSON();
   }
@@ -428,10 +698,14 @@ export class CostEstimatorPanel {
     const clearingPolygons = (this.context.shadeOverrides || [])
       .filter((ov) => ov?.type === 'remove_canopy' && Array.isArray(ov.polygon) && ov.polygon.length >= 3)
       .map((ov) => ov.polygon);
+    const panelPolygons = Array.isArray(this.context.panelPolygons) ? this.context.panelPolygons : [];
+
     const key = JSON.stringify({
-      bbox: bbox.map((v) => Number(v).toFixed(4)),
-      home: this.homePoint ? this.homePoint.map((v) => Number(v).toFixed(4)) : null,
-      clearingCount: clearingPolygons.length
+      bbox: bbox.map((v) => Number(v).toFixed(5)),
+      home: this.homePoint ? this.homePoint.map((v) => Number(v).toFixed(5)) : null,
+      waypoints: hashPointsSignature(this.trenchWaypoints),
+      panels: hashPolygonsSignature(panelPolygons),
+      clearing: hashPolygonsSignature(clearingPolygons)
     });
     if (!force && key === this._lastConstraintsKey) return;
     this._lastConstraintsKey = key;
@@ -439,27 +713,41 @@ export class CostEstimatorPanel {
     if (this._constraintsAbort) {
       this._constraintsAbort.abort();
     }
-    this._constraintsAbort = new AbortController();
+    const ctrl = new AbortController();
+    this._constraintsAbort = ctrl;
     this.isLoadingConstraints = true;
     this.recomputeAndRender();
+
+    const prevCover = this.siteConstraints?.ecoforestry?.cover_code || null;
 
     try {
       const data = await fetchSiteConstraints(
         {
           bbox,
           home_point: this.homePoint || undefined,
-          panel_polygons: this.context.panelPolygons?.length ? this.context.panelPolygons : undefined,
+          trench_waypoints: this.trenchWaypoints.length ? this.trenchWaypoints : undefined,
+          panel_polygons: panelPolygons.length ? panelPolygons : undefined,
           clearing_polygons: clearingPolygons.length ? clearingPolygons : undefined
         },
-        this._constraintsAbort.signal
+        ctrl.signal
       );
+      if (this._constraintsAbort !== ctrl) return;
       this.siteConstraints = data;
       this._updateConstraintsGeoJSON();
+
+      // If MRNF Carte écoforestière resolved a new cover_code (e.g. 'conifer' vs 'hardwood'),
+      // refresh the 12-month simulation so winter canopy phenology reflects the real forest stand!
+      const nextCover = data?.ecoforestry?.cover_code || null;
+      if (nextCover && nextCover !== prevCover && this.isOpen) {
+        this._refreshAnnualIfNeeded();
+      }
     } catch (err) {
       if (err?.name === 'AbortError') return;
     } finally {
-      this.isLoadingConstraints = false;
-      this.recomputeAndRender();
+      if (this._constraintsAbort === ctrl) {
+        this.isLoadingConstraints = false;
+        this.recomputeAndRender();
+      }
     }
   }
 
@@ -477,19 +765,19 @@ export class CostEstimatorPanel {
       type: ov.type,
       ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m })
     }));
+    const forestCoverType = this.siteConstraints?.ecoforestry?.cover_code || null;
 
     const key = JSON.stringify({
       bbox: solarBbox.map((v) => Number(v).toFixed(5)),
-      polys: panelPolygons.map((r) => r.length),
-      polySig: panelPolygons.map((r) => r[0] ? `${Number(r[0][0]).toFixed(5)},${Number(r[0][1]).toFixed(5)}` : ''),
+      polys: hashPolygonsSignature(panelPolygons),
       mode: this.context.deploymentMode,
       eff: pv.moduleEfficiency ?? null,
       derate: pv.systemDerate ?? null,
       gcr: pv.gcr ?? null,
       canopy: pv.includeTreeCanopy ?? true,
       canopyMode: pv.canopyMode || 'seasonal',
-      overridesCount: overrides.length,
-      overridesSig: overrides.map((o) => `${o.type}:${o.polygon?.length || o.radius_m || 0}`),
+      forestCover: forestCoverType,
+      overrides: hashOverridesSignature(overrides),
       tiltStrategy: this.config.tiltStrategy,
       snowLossMode: this.config.snowLossMode
     });
@@ -510,7 +798,8 @@ export class CostEstimatorPanel {
     if (this._annualAbort) {
       this._annualAbort.abort();
     }
-    this._annualAbort = new AbortController();
+    const ctrl = new AbortController();
+    this._annualAbort = ctrl;
     this.isLoadingAnnual = true;
     this.annualError = null;
     this.recomputeAndRender();
@@ -535,9 +824,11 @@ export class CostEstimatorPanel {
         canopy_mode: pv.canopyMode || 'seasonal',
         shade_overrides: overrides,
         tilt_strategy: this.config.tiltStrategy || 'fixed_annual',
-        snow_loss_mode: this.config.snowLossMode || 'natural'
+        snow_loss_mode: this.config.snowLossMode || 'natural',
+        forest_cover_type: forestCoverType || undefined
       };
-      const data = await runAnnualSimulation(payload, this._annualAbort.signal);
+      const data = await runAnnualSimulation(payload, ctrl.signal);
+      if (this._annualAbort !== ctrl) return;
       this.annualSimulation = data;
       this._annualCache.set(key, data);
       if (this._annualCache.size > 16) {
@@ -547,10 +838,14 @@ export class CostEstimatorPanel {
       this.annualError = null;
     } catch (err) {
       if (err?.name === 'AbortError') return;
-      this.annualError = err?.message || 'Unable to compute 12-month yield';
+      if (this._annualAbort === ctrl) {
+        this.annualError = err?.message || 'Unable to compute 12-month yield';
+      }
     } finally {
-      this.isLoadingAnnual = false;
-      this.recomputeAndRender();
+      if (this._annualAbort === ctrl) {
+        this.isLoadingAnnual = false;
+        this.recomputeAndRender();
+      }
     }
   }
 
@@ -558,6 +853,7 @@ export class CostEstimatorPanel {
     this.latestEstimate = estimateSystemCost({
       ...this.context,
       homePoint: this.homePoint,
+      trenchWaypoints: this.trenchWaypoints,
       siteConstraints: this.siteConstraints,
       annualSimulation: this.annualSimulation,
       config: this.config
@@ -565,7 +861,11 @@ export class CostEstimatorPanel {
 
     this.onCostUpdated(this.latestEstimate);
     if (!this.isOpen) return;
+    const prevScroll = this.bodyEl ? this.bodyEl.scrollTop : 0;
     this._renderBody(this.latestEstimate);
+    if (this.bodyEl) {
+      this.bodyEl.scrollTop = prevScroll;
+    }
   }
 
   _updateConfig(patch) {
@@ -608,12 +908,14 @@ export class CostEstimatorPanel {
       const x = cx - barW / 2;
       const y = padT + plotH - barH;
       const netSign = m.netKwh >= 0 ? '+' : '';
-      const tip = `${m.label}: ${m.solarKwh.toLocaleString()} kWh solar vs ${m.loadKwh.toLocaleString()} kWh est. QC load (${netSign}${m.netKwh.toLocaleString()} kWh) · ${m.shadeLossPct.toFixed(0)}% shade · ${m.snowLossPct.toFixed(0)}% snow · ${m.tiltDeg}° tilt`;
+      const tip = escapeHtml(
+        `${m.label}: ${m.solarKwh.toLocaleString()} kWh solar vs ${m.loadKwh.toLocaleString()} kWh est. QC load (${netSign}${m.netKwh.toLocaleString()} kWh) · ${m.shadeLossPct.toFixed(0)}% shade · ${m.snowLossPct.toFixed(0)}% snow · ${m.tiltDeg}° tilt`
+      );
       return `
         <g class="cost-chart-bar-group">
           <title>${tip}</title>
           <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" class="cost-chart-bar" />
-          <text x="${cx.toFixed(1)}" y="${(height - 4).toFixed(1)}" text-anchor="middle" class="cost-chart-label">${m.label.slice(0, 1)}</text>
+          <text x="${cx.toFixed(1)}" y="${(height - 4).toFixed(1)}" text-anchor="middle" class="cost-chart-label">${escapeHtml(m.label.slice(0, 1))}</text>
         </g>
       `;
     }).join('');
@@ -627,7 +929,8 @@ export class CostEstimatorPanel {
     const loadDots = months.map((m, i) => {
       const cx = padL + i * slotW + slotW / 2;
       const ly = padT + plotH - (m.loadKwh / maxVal) * plotH;
-      return `<circle cx="${cx.toFixed(1)}" cy="${ly.toFixed(1)}" r="2.3" class="cost-chart-load-dot"><title>${m.label} Est. Usage: ${m.loadKwh.toLocaleString()} kWh</title></circle>`;
+      const dotTip = escapeHtml(`${m.label} Est. Usage: ${m.loadKwh.toLocaleString()} kWh`);
+      return `<circle cx="${cx.toFixed(1)}" cy="${ly.toFixed(1)}" r="2.3" class="cost-chart-load-dot"><title>${dotTip}</title></circle>`;
     }).join('');
 
     return `
@@ -649,6 +952,7 @@ export class CostEstimatorPanel {
     const hydro = this.siteConstraints?.hydrography || null;
     const terrain = this.siteConstraints?.terrain || null;
     const cfg = this.config;
+    const autoHomeCandidate = !this.homePoint ? this._findAutoDetectHomePoint() : null;
 
     const foundationLabels = {
       helical_piles: 'Helical Piles',
@@ -665,21 +969,42 @@ export class CostEstimatorPanel {
     const rackingSub = est.arrayAvgSlopeDeg > 0
       ? `${est.snowLoadKpa.toFixed(1)} kPa snow · ${est.arrayAvgSlopeDeg.toFixed(1)}° slope`
       : `${est.snowLoadKpa.toFixed(1)} kPa snow load`;
+    const bendNote = this.trenchWaypoints.length > 0 ? `, ${this.trenchWaypoints.length} bend${this.trenchWaypoints.length > 1 ? 's' : ''}` : '';
 
     const rows = [
       ['Solar Modules', `${this.context.panelCount} panels · ${this.context.installedDcKw.toFixed(1)} kWp`, est.breakdown.modules],
-      ['Inverters & BOS', `${this.context.acCapacityKw.toFixed(1)} kW AC`, est.breakdown.inverters],
+      ['Inverters & BOS', `${this.context.acCapacityKw.toFixed(1)} kW AC (nominal)`, est.breakdown.inverters],
       ['Snow-Rated Racking', rackingSub, est.breakdown.racking],
       ...(est.breakdown.foundations > 0 ? [['Foundations', foundationLabels[est.resolvedFoundation] || est.resolvedFoundation, est.breakdown.foundations]] : []),
       ...(est.breakdown.battery > 0 ? [['Off-Grid Battery Bank', `${cfg.batteryKwh} kWh LiFePO₄`, est.breakdown.battery]] : []),
       ...(est.clearingAreaM2 > 0 ? [['Tree Clearing (Removed)', clearingSub, est.breakdown.treeClearing]] : []),
       ...(est.trenchMeters > 0 ? [
-        ['Trenching & Conduit', `${Math.round(est.trenchMeters)} m 3D (${cfg.trenchTopology}${elevDeltaStr})`, est.breakdown.trenching],
+        ['Trenching & Conduit', `${Math.round(est.trenchMeters)} m 3D (${cfg.trenchTopology}${bendNote}${elevDeltaStr})`, est.breakdown.trenching],
         ['Feeder Wire & Combiner', `${est.feederSizing.gaugeLabel} · ${est.feederSizing.voltageV}V (${est.feederSizing.actualDropPct}% drop)`, est.breakdown.feederWire]
       ] : []),
       ...(est.breakdown.serviceUpgrade > 0 ? [['Service Panel Upgrade', est.resolvedServiceUpgrade.toUpperCase(), est.breakdown.serviceUpgrade]] : []),
       ['Labour, CMEQ & Permits', `${cfg.softCostPct}% soft costs`, est.breakdown.softCosts]
     ];
+
+    const geoPillText = eco?.available && eco?.deposit_code
+      ? `MRNF ${eco.deposit_code} (${geo?.bedrock_risk || 'low'} rock${eco.trench_deposit_code && eco.trench_deposit_code !== eco.deposit_code ? ` · trench ${eco.trench_deposit_code}` : ''})`
+      : (geo ? `${geo.zone} (${geo.bedrock_risk} rock)` : 'Terrain zone pending');
+
+    const wetlandPillText = wetlands
+      ? (wetlands.available
+        ? (wetlands.detected
+          ? (wetlands.direct_conflict ? `Wetland conflict (${wetlands.conflict_targets.join(' & ')})` : `Wetland nearby (${wetlands.count})`)
+          : 'No MELCCFP wetlands')
+        : 'Wetlands API unavailable')
+      : 'Checking wetlands...';
+
+    const hydroPillText = hydro
+      ? (hydro.available
+        ? (hydro.stream_detected
+          ? (hydro.direct_conflict ? `15m stream conflict (${hydro.conflict_targets.join(' & ')})` : `GRHQ stream nearby (${hydro.count})`)
+          : 'No GRHQ streams')
+        : 'GRHQ API unavailable')
+      : 'Checking streams...';
 
     this.bodyEl.innerHTML = `
       ${!hasSystem ? `
@@ -712,7 +1037,7 @@ export class CostEstimatorPanel {
             ${this.isLoadingAnnual
               ? '<span class="cost-loading-tag">Simulating 12 months...</span>'
               : (this.annualSimulation
-                ? `<span class="cost-annual-badge">${this.annualSimulation.climate_zone}</span>`
+                ? `<span class="cost-annual-badge">${escapeHtml(this.annualSimulation.climate_zone)}</span>`
                 : `<button type="button" class="cost-retry-btn" id="cost-run-annual-btn">Run 12-Mo Sim</button>`)}
           </div>
           <div class="cost-annual-controls">
@@ -750,7 +1075,7 @@ export class CostEstimatorPanel {
               </div>
             </div>
           ` : (this.annualError ? `
-            <div class="cost-annual-note">12-month simulation unavailable (${this.annualError}). Showing regional estimate.</div>
+            <div class="cost-annual-note">12-month simulation unavailable (${escapeHtml(this.annualError)}). Showing regional estimate.</div>
           ` : `
             <div class="cost-annual-note">Computing 12-month 3D HRDEM LiDAR terrain, canopy phenology &amp; Quebec cloud/snow yield...</div>
           `)}
@@ -765,12 +1090,15 @@ export class CostEstimatorPanel {
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
               <path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9.5z"></path>
             </svg>
-            <span>${this.isPickingHome ? 'Click Map to Place...' : (this.homePoint ? 'Move Home Pin' : 'Set Home Pin')}</span>
+            <span>${this.isPickingHome ? 'Click Map...' : (this.homePoint ? 'Move Home' : 'Set Home Pin')}</span>
           </button>
+          ${autoHomeCandidate ? `<button type="button" class="btn btn-sm" id="cost-autodetect-home-btn" title="Place Home pin at your Geology-marked house">Use Geology</button>` : ''}
+          ${this.homePoint ? `<button type="button" class="btn btn-sm ${this.isPickingWaypoint ? 'active' : ''}" id="cost-add-bend-btn" title="Add a bend to route trench around wetlands or rock">${this.isPickingWaypoint ? 'Click Bend...' : '+ Bend'}</button>` : ''}
+          ${this.trenchWaypoints.length > 0 ? `<button type="button" class="btn btn-sm" id="cost-clear-bends-btn" title="Remove all trench bends">Clear Bends</button>` : ''}
           ${this.homePoint ? `<button type="button" class="btn btn-sm" id="cost-clear-home-btn" title="Remove Home pin">Clear</button>` : ''}
           <span class="cost-trench-badge">
             ${this.homePoint
-              ? `${Math.round(est.trenchMeters)} m · ${est.feederSizing.gaugeLabel}`
+              ? `${Math.round(est.trenchMeters)} m · ${escapeHtml(est.feederSizing.gaugeLabel)}`
               : 'No trench run set'}
           </span>
         </div>
@@ -796,25 +1124,28 @@ export class CostEstimatorPanel {
               : '')}
         </div>
         <div class="cost-opendata-pills">
-          <span class="cost-data-pill ${geo?.bedrock_risk === 'high' ? 'is-warn' : 'is-ok'}" title="${geo?.note || ''}">
-            🪨 ${eco?.available && eco?.deposit_code ? `MRNF ${eco.deposit_code} (${geo?.bedrock_risk} rock)` : (geo ? `${geo.zone} (${geo.bedrock_risk} rock)` : 'Terrain zone pending')}
+          <span class="cost-data-pill ${(geo?.bedrock_risk === 'high' || geo?.trench_bedrock_risk === 'high') ? 'is-warn' : 'is-ok'}" title="${escapeHtml(geo?.note || '')}">
+            🪨 ${escapeHtml(geoPillText)}
           </span>
           ${eco?.available && eco?.cover_type ? `
             <span class="cost-data-pill">
-              🌲 ${eco.cover_type}${eco.species_group ? ` · ${eco.species_group}` : ''}
+              🌲 ${escapeHtml(eco.cover_type)}${eco.species_group ? ` · ${escapeHtml(eco.species_group)}` : ''}
             </span>
           ` : ''}
           ${terrain?.dem_available ? `
             <span class="cost-data-pill ${est.arrayAvgSlopeDeg >= 12 ? 'is-warn' : 'is-ok'}">
-              ⛰️ ${est.arrayAvgSlopeDeg.toFixed(1)}° array slope${elevDeltaStr}
+              ⛰️ ${est.arrayAvgSlopeDeg.toFixed(1)}° array slope${escapeHtml(elevDeltaStr)}
             </span>
           ` : ''}
-          <span class="cost-data-pill ${wetlands?.detected ? 'is-warn' : 'is-ok'}">
-            🌿 ${wetlands ? (wetlands.available ? (wetlands.detected ? `Wetland: ${wetlands.count} zone(s)` : 'No MELCCFP wetlands') : 'Wetlands API unavailable') : 'Checking wetlands...'}
+          <span class="cost-data-pill ${wetlands?.direct_conflict ? 'is-warn' : (wetlands?.detected ? '' : 'is-ok')}">
+            🌿 ${escapeHtml(wetlandPillText)}
           </span>
-          <span class="cost-data-pill ${hydro?.stream_detected ? 'is-warn' : 'is-ok'}">
-            💧 ${hydro ? (hydro.available ? (hydro.stream_detected ? `GRHQ stream (${hydro.count})` : 'No GRHQ streams') : 'GRHQ API unavailable') : 'Checking streams...'}
+          <span class="cost-data-pill ${hydro?.direct_conflict ? 'is-warn' : (hydro?.stream_detected ? '' : 'is-ok')}">
+            💧 ${escapeHtml(hydroPillText)}
           </span>
+          <a class="cost-data-pill cost-infolot-link" href="https://appli.mern.gouv.qc.ca/infolot/" target="_blank" rel="noopener noreferrer" title="Verify official Cadastre du Québec lot boundaries & municipal setbacks on MRNF Infolot">
+            📐 Cadastre (Infolot ↗)
+          </a>
         </div>
       </div>
 
@@ -832,7 +1163,7 @@ export class CostEstimatorPanel {
           <label class="cost-field">
             <span>Foundation</span>
             <select id="cost-foundation-type">
-              <option value="auto" ${cfg.foundationType === 'auto' ? 'selected' : ''}>Auto (${foundationLabels[est.resolvedFoundation]})</option>
+              <option value="auto" ${cfg.foundationType === 'auto' ? 'selected' : ''}>Auto (${escapeHtml(foundationLabels[est.resolvedFoundation])})</option>
               <option value="helical_piles" ${cfg.foundationType === 'helical_piles' ? 'selected' : ''}>Helical Piles</option>
               <option value="concrete_piers" ${cfg.foundationType === 'concrete_piers' ? 'selected' : ''}>Concrete Piers</option>
               <option value="rock_anchors" ${cfg.foundationType === 'rock_anchors' ? 'selected' : ''}>Rock Anchors</option>
@@ -843,14 +1174,14 @@ export class CostEstimatorPanel {
             <select id="cost-feeder-combo">
               <option value="ac|aluminum" ${cfg.feederType === 'ac' && cfg.conductorMaterial === 'aluminum' ? 'selected' : ''}>AC · Aluminum</option>
               <option value="ac|copper" ${cfg.feederType === 'ac' && cfg.conductorMaterial === 'copper' ? 'selected' : ''}>AC · Copper</option>
-              <option value="dc|aluminum" ${cfg.feederType === 'dc' && cfg.conductorMaterial === 'aluminum' ? 'selected' : ''}>DC 600V · Aluminum</option>
-              <option value="dc|copper" ${cfg.feederType === 'dc' && cfg.conductorMaterial === 'copper' ? 'selected' : ''}>DC 600V · Copper</option>
+              <option value="dc|aluminum" ${cfg.feederType === 'dc' && cfg.conductorMaterial === 'aluminum' ? 'selected' : ''}>DC 600V Strings · Al</option>
+              <option value="dc|copper" ${cfg.feederType === 'dc' && cfg.conductorMaterial === 'copper' ? 'selected' : ''}>DC 600V Strings · Cu</option>
             </select>
           </label>
           <label class="cost-field">
             <span>Service Panel</span>
             <select id="cost-service-upgrade">
-              <option value="auto" ${cfg.serviceUpgrade === 'auto' ? 'selected' : ''}>Auto (${est.resolvedServiceUpgrade.toUpperCase()})</option>
+              <option value="auto" ${cfg.serviceUpgrade === 'auto' ? 'selected' : ''}>Auto (${escapeHtml(est.resolvedServiceUpgrade.toUpperCase())})</option>
               <option value="none" ${cfg.serviceUpgrade === 'none' ? 'selected' : ''}>No Upgrade</option>
               <option value="200a" ${cfg.serviceUpgrade === '200a' ? 'selected' : ''}>200A Upgrade ($4.5k)</option>
               <option value="400a" ${cfg.serviceUpgrade === '400a' ? 'selected' : ''}>400A / 3-Ph ($18.5k)</option>
@@ -887,8 +1218,8 @@ export class CostEstimatorPanel {
             ${rows.map(([label, sub, amt]) => `
               <div class="cost-row">
                 <div class="cost-row-info">
-                  <span class="cost-row-label">${label}</span>
-                  <span class="cost-row-sub">${sub}</span>
+                  <span class="cost-row-label">${escapeHtml(label)}</span>
+                  <span class="cost-row-sub">${escapeHtml(sub)}</span>
                 </div>
                 <span class="cost-row-amt">${formatCad(amt)}</span>
               </div>
@@ -923,9 +1254,9 @@ export class CostEstimatorPanel {
           <div class="cost-section-title">Site &amp; Grid Considerations</div>
           <div class="cost-alerts">
             ${est.alerts.map((a) => `
-              <div class="cost-alert is-${a.level}">
-                <strong>${a.title}</strong>
-                <span>${a.detail}</span>
+              <div class="cost-alert is-${escapeHtml(a.level)}">
+                <strong>${escapeHtml(a.title)}</strong>
+                <span>${escapeHtml(a.detail)}</span>
               </div>
             `).join('')}
           </div>
@@ -998,6 +1329,19 @@ export class CostEstimatorPanel {
     });
     this.bodyEl.querySelector('#cost-pick-home-btn')?.addEventListener('click', () => {
       this.startPickingHome();
+    });
+    this.bodyEl.querySelector('#cost-autodetect-home-btn')?.addEventListener('click', () => {
+      const pt = this._findAutoDetectHomePoint();
+      if (pt) {
+        this.setHomePoint(pt);
+        this.showToast('Home pin placed on your Geology-marked structure', 'success', 3000);
+      }
+    });
+    this.bodyEl.querySelector('#cost-add-bend-btn')?.addEventListener('click', () => {
+      this.startPickingWaypoint();
+    });
+    this.bodyEl.querySelector('#cost-clear-bends-btn')?.addEventListener('click', () => {
+      this.setTrenchWaypoints([]);
     });
     this.bodyEl.querySelector('#cost-clear-home-btn')?.addEventListener('click', () => {
       this.setHomePoint(null);

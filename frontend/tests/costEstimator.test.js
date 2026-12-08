@@ -242,3 +242,56 @@ test('Stage 3: estimateSystemCost uses 12-month simulated yield, builds monthly 
   assert.ok(est.alerts.some((a) => a.title.includes('Significant Site Shade Loss')));
 });
 
+test('Audit fixes: waypoint trench routing, 3-array MST chaining, DC multi-string sizing, and direct vs nearby conflicts', () => {
+  const home = [-74.2680, 45.7780];
+  const a1 = [[-74.2684, 45.7768], [-74.2681, 45.7768], [-74.2681, 45.7770], [-74.2684, 45.7770]];
+  const a2 = [[-74.2690, 45.7768], [-74.2687, 45.7768], [-74.2687, 45.7770], [-74.2690, 45.7770]];
+  const a3 = [[-74.2696, 45.7768], [-74.2693, 45.7768], [-74.2693, 45.7770], [-74.2696, 45.7770]];
+
+  // 3-array MST chaining connects a3 -> a2 -> a1 -> home (shorter than starring a3 -> a1)
+  const mst = computeTrenchRoutes(home, [a1, a2, a3], 'shared');
+  assert.equal(mst.segments.length, 3);
+
+  // Adding a detour waypoint increases route length and segments
+  const withBend = computeTrenchRoutes(home, [a1], 'shared', [[-74.2670, 45.7774]]);
+  const straight = computeTrenchRoutes(home, [a1], 'shared');
+  assert.equal(withBend.segments.length, 2);
+  assert.ok(withBend.totalMeters > straight.totalMeters + 30);
+
+  // DC 600V models multiple parallel PV strings rather than one giant conductor
+  const dcRun = sizeFeederConductor({ powerKw: 40, distanceM: 120, feederType: 'dc', material: 'copper' });
+  assert.equal(dcRun.voltageV, 600);
+  assert.ok(dcRun.parallelSets >= 4);
+  assert.ok(dcRun.gaugeLabel.includes('str ×'));
+
+  // Trench bedrock risk raises trench cost even when array sits on deep till ('low'),
+  // and direct_conflict distinguishes warning vs nearby info
+  const est = estimateSystemCost({
+    panelCount: 100,
+    installedDcKw: 55.0,
+    acCapacityKw: 44.0,
+    deploymentMode: 'ground_mount',
+    panelPolygons: [a1],
+    homePoint: home,
+    siteConstraints: {
+      geology_estimate: {
+        zone: 'Canadian Shield / Laurentians',
+        bedrock_risk: 'low',
+        trench_bedrock_risk: 'high',
+        recommended_foundation: 'helical_piles',
+        snow_load_kpa: 3.8,
+        note: 'Deep till at array, rock ridge along trench'
+      },
+      wetlands: { detected: true, direct_conflict: true, conflict_targets: ['trench'], count: 1, classes: ['Marécage'], available: true },
+      hydrography: { stream_detected: true, direct_conflict: false, conflict_targets: [], count: 1, perennial: true, available: true }
+    },
+    config: { systemType: 'off_grid', applyLogisVert: true }
+  });
+
+  const wetlandAlert = est.alerts.find((a) => a.title.includes('Wetland'));
+  const streamAlert = est.alerts.find((a) => a.title.includes('GRHQ'));
+  assert.equal(wetlandAlert?.level, 'warning');
+  assert.equal(streamAlert?.level, 'info');
+  assert.ok(est.alerts.some((a) => a.title.includes('LogisVert Eligibility')));
+});
+

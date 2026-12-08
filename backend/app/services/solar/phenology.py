@@ -21,9 +21,16 @@ class CanopyTransmittance:
 SUMMER_DIRECT = 0.15
 SUMMER_DIFFUSE = 0.25
 
-# Winter Leaf-Off: Bare deciduous branches + conifer background retention
+# Winter Leaf-Off defaults (mixed boreal/temperate canopy)
 WINTER_DIRECT = 0.60
 WINTER_DIFFUSE = 0.70
+
+# Forest-cover-specific winter leaf-off transmittance (from MRNF Carte écoforestière)
+WINTER_TRANSMITTANCE_BY_COVER = {
+    "hardwood": (0.65, 0.75),  # Bare deciduous branches
+    "mixed": (0.60, 0.70),     # Mixed deciduous/conifer default
+    "conifer": (0.20, 0.30),   # Evergreen spruce/fir/pine retains winter shade
+}
 
 # Transition boundary DOYs (standard non-leap reference)
 # Spring Budburst: Apr 16 (106) to May 14 (134)
@@ -54,18 +61,24 @@ def get_day_of_year(target_date: Union[date, datetime, str, int]) -> int:
 
 def calculate_canopy_transmittance(
     target_date: Union[date, datetime, str, int],
-    mode: str = "seasonal"
+    mode: str = "seasonal",
+    forest_cover_type: Optional[str] = None,
 ) -> CanopyTransmittance:
     """
     Computes solar direct beam and diffuse transmittance through tree canopy.
 
     Modes:
-      - 'seasonal': Dynamically computed from Day of Year (DOY) in Quebec.
+      - 'seasonal': Dynamically computed from Day of Year (DOY) in Quebec, optionally
+        refined by MRNF forest_cover_type ('hardwood', 'conifer', 'mixed').
       - 'leaf_on': Fixed summer canopy density (tau_direct = 0.15, tau_diffuse = 0.25).
-      - 'leaf_off': Fixed winter bare-branch canopy (tau_direct = 0.60, tau_diffuse = 0.70).
+      - 'leaf_off': Fixed winter bare-branch canopy.
       - 'bare_terrain': Complete canopy penetration / disabled (tau_direct = 1.0, tau_diffuse = 1.0).
     """
     doy = get_day_of_year(target_date)
+    cover_key = (forest_cover_type or "").lower().strip()
+    winter_direct, winter_diffuse = WINTER_TRANSMITTANCE_BY_COVER.get(
+        cover_key, (WINTER_DIRECT, WINTER_DIFFUSE)
+    )
 
     mode_lower = mode.lower().strip()
     if mode_lower == "leaf_on":
@@ -77,8 +90,8 @@ def calculate_canopy_transmittance(
         )
     elif mode_lower == "leaf_off":
         return CanopyTransmittance(
-            direct=WINTER_DIRECT,
-            diffuse=WINTER_DIFFUSE,
+            direct=winter_direct,
+            diffuse=winter_diffuse,
             doy=doy,
             season_name="leaf_off"
         )
@@ -106,11 +119,10 @@ def calculate_canopy_transmittance(
 
     elif AUTUMN_START_DOY <= doy <= AUTUMN_END_DOY:
         # Autumn Senescence transition (Oct 16 – Nov 15)
-        # Linear ramp from 0.15 up to 0.60
         span = float(AUTUMN_END_DOY - AUTUMN_START_DOY + 1)
         f = (doy - AUTUMN_START_DOY) / span
-        direct = SUMMER_DIRECT + f * (WINTER_DIRECT - SUMMER_DIRECT)
-        diffuse = SUMMER_DIFFUSE + f * (WINTER_DIFFUSE - SUMMER_DIFFUSE)
+        direct = SUMMER_DIRECT + f * (winter_direct - SUMMER_DIRECT)
+        diffuse = SUMMER_DIFFUSE + f * (winter_diffuse - SUMMER_DIFFUSE)
         return CanopyTransmittance(
             direct=float(round(direct, 4)),
             diffuse=float(round(diffuse, 4)),
@@ -120,11 +132,10 @@ def calculate_canopy_transmittance(
 
     elif SPRING_START_DOY <= doy <= SPRING_END_DOY:
         # Spring Budburst transition (Apr 16 – May 14)
-        # Linear ramp from 0.60 down to 0.15
         span = float(SPRING_END_DOY - SPRING_START_DOY + 1)
         f = (doy - SPRING_START_DOY) / span
-        direct = WINTER_DIRECT - f * (WINTER_DIRECT - SUMMER_DIRECT)
-        diffuse = WINTER_DIFFUSE - f * (WINTER_DIFFUSE - SUMMER_DIFFUSE)
+        direct = winter_direct - f * (winter_direct - SUMMER_DIRECT)
+        diffuse = winter_diffuse - f * (winter_diffuse - SUMMER_DIFFUSE)
         return CanopyTransmittance(
             direct=float(round(direct, 4)),
             diffuse=float(round(diffuse, 4)),
@@ -135,8 +146,8 @@ def calculate_canopy_transmittance(
     else:
         # Winter Leaf-Off (Nov 16 – Apr 15 / DOY 320–365 & 1–105)
         return CanopyTransmittance(
-            direct=WINTER_DIRECT,
-            diffuse=WINTER_DIFFUSE,
+            direct=winter_direct,
+            diffuse=winter_diffuse,
             doy=doy,
             season_name="winter_leaf_off"
         )

@@ -401,6 +401,10 @@ class AnnualSimulateRequest(BaseModel):
         default="natural",
         description="'natural' applies tilt- and latitude-weighted winter snow cover derate; 'cleared' assumes manual clearing."
     )
+    forest_cover_type: Optional[Literal["hardwood", "conifer", "mixed"]] = Field(
+        default=None,
+        description="Optional MRNF Carte écoforestière cover type ('conifer' retains winter canopy shade; 'hardwood' opens up in winter)."
+    )
 
     @model_validator(mode="before")
     @classmethod

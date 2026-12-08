@@ -797,7 +797,8 @@ if (appContainer) {
     const summary = simData?.daily_summary || null;
     const totalPanels = layout?.total_panels ?? summary?.total_panels ?? 0;
     const installedDcKw = layout?.installed_dc_kw ?? summary?.installed_dc_kw ?? 0;
-    const acCapacityKw = summary?.unshaded_peak_kw || summary?.peak_power_kw || (installedDcKw > 0 ? installedDcKw / 1.25 : 0);
+    // Nominal AC inverter capacity (standard 1.25 DC/AC ratio), invariant to the active calendar date
+    const acCapacityKw = installedDcKw > 0 ? Number((installedDcKw / 1.25).toFixed(2)) : 0;
     const panelPolygons = Array.isArray(currentPolygons) && currentPolygons.length > 0
       ? currentPolygons
       : (currentPolygon ? [currentPolygon] : []);
@@ -1214,6 +1215,7 @@ if (appContainer) {
       }
       solarDashboard.setSimulationData(null);
       syncMobileKpis();
+      syncCostEstimatorContext(null);
     }
   });
 
@@ -1258,10 +1260,17 @@ if (appContainer) {
         triggerSimulation();
       }
     },
+    getSiteLayoutExtras: () => costEstimatorPanel?.getPerViewState?.() || null,
     onRestoreView: (view) => {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];
       updateShadeOverridesState(currentOverrides);
       boxDrawer.setShadeOverrides(currentOverrides);
+      if (costEstimatorPanel && ('homePoint' in view || 'trenchWaypoints' in view)) {
+        costEstimatorPanel.applyViewState({
+          homePoint: view.homePoint || null,
+          trenchWaypoints: view.trenchWaypoints || []
+        });
+      }
       map.flyTo({
         center: view.center,
         zoom: view.zoom,

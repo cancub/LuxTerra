@@ -176,6 +176,7 @@ export class ShapeToolbar {
     dateSelector,
     onRestoreView,
     onOverridesChange,
+    getSiteLayoutExtras,
     initialOverrides,
     showToast
   }) {
@@ -189,6 +190,7 @@ export class ShapeToolbar {
     this.dateSelector = dateSelector;
     this.onRestoreView = onRestoreView || (() => {});
     this.onOverridesChange = onOverridesChange || (() => {});
+    this.getSiteLayoutExtras = getSiteLayoutExtras || (() => null);
     this.showToast = showToast || console.log;
 
     this.savedViews = this.loadSavedViews();
@@ -1284,6 +1286,7 @@ export class ShapeToolbar {
     const area = dims ? Math.round(dims.areaM2).toLocaleString('en-US') : '0';
     const date = this.dateSelector ? this.dateSelector.getDate() : '2026-06-21';
 
+    const siteExtras = this.getSiteLayoutExtras?.() || {};
     const newView = {
       id: `view_${Date.now()}`,
       name,
@@ -1299,6 +1302,8 @@ export class ShapeToolbar {
       contextPolygon: normalizePolygon(selection.contextPolygon),
       shapeType: 'polygon',
       shadeOverrides: this.cloneOverrides(this.currentOverrides),
+      homePoint: siteExtras.homePoint || null,
+      trenchWaypoints: Array.isArray(siteExtras.trenchWaypoints) ? siteExtras.trenchWaypoints : [],
       date,
       createdAt: new Date().toISOString()
     };
@@ -1331,6 +1336,7 @@ export class ShapeToolbar {
     const editedName = this.shapeNameInput ? this.shapeNameInput.value.trim() : '';
     const updatedName = editedName || this.savedViews[idx].name;
 
+    const siteExtras = this.getSiteLayoutExtras?.() || {};
     this.savedViews[idx] = {
       ...this.savedViews[idx],
       name: updatedName,
@@ -1341,7 +1347,11 @@ export class ShapeToolbar {
       contextBbox: normalizeBbox(selection.contextBbox),
       contextPolygon: normalizePolygon(selection.contextPolygon),
       shapeType: 'polygon',
-      shadeOverrides: this.cloneOverrides(this.currentOverrides)
+      shadeOverrides: this.cloneOverrides(this.currentOverrides),
+      homePoint: siteExtras.homePoint !== undefined ? siteExtras.homePoint : (this.savedViews[idx].homePoint || null),
+      trenchWaypoints: Array.isArray(siteExtras.trenchWaypoints)
+        ? siteExtras.trenchWaypoints
+        : (this.savedViews[idx].trenchWaypoints || [])
     };
 
     this.saveToStorage(this.savedViews);

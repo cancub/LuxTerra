@@ -3718,6 +3718,32 @@ input:focus, select:focus {
   cursor: grabbing;
 }
 
+.trench-waypoint-marker {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 3px solid #ea580c;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.3);
+  cursor: grab;
+}
+
+.trench-waypoint-marker:active {
+  cursor: grabbing;
+}
+
+.cost-infolot-link {
+  text-decoration: none;
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.08);
+  border-color: rgba(2, 132, 199, 0.25);
+  cursor: pointer;
+}
+
+.cost-infolot-link:hover {
+  background: rgba(2, 132, 199, 0.16);
+}
+
 @media (max-width: 768px), (max-height: 500px) {
   .cost-estimator-panel {
     top: 54px;

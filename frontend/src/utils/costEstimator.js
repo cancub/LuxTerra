@@ -107,15 +107,21 @@ export function computePolygonCentroid(ring) {
 }
 
 /**
- * Compute trench route lengths from solar array polygons to the Home tie-in point.
+ * Compute trench route lengths from solar array polygons to the Home tie-in point,
+ * supporting user-routable intermediate waypoints and MST chaining for 3+ arrays.
  * @param {[number, number] | null} homePoint
  * @param {Array<Array<[number, number]>>} panelPolygons
  * @param {'shared' | 'separate'} topology
+ * @param {Array<[number, number]>} waypoints
  */
-export function computeTrenchRoutes(homePoint, panelPolygons, topology = 'shared') {
+export function computeTrenchRoutes(homePoint, panelPolygons, topology = 'shared', waypoints = []) {
   if (!Array.isArray(homePoint) || homePoint.length < 2 || !Array.isArray(panelPolygons) || panelPolygons.length === 0) {
     return { totalMeters: 0, segments: [], combinerPoint: null };
   }
+
+  const cleanWaypoints = Array.isArray(waypoints)
+    ? waypoints.filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+    : [];
 
   const centroids = panelPolygons
     .map((poly, idx) => ({ idx, pt: computePolygonCentroid(poly) }))
@@ -125,32 +131,61 @@ export function computeTrenchRoutes(homePoint, panelPolygons, topology = 'shared
     return { totalMeters: 0, segments: [], combinerPoint: null };
   }
 
+  const pushChain = (segments, chain, kind) => {
+    for (let i = 0; i < chain.length - 1; i++) {
+      const a = chain[i];
+      const b = chain[i + 1];
+      const meters = computeDistanceMeters(a[0], a[1], b[0], b[1]);
+      segments.push({ from: a, to: b, meters, kind });
+    }
+  };
+
   if (topology === 'separate' || centroids.length === 1) {
-    const segments = centroids.map((c) => {
-      const meters = computeDistanceMeters(c.pt[0], c.pt[1], homePoint[0], homePoint[1]);
-      return { from: c.pt, to: homePoint, meters, kind: 'trunk' };
-    });
+    const segments = [];
+    for (const c of centroids) {
+      pushChain(segments, [c.pt, ...cleanWaypoints, homePoint], 'trunk');
+    }
     const totalMeters = segments.reduce((acc, s) => acc + s.meters, 0);
     return { totalMeters, segments, combinerPoint: null };
   }
 
-  // Shared trunk: place combiner at centroid closest to Home, connect other arrays to combiner
+  // Shared trunk: anchor combiner at centroid closest to first trunk target (first waypoint or Home),
+  // then connect remaining arrays using Prim's MST so 3+ arrays chain instead of starring.
+  const trunkAnchor = cleanWaypoints.length > 0 ? cleanWaypoints[0] : homePoint;
   let nearest = centroids[0];
-  let minDist = computeDistanceMeters(nearest.pt[0], nearest.pt[1], homePoint[0], homePoint[1]);
+  let minDist = computeDistanceMeters(nearest.pt[0], nearest.pt[1], trunkAnchor[0], trunkAnchor[1]);
   for (let i = 1; i < centroids.length; i++) {
-    const d = computeDistanceMeters(centroids[i].pt[0], centroids[i].pt[1], homePoint[0], homePoint[1]);
+    const d = computeDistanceMeters(centroids[i].pt[0], centroids[i].pt[1], trunkAnchor[0], trunkAnchor[1]);
     if (d < minDist) {
       minDist = d;
       nearest = centroids[i];
     }
   }
 
-  const segments = [{ from: nearest.pt, to: homePoint, meters: minDist, kind: 'trunk' }];
-  for (const c of centroids) {
-    if (c.idx === nearest.idx) continue;
-    const branchDist = computeDistanceMeters(c.pt[0], c.pt[1], nearest.pt[0], nearest.pt[1]);
-    segments.push({ from: c.pt, to: nearest.pt, meters: branchDist, kind: 'branch' });
+  const segments = [];
+  pushChain(segments, [nearest.pt, ...cleanWaypoints, homePoint], 'trunk');
+
+  const connected = [nearest.pt];
+  const remaining = centroids.filter((c) => c.idx !== nearest.idx).map((c) => c.pt);
+  while (remaining.length > 0) {
+    let bestDist = Infinity;
+    let bestRemIdx = 0;
+    let bestConn = connected[0];
+    for (let r = 0; r < remaining.length; r++) {
+      for (const cPt of connected) {
+        const d = computeDistanceMeters(remaining[r][0], remaining[r][1], cPt[0], cPt[1]);
+        if (d < bestDist) {
+          bestDist = d;
+          bestRemIdx = r;
+          bestConn = cPt;
+        }
+      }
+    }
+    const chosen = remaining.splice(bestRemIdx, 1)[0];
+    segments.push({ from: chosen, to: bestConn, meters: bestDist, kind: 'branch' });
+    connected.push(chosen);
   }
+
   const totalMeters = segments.reduce((acc, s) => acc + s.meters, 0);
   return { totalMeters, segments, combinerPoint: nearest.pt };
 }
@@ -198,10 +233,44 @@ export function sizeFeederConductor({
   // Effective resistivity at ~60°C operating temperature (Ohm * mm² / m)
   const rho = isCopper ? 0.0199 : 0.0327;
   const isDc = feederType === 'dc';
-  const isThreePhase = !isDc && powerKw > 24.0;
-  const voltageV = isDc ? 600 : (isThreePhase ? 480 : 240);
+
+  // DC home-run mode models realistic 600V PV string bundles (~8 kW per MPPT string @ ~13.3 A)
+  // rather than pushing an entire commercial array over one oversized 2-wire cable.
+  if (isDc) {
+    const voltageV = 600;
+    const stringCount = Math.max(1, Math.ceil(powerKw / 8.0));
+    const stringPowerKw = powerKw / stringCount;
+    const stringCurrentA = (stringPowerKw * 1000) / voltageV;
+    // CEC Rule 64-060: PV source circuits sized at 1.25 * 1.25 (156%) of Isc
+    const requiredStringAmp = stringCurrentA * 1.56;
+    const maxDropV = (maxVoltageDropPct / 100) * voltageV;
+    const reqAreaMm2 = (2.0 * rho * distanceM * stringCurrentA) / Math.max(0.1, maxDropV);
+
+    const chosen = CONDUCTOR_TABLE.find((c) => (isCopper ? c.ampCu : c.ampAl) >= requiredStringAmp && c.areaMm2 >= reqAreaMm2)
+      || CONDUCTOR_TABLE[CONDUCTOR_TABLE.length - 1];
+    const actualDropV = (2.0 * rho * distanceM * stringCurrentA) / chosen.areaMm2;
+    const actualDropPct = (actualDropV / voltageV) * 100;
+    const unitCost = isCopper ? chosen.costCu : chosen.costAl;
+    // 2 conductors per string + 25% adder for shared PVC conduit, EGC ground & DC isolator
+    const wireCostTotal = distanceM * 2 * stringCount * unitCost * 1.25;
+    const matTag = isCopper ? 'Cu' : 'Al';
+    const gaugeLabel = stringCount > 1
+      ? `${stringCount} str × ${chosen.label} ${matTag}`
+      : `${chosen.label} ${matTag}`;
+    return {
+      gaugeLabel,
+      voltageV,
+      currentA: Number((stringCurrentA * stringCount).toFixed(1)),
+      parallelSets: stringCount,
+      actualDropPct: Number(actualDropPct.toFixed(2)),
+      wireCostTotal: Math.round(wireCostTotal)
+    };
+  }
+
+  const isThreePhase = powerKw > 24.0;
+  const voltageV = isThreePhase ? 480 : 240;
   const phaseFactor = isThreePhase ? Math.sqrt(3) : 2.0;
-  const conductorsPerSet = isThreePhase ? 4 : (isDc ? 2 : 3); // 3-phase+N or 2-wire DC or 2-hot+N
+  const conductorsPerSet = isThreePhase ? 4 : 3; // 3-phase+N or 2-hot+N
 
   const currentA = isThreePhase
     ? (powerKw * 1000) / (Math.sqrt(3) * voltageV)
@@ -350,6 +419,7 @@ export function estimateSystemCost({
   deploymentMode = 'ground_mount',
   panelPolygons = [],
   homePoint = null,
+  trenchWaypoints = [],
   shadeOverrides = [],
   siteConstraints = null,
   annualSimulation = null,
@@ -403,20 +473,26 @@ export function estimateSystemCost({
   const treeClearingCost = Math.round(clearingAreaM2 * cfg.clearingPerM2 * clearingHeightFactor);
 
   // 3. Trenching & Electrical Feeder Run (prefer 3D LiDAR DEM length when available)
-  const trenchRoutes = computeTrenchRoutes(homePoint, panelPolygons, cfg.trenchTopology);
+  const trenchRoutes = computeTrenchRoutes(homePoint, panelPolygons, cfg.trenchTopology, trenchWaypoints);
   const demTrench3d = cfg.trenchTopology === 'shared'
     ? Number(demTrench?.shared_trunk_length_3d_m) || 0
     : Number(demTrench?.total_length_3d_m) || 0;
   const trenchMeters = demTrench3d > 0 ? demTrench3d : trenchRoutes.totalMeters;
-  const trenchElevationDeltaM = Number(demTrench?.max_elevation_delta_m) || 0;
-  const trenchMaxSlopeDeg = Number(demTrench?.max_slope_deg) || 0;
+  const trenchElevationDeltaM = cfg.trenchTopology === 'shared' && Number(demTrench?.shared_max_elevation_delta_m)
+    ? Number(demTrench.shared_max_elevation_delta_m)
+    : (Number(demTrench?.max_elevation_delta_m) || 0);
+  const trenchMaxSlopeDeg = cfg.trenchTopology === 'shared' && Number(demTrench?.shared_max_slope_deg)
+    ? Number(demTrench.shared_max_slope_deg)
+    : (Number(demTrench?.max_slope_deg) || 0);
   const trenchSlopeFactor = trenchMaxSlopeDeg > 12
     ? Math.min(1.40, 1.0 + (trenchMaxSlopeDeg - 12) * 0.018)
     : 1.0;
 
-  const rockFraction = resolvedFoundation === 'rock_anchors'
+  // Use multi-point trench bedrock risk when available from MRNF surficial deposit sampling
+  const effectiveTrenchRockRisk = geo?.trench_bedrock_risk || geo?.bedrock_risk || (resolvedFoundation === 'rock_anchors' ? 'high' : 'low');
+  const rockFraction = effectiveTrenchRockRisk === 'high' || resolvedFoundation === 'rock_anchors'
     ? 0.65
-    : (geo?.bedrock_risk === 'moderate' ? 0.30 : 0.05);
+    : (effectiveTrenchRockRisk === 'moderate' ? 0.30 : 0.05);
   const blendedTrenchRate = (cfg.trenchSoilPerMeter * (1 - rockFraction) + cfg.trenchRockPerMeter * rockFraction) * trenchSlopeFactor;
   const trenchingCost = Math.round(trenchMeters * blendedTrenchRate);
 
@@ -522,21 +598,42 @@ export function estimateSystemCost({
       detail: `Estimated output (~${estimatedAnnualKwh.toLocaleString()} kWh/yr) exceeds your ${usageKwh.toLocaleString()} kWh/yr usage. Net metering credits expire after 24 months with no cash-out.`
     });
   }
+  if (cfg.applyLogisVert && installedDcKw > 0 && (cfg.systemType === 'off_grid' || installedDcKw > 50)) {
+    alerts.push({
+      level: 'info',
+      title: 'Verify Hydro-Québec LogisVert Eligibility',
+      detail: cfg.systemType === 'off_grid'
+        ? 'LogisVert solar incentives require an eligible Quebec residential building (≤19 units) and active Hydro-Québec criteria — confirm off-grid eligibility before relying on the grant.'
+        : `Large residential systems (${installedDcKw.toFixed(1)} kWp) must stay proportional to historical household consumption and meet Hydro-Québec LogisVert residential program caps.`
+    });
+  }
   if (siteConstraints?.wetlands?.detected) {
     const cls = siteConstraints.wetlands.classes?.length
       ? ` (${siteConstraints.wetlands.classes.join(', ')})`
       : '';
+    const isDirect = Boolean(siteConstraints.wetlands.direct_conflict);
+    const targets = siteConstraints.wetlands.conflict_targets?.length
+      ? siteConstraints.wetlands.conflict_targets.join(' & ')
+      : 'site';
     alerts.push({
-      level: 'warning',
-      title: 'MELCCFP Potential Wetland Detected',
-      detail: `${siteConstraints.wetlands.count} potential wetland zone(s) intersect this area${cls}. Municipal/provincial permits and elevated mounts may be required.`
+      level: isDirect ? 'warning' : 'info',
+      title: isDirect ? `Direct Wetland Conflict (${targets})` : 'MELCCFP Potential Wetland Nearby',
+      detail: isDirect
+        ? `${siteConstraints.wetlands.count} potential wetland zone(s)${cls} directly intersect your ${targets}. Try adding a trench bend or shifting the array to avoid provincial permit blockers.`
+        : `${siteConstraints.wetlands.count} potential wetland zone(s)${cls} appear in the surrounding Shadow Box, outside your panels and trench.`
     });
   }
   if (siteConstraints?.hydrography?.stream_detected) {
+    const isDirect = Boolean(siteConstraints.hydrography.direct_conflict);
+    const targets = siteConstraints.hydrography.conflict_targets?.length
+      ? siteConstraints.hydrography.conflict_targets.join(' & ')
+      : 'site';
     alerts.push({
-      level: 'warning',
-      title: 'GRHQ Watercourse / Riparian Setback',
-      detail: `${siteConstraints.hydrography.count} watercourse segment(s) detected nearby. Check Quebec 10–15 m bande riveraine setbacks before trenching.`
+      level: isDirect ? 'warning' : 'info',
+      title: isDirect ? `GRHQ 15 m Riparian Conflict (${targets})` : 'GRHQ Watercourse Nearby',
+      detail: isDirect
+        ? `Your ${targets} crosses within 15 m of a mapped GRHQ watercourse (bande riveraine setback). Add a trench bend or relocate panels outside the riparian buffer.`
+        : `${siteConstraints.hydrography.count} watercourse segment(s) detected in the wider area, clear of your panels and 15 m trench setback.`
     });
   }
   if (geo?.bedrock_risk === 'high') {

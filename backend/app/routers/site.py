@@ -1,24 +1,29 @@
 """
-Site constraints & Quebec open-data lookup router (Stage 2).
-Queries live Government of Quebec services concurrently:
-  - MELCCFP Milieux humides potentiels (wetland polygons GeoJSON)
-  - MRNF GRHQ_HR_REST (high-resolution watercourses GeoJSON)
-  - MRNF Carte écoforestière & Dépôts de surface (surficial deposit code + forest stand)
-and enriches trench distances, array slopes, and canopy clearing heights using cached 1m HRDEM LiDAR.
+Site constraints & Quebec open-data lookup router.
+Queries live Government of Quebec services concurrently via a pooled async HTTP client
+with quantized TTL caching:
+  - MELCCFP Milieux humides potentiels (wetland polygons GeoJSON + exact spatial intersection)
+  - MRNF GRHQ_HR_REST (high-resolution watercourses GeoJSON + 15 m riparian buffer check)
+  - MRNF Carte écoforestière & Dépôts de surface (array + trench midpoint surficial deposit + forest cover)
+and enriches 3D trench distances (including user waypoints), array slopes, and canopy clearing heights
+using cached 1 m HRDEM LiDAR.
 """
 
+from __future__ import annotations
+
 import asyncio
-import json
 import math
 import re
-import urllib.parse
-import urllib.request
+import time
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
+import httpx
 import numpy as np
 from fastapi import APIRouter, Depends
 from pyproj import Transformer
 from rasterio.features import geometry_mask
+from shapely.geometry import LineString, Polygon, shape
 
 from ..dependencies import get_elevation_provider
 from ..interfaces.elevation_source import ElevationProvider
@@ -33,6 +38,7 @@ from ..schemas.site import (
     TrenchSummary,
     WetlandCheckResult,
 )
+from ..services.solar.quebec_climatology import get_quebec_region_profile
 
 router = APIRouter(prefix="/api/site", tags=["Site Constraints"])
 
@@ -47,12 +53,54 @@ MRNF_GRHQ_URL = (
 MRNF_ECOFOR_WMS_URL = "https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi"
 
 HTTP_TIMEOUT_SECONDS = 5.0
+GIS_CACHE_TTL_SECONDS = 900.0  # 15 minutes
+GIS_CACHE_MAX_ENTRIES = 256
 
 COVER_TYPE_MAP = {
-    "F": "Hardwood (Feuillu)",
-    "R": "Conifer (Résineux)",
-    "M": "Mixed Forest (Mixte)",
+    "F": ("Hardwood (Feuillu)", "hardwood"),
+    "R": ("Conifer (Résineux)", "conifer"),
+    "M": ("Mixed Forest (Mixte)", "mixed"),
 }
+
+# Shared pooled AsyncClient and bounded TTL cache for live Government of Quebec GIS calls
+_HTTP_CLIENT: Optional[httpx.AsyncClient] = None
+_GIS_CACHE: "OrderedDict[str, Tuple[float, Any]]" = OrderedDict()
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is None or _HTTP_CLIENT.is_closed:
+        _HTTP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(HTTP_TIMEOUT_SECONDS),
+            headers={"User-Agent": "LuxTerra-QuebecSolar/1.0", "Accept": "application/json, text/plain"},
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+        )
+    return _HTTP_CLIENT
+
+
+def _cache_get(key: str) -> Tuple[bool, Any]:
+    now = time.monotonic()
+    entry = _GIS_CACHE.get(key)
+    if entry is None:
+        return (False, None)
+    expires_at, val = entry
+    if now > expires_at:
+        _GIS_CACHE.pop(key, None)
+        return (False, None)
+    _GIS_CACHE.move_to_end(key)
+    return (True, val)
+
+
+def _cache_set(key: str, val: Any, ttl: float = GIS_CACHE_TTL_SECONDS) -> None:
+    _GIS_CACHE[key] = (time.monotonic() + ttl, val)
+    _GIS_CACHE.move_to_end(key)
+    while len(_GIS_CACHE) > GIS_CACHE_MAX_ENTRIES:
+        _GIS_CACHE.popitem(last=False)
+
+
+def clear_site_gis_cache() -> None:
+    """Clear the in-memory GIS lookup cache (useful for deterministic unit tests)."""
+    _GIS_CACHE.clear()
 
 
 def _haversine_meters(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
@@ -76,87 +124,129 @@ def _polygon_centroid(ring: List[List[float]]) -> Optional[Tuple[float, float]]:
     return (lon, lat)
 
 
+# MRNF Quebec surficial deposit code rules:
+# - Marine (4*) / Lacustrine (5*) / Alluvial (3*) clay & silt (e.g. 4M, 4MA, 5M) are deep unconsolidated soils
+# - R / R1A / 1AR / < 25 cm -> exposed or very shallow bedrock ('high')
+# - M1A / 1AM / 1AY / 2AY / 2AM / 25-100 cm till over rock -> thin till ('moderate')
+# - 7T / 7E -> organic / peat bog ('low' bedrock, helical piles)
+_THIN_TILL_CODE_RE = re.compile(r"^(?:M[12]|(?:1|2|8|9)[A-Z]*[MY])$")
+_MARINE_OR_LACUSTRINE_RE = re.compile(r"^[45][A-Z]*$")
+
+
+def classify_mrnf_deposit_risk(
+    deposit_code: Optional[str],
+    deposit_description: Optional[str],
+    default_risk: str,
+) -> Tuple[str, str, str]:
+    """
+    Classify an official MRNF surficial deposit code into (bedrock_risk, recommended_foundation, note_suffix).
+    Properly distinguishes deep marine/lacustrine clays (4M, 4MA, 5M) from thin till (1AM, 1AY, M1A).
+    """
+    code = (deposit_code or "").upper().strip()
+    desc = (deposit_description or "").strip()
+    desc_lower = desc.lower()
+
+    if not code:
+        return (default_risk, "rock_anchors" if default_risk == "high" else "helical_piles", "")
+
+    # 1. Exposed / very shallow bedrock (<25 cm)
+    is_shallow_rock_desc = (
+        "moins de 25 cm" in desc_lower
+        or ("affleurement" in desc_lower and "rares" not in desc_lower)
+    )
+    if code.startswith("R") or code.endswith("R") or is_shallow_rock_desc:
+        return (
+            "high",
+            "rock_anchors",
+            f"MRNF deposit {code}: {desc or 'Very shallow bedrock (<25 cm); rock anchors & rock trenching expected.'}",
+        )
+
+    # 2. Organic / peat bog (7T, 7E, 7)
+    if code.startswith("7"):
+        return (
+            "low",
+            "helical_piles",
+            f"MRNF deposit {code}: {desc or 'Organic/peat deposit; deep helical piles required for bearing stability.'}",
+        )
+
+    # 3. Deep marine / lacustrine clay or silt (4M, 4MA, 4GA, 5A, 5M) — must precede thin-till check!
+    if _MARINE_OR_LACUSTRINE_RE.match(code) and "mince" not in desc_lower and "roche" not in desc_lower:
+        return (
+            "low",
+            "helical_piles",
+            f"MRNF deposit {code}: {desc or 'Deep marine/lacustrine clay or silt; helical piles & soil trenching feasible.'}",
+        )
+
+    # 4. Thin glacial till / colluvium over bedrock (1AY, 1AM, 2AY, 2AM, M1A, etc.)
+    is_thin_till_desc = (
+        "50 cm" in desc_lower
+        or "25 cm" in desc_lower
+        or "mince" in desc_lower
+    ) and ("marin" not in desc_lower and "argile" not in desc_lower)
+    if _THIN_TILL_CODE_RE.match(code) or is_thin_till_desc:
+        return (
+            "moderate",
+            "rock_anchors" if default_risk == "high" else "helical_piles",
+            f"MRNF deposit {code}: {desc or 'Thin glacial till (25–100 cm) over bedrock; expect localized rock during trenching.'}",
+        )
+
+    # 5. Deep till / sand / gravel (1A, 2A, 2AE, 3A, etc.)
+    return (
+        "low",
+        "helical_piles",
+        f"MRNF deposit {code}: {desc or 'Deep unconsolidated surficial deposit (>1 m); helical piles & soil trenching feasible.'}",
+    )
+
+
 def estimate_quebec_geology_and_snow(
     lon: float,
     lat: float,
     ecoforestry: Optional[EcoforestryResult] = None,
 ) -> GeologyZoneEstimate:
     """
-    Estimate Quebec bedrock risk, recommended foundation, and NBCC ground snow load (kPa).
-    Uses official MRNF surficial deposit code (dep_sur) when available, falling back to
-    physiographic region heuristics.
+    Estimate Quebec bedrock risk (at array and along trench), recommended foundation,
+    and unified NBCC ground snow load (kPa) using official MRNF surficial deposit codes
+    when available, falling back to unified Quebec region profiles.
     """
-    shield_lat_boundary = 45.65 + (lon - (-74.35)) * 0.39
-    appalachian_lat_boundary = 45.15 + (lon - (-73.2)) * 0.42
-
-    if lat > shield_lat_boundary or lat >= 47.0:
-        zone = "Canadian Shield / Laurentians"
-        snow_kpa = 3.8 if lat < 46.5 else (4.4 if lat < 48.0 else 4.8)
-        default_risk = "high"
-        default_foundation = "rock_anchors"
-        default_note = "Shallow Precambrian Shield bedrock is common; budget for rock anchors or hoe-ramming during trenching."
-    elif lat < appalachian_lat_boundary and lon > -73.1:
-        zone = "Appalachians / Estrie"
-        snow_kpa = 3.2 if lon < -70.0 else 3.9
-        default_risk = "moderate"
-        default_foundation = "helical_piles"
-        default_note = "Glacial till over hilly bedrock; helical piles or driven posts work in most lots with localized rock risk."
-    else:
-        zone = "St. Lawrence Lowlands"
-        snow_kpa = 2.6 if lon < -73.0 else 3.1
-        default_risk = "low"
-        default_foundation = "helical_piles"
-        default_note = "Deep clay, sand, and glacial till soils; standard helical piles and soil trenching are typically feasible."
+    region = get_quebec_region_profile(lat, lon)
+    zone = region.geology_zone
+    snow_kpa = region.snow_load_kpa
+    default_risk = region.default_bedrock_risk
+    default_foundation = region.default_foundation
+    default_note = region.default_geology_note
 
     if ecoforestry and ecoforestry.available and ecoforestry.deposit_code:
-        code = ecoforestry.deposit_code.upper().strip()
-        desc = (ecoforestry.deposit_description or "").strip()
-        desc_lower = desc.lower()
-
-        # Official MRNF surficial deposit classification:
-        # R / R1A / 1AR / M1A / < 25 cm -> exposed or very shallow bedrock
-        if code.startswith("R") or code.endswith("R") or "moins de 25 cm" in desc_lower or "affleurement" in desc_lower and "rares" not in desc_lower:
-            return GeologyZoneEstimate(
-                zone=zone,
-                bedrock_risk="high",
-                recommended_foundation="rock_anchors",
-                snow_load_kpa=snow_kpa,
-                note=f"MRNF deposit {code}: {desc or 'Very shallow bedrock (<25 cm); rock anchors & rock trenching expected.'}",
-                from_mrnf_deposit=True,
+        arr_risk, arr_found, arr_note = classify_mrnf_deposit_risk(
+            ecoforestry.deposit_code,
+            ecoforestry.deposit_description,
+            default_risk,
+        )
+        trench_risk = arr_risk
+        if ecoforestry.trench_deposit_code:
+            t_risk, _, _ = classify_mrnf_deposit_risk(
+                ecoforestry.trench_deposit_code,
+                ecoforestry.trench_deposit_description,
+                default_risk,
             )
-        # 1AY / 1AM / 2AY / 50 cm to 1 m -> thin till over bedrock (moderate-to-high rock trenching risk!)
-        if "Y" in code or "M" in code or "50 cm" in desc_lower or "25 cm" in desc_lower:
-            return GeologyZoneEstimate(
-                zone=zone,
-                bedrock_risk="moderate",
-                recommended_foundation="rock_anchors" if default_risk == "high" else "helical_piles",
-                snow_load_kpa=snow_kpa,
-                note=f"MRNF deposit {code}: {desc or 'Thin glacial till (25–100 cm) over bedrock; expect localized rock during trenching.'}",
-                from_mrnf_deposit=True,
-            )
-        # 7T / 7E -> organic / peat bog
-        if code.startswith("7"):
-            return GeologyZoneEstimate(
-                zone=zone,
-                bedrock_risk="low",
-                recommended_foundation="helical_piles",
-                snow_load_kpa=snow_kpa,
-                note=f"MRNF deposit {code}: {desc or 'Organic/peat deposit; deep helical piles required for bearing stability.'}",
-                from_mrnf_deposit=True,
-            )
-        # Deep till / sand / clay (1A, 2A, 2AE, 4GA, etc.)
+            # Use the more conservative (higher) rock risk between array and trench midpoint
+            risk_order = {"low": 0, "moderate": 1, "high": 2}
+            if risk_order.get(t_risk, 0) > risk_order.get(trench_risk, 0):
+                trench_risk = t_risk
+                arr_note += f" Trench path crosses MRNF {ecoforestry.trench_deposit_code} ({t_risk} rock risk)."
         return GeologyZoneEstimate(
             zone=zone,
-            bedrock_risk="low",
-            recommended_foundation="helical_piles",
+            bedrock_risk=arr_risk,
+            trench_bedrock_risk=trench_risk,
+            recommended_foundation=arr_found,
             snow_load_kpa=snow_kpa,
-            note=f"MRNF deposit {code}: {desc or 'Deep unconsolidated surficial deposit (>1 m); helical piles & soil trenching feasible.'}",
+            note=arr_note,
             from_mrnf_deposit=True,
         )
 
     return GeologyZoneEstimate(
         zone=zone,
         bedrock_risk=default_risk,
+        trench_bedrock_risk=default_risk,
         recommended_foundation=default_foundation,
         snow_load_kpa=snow_kpa,
         note=default_note,
@@ -205,25 +295,90 @@ def _sample_trench_segment_dem(
     return (horiz_m, length_3d, delta_elev, max_slope)
 
 
+def _build_trench_segment_coords(
+    home_point: Optional[List[float]],
+    panel_polygons: Optional[List[List[List[float]]]],
+    trench_waypoints: Optional[List[List[float]]] = None,
+) -> Tuple[List[Tuple[int, List[Tuple[float, float]]]], List[Tuple[Tuple[float, float], Tuple[float, float]]]]:
+    """
+    Build polyline chains for separate runs (per array -> waypoints -> home)
+    and shared-trunk topology (MST chained branches -> nearest array -> waypoints -> home).
+    Returns (separate_polylines_by_array, shared_segments).
+    """
+    if not home_point or len(home_point) < 2 or not panel_polygons:
+        return ([], [])
+
+    home_pt = (float(home_point[0]), float(home_point[1]))
+    waypoints = [(float(wp[0]), float(wp[1])) for wp in (trench_waypoints or []) if len(wp) >= 2]
+
+    centroids: List[Tuple[int, float, float]] = []
+    for idx, poly in enumerate(panel_polygons):
+        c = _polygon_centroid(poly)
+        if c:
+            centroids.append((idx, c[0], c[1]))
+    if not centroids:
+        return ([], [])
+
+    separate_chains: List[Tuple[int, List[Tuple[float, float]]]] = [
+        (idx, [(clon, clat), *waypoints, home_pt]) for idx, clon, clat in centroids
+    ]
+
+    # Shared trunk: anchor at centroid closest to first trunk target (first waypoint or Home),
+    # then connect remaining centroids via Prim MST to minimize trench digging for 3+ arrays.
+    trunk_anchor = waypoints[0] if waypoints else home_pt
+    nearest = min(
+        centroids,
+        key=lambda c: _haversine_meters(c[1], c[2], trunk_anchor[0], trunk_anchor[1]),
+    )
+    shared_segs: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    trunk_chain = [(nearest[1], nearest[2]), *waypoints, home_pt]
+    for i in range(len(trunk_chain) - 1):
+        shared_segs.append((trunk_chain[i], trunk_chain[i + 1]))
+
+    connected = [(nearest[1], nearest[2])]
+    remaining = [(c[1], c[2]) for c in centroids if c[0] != nearest[0]]
+    while remaining:
+        best_dist = float("inf")
+        best_rem_idx = 0
+        best_conn = connected[0]
+        for r_idx, r_pt in enumerate(remaining):
+            for c_pt in connected:
+                d = _haversine_meters(r_pt[0], r_pt[1], c_pt[0], c_pt[1])
+                if d < best_dist:
+                    best_dist = d
+                    best_rem_idx = r_idx
+                    best_conn = c_pt
+        chosen = remaining.pop(best_rem_idx)
+        shared_segs.append((chosen, best_conn))
+        connected.append(chosen)
+
+    return (separate_chains, shared_segs)
+
+
 def compute_trench_summary(
     home_point: Optional[List[float]],
     panel_polygons: Optional[List[List[List[float]]]],
     dtm: Optional[np.ndarray] = None,
     inv_transform: Any = None,
     transformer: Optional[Transformer] = None,
+    trench_waypoints: Optional[List[List[float]]] = None,
 ) -> TrenchSummary:
-    if not home_point or len(home_point) < 2 or not panel_polygons:
+    separate_chains, shared_segs = _build_trench_segment_coords(
+        home_point, panel_polygons, trench_waypoints
+    )
+    if not separate_chains:
         return TrenchSummary()
 
-    home_lon, home_lat = float(home_point[0]), float(home_point[1])
-    centroids: List[Tuple[int, float, float]] = []
-    for idx, poly in enumerate(panel_polygons):
-        c = _polygon_centroid(poly)
-        if c:
-            centroids.append((idx, c[0], c[1]))
+    # Memoize per-segment DEM sampling so shared trunk segments are never sampled twice
+    seg_cache: Dict[Tuple[float, float, float, float], Tuple[float, float, float, float]] = {}
 
-    if not centroids:
-        return TrenchSummary()
+    def _sample_cached(p1: Tuple[float, float], p2: Tuple[float, float]) -> Tuple[float, float, float, float]:
+        key = (round(p1[0], 6), round(p1[1], 6), round(p2[0], 6), round(p2[1], 6))
+        if key not in seg_cache:
+            seg_cache[key] = _sample_trench_segment_dem(
+                p1[0], p1[1], p2[0], p2[1], dtm, inv_transform, transformer
+            )
+        return seg_cache[key]
 
     runs: List[TrenchRunProfile] = []
     total_h = 0.0
@@ -232,48 +387,49 @@ def compute_trench_summary(
     signed_max_delta = 0.0
     max_slope = 0.0
 
-    for idx, clon, clat in centroids:
-        h_m, l3d_m, dz_m, slope_deg = _sample_trench_segment_dem(
-            clon, clat, home_lon, home_lat, dtm, inv_transform, transformer
-        )
-        total_h += h_m
-        total_3d += l3d_m
-        if abs(dz_m) > max_abs_delta:
-            max_abs_delta = abs(dz_m)
-            signed_max_delta = dz_m
-        if slope_deg > max_slope:
-            max_slope = slope_deg
+    for idx, chain in separate_chains:
+        run_h = 0.0
+        run_3d = 0.0
+        run_dz = 0.0
+        run_slope = 0.0
+        for i in range(len(chain) - 1):
+            h_m, l3d_m, dz_m, slope_deg = _sample_cached(chain[i], chain[i + 1])
+            run_h += h_m
+            run_3d += l3d_m
+            run_dz += dz_m
+            if slope_deg > run_slope:
+                run_slope = slope_deg
+        total_h += run_h
+        total_3d += run_3d
+        if abs(run_dz) > max_abs_delta:
+            max_abs_delta = abs(run_dz)
+            signed_max_delta = run_dz
+        if run_slope > max_slope:
+            max_slope = run_slope
         runs.append(
             TrenchRunProfile(
                 array_index=idx,
-                horizontal_m=round(h_m, 1),
-                length_3d_m=round(l3d_m, 1),
-                elevation_delta_m=round(dz_m, 1),
-                max_slope_deg=round(slope_deg, 1),
+                horizontal_m=round(run_h, 1),
+                length_3d_m=round(run_3d, 1),
+                elevation_delta_m=round(run_dz, 1),
+                max_slope_deg=round(run_slope, 1),
             )
         )
 
-    if len(centroids) == 1:
-        shared_h = total_h
-        shared_3d = total_3d
-    else:
-        nearest = min(
-            centroids,
-            key=lambda c: _haversine_meters(c[1], c[2], home_lon, home_lat),
-        )
-        th, t3d, _, _ = _sample_trench_segment_dem(
-            nearest[1], nearest[2], home_lon, home_lat, dtm, inv_transform, transformer
-        )
-        shared_h = th
-        shared_3d = t3d
-        for c in centroids:
-            if c[0] == nearest[0]:
-                continue
-            bh, b3d, _, _ = _sample_trench_segment_dem(
-                c[1], c[2], nearest[1], nearest[2], dtm, inv_transform, transformer
-            )
-            shared_h += bh
-            shared_3d += b3d
+    shared_h = 0.0
+    shared_3d = 0.0
+    shared_max_abs_delta = 0.0
+    shared_signed_delta = 0.0
+    shared_max_slope = 0.0
+    for p1, p2 in shared_segs:
+        h_m, l3d_m, dz_m, slope_deg = _sample_cached(p1, p2)
+        shared_h += h_m
+        shared_3d += l3d_m
+        if abs(dz_m) > shared_max_abs_delta:
+            shared_max_abs_delta = abs(dz_m)
+            shared_signed_delta = dz_m
+        if slope_deg > shared_max_slope:
+            shared_max_slope = slope_deg
 
     return TrenchSummary(
         total_horizontal_m=round(total_h, 1),
@@ -282,6 +438,8 @@ def compute_trench_summary(
         shared_trunk_length_3d_m=round(shared_3d, 1),
         max_elevation_delta_m=round(signed_max_delta, 1),
         max_slope_deg=round(max_slope, 1),
+        shared_max_elevation_delta_m=round(shared_signed_delta, 1),
+        shared_max_slope_deg=round(shared_max_slope, 1),
         runs=runs,
     )
 
@@ -354,18 +512,88 @@ def _compute_terrain_metrics_from_dem(
     )
 
 
-def _fetch_text_sync(url: str, params: Dict[str, Any], timeout: float = HTTP_TIMEOUT_SECONDS) -> str:
-    qs = urllib.parse.urlencode(params)
-    req = urllib.request.Request(
-        f"{url}?{qs}",
-        headers={"User-Agent": "LuxTerra-QuebecSolar/1.0", "Accept": "application/json, text/plain"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read().decode("utf-8", errors="replace")
+def _check_feature_conflicts(
+    features: List[Dict[str, Any]],
+    panel_polygons: Optional[List[List[List[float]]]],
+    trench_segments: List[Tuple[Tuple[float, float], Tuple[float, float]]],
+    buffer_meters: float = 0.0,
+) -> Tuple[bool, List[str]]:
+    """
+    Check whether GeoJSON features directly intersect panel polygons or trench segments
+    (optionally expanding features by `buffer_meters`, e.g., 15 m bande riveraine).
+    """
+    if not features:
+        return (False, [])
+
+    panel_shapes: List[Polygon] = []
+    for ring in (panel_polygons or []):
+        if len(ring) >= 3:
+            try:
+                p = Polygon([(float(pt[0]), float(pt[1])) for pt in ring])
+                if not p.is_valid:
+                    p = p.buffer(0)
+                if not p.is_empty:
+                    panel_shapes.append(p)
+            except Exception:
+                continue
+
+    trench_lines: List[LineString] = []
+    for p1, p2 in trench_segments:
+        try:
+            line = LineString([p1, p2])
+            if not line.is_empty:
+                trench_lines.append(line)
+        except Exception:
+            continue
+
+    if not panel_shapes and not trench_lines:
+        return (False, [])
+
+    # Convert meter buffer to approximate WGS84 degrees at Quebec latitude (~46°N)
+    buf_deg = (buffer_meters / 92000.0) if buffer_meters > 0.0 else 0.0
+
+    hit_panels = False
+    hit_trench = False
+    for feat in features:
+        geom_raw = feat.get("geometry") if isinstance(feat, dict) else None
+        if not geom_raw:
+            continue
+        try:
+            geom = shape(geom_raw)
+            if not geom.is_valid:
+                geom = geom.buffer(0)
+            if buf_deg > 0.0:
+                geom = geom.buffer(buf_deg)
+        except Exception:
+            continue
+
+        if not hit_panels and any(geom.intersects(p) for p in panel_shapes):
+            hit_panels = True
+        if not hit_trench and any(geom.intersects(line) for line in trench_lines):
+            hit_trench = True
+        if hit_panels and hit_trench:
+            break
+
+    targets: List[str] = []
+    if hit_panels:
+        targets.append("panels")
+    if hit_trench:
+        targets.append("trench")
+    return (bool(targets), targets)
 
 
-def _fetch_json_sync(url: str, params: Dict[str, Any], timeout: float = HTTP_TIMEOUT_SECONDS) -> Dict[str, Any]:
-    return json.loads(_fetch_text_sync(url, params, timeout=timeout))
+async def _fetch_text_async(url: str, params: Dict[str, Any]) -> str:
+    client = _get_http_client()
+    resp = await client.get(url, params=params)
+    resp.raise_for_status()
+    return resp.text
+
+
+async def _fetch_json_async(url: str, params: Dict[str, Any]) -> Dict[str, Any]:
+    client = _get_http_client()
+    resp = await client.get(url, params=params)
+    resp.raise_for_status()
+    return resp.json()
 
 
 def parse_wms_key_values(text: str) -> Dict[str, str]:
@@ -379,25 +607,39 @@ def parse_wms_key_values(text: str) -> Dict[str, str]:
     return result
 
 
-async def _query_wetlands(bbox: List[float]) -> WetlandCheckResult:
+def _quantize_bbox_key(prefix: str, bbox: List[float]) -> str:
+    # ~50 m quantization (0.0005 deg) for high cache hit rate during pin drags
+    q = [round(v / 0.0005) * 0.0005 for v in bbox]
+    return f"{prefix}:{q[0]:.4f},{q[1]:.4f},{q[2]:.4f},{q[3]:.4f}"
+
+
+async def _query_wetlands(
+    bbox: List[float],
+    panel_polygons: Optional[List[List[List[float]]]] = None,
+    trench_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None,
+) -> WetlandCheckResult:
     try:
-        envelope = f"{bbox[0]},{bbox[1]},{bbox[2]},{bbox[3]}"
-        data = await asyncio.to_thread(
-            _fetch_json_sync,
-            MELCCFP_WETLANDS_URL,
-            {
-                "geometry": envelope,
-                "geometryType": "esriGeometryEnvelope",
-                "inSR": "4326",
-                "outSR": "4326",
-                "spatialRel": "esriSpatialRelIntersects",
-                "outFields": "CLASSE,TYPE,CONFIANCE",
-                "returnGeometry": "true",
-                "geometryPrecision": "5",
-                "resultRecordCount": "20",
-                "f": "geojson",
-            },
-        )
+        cache_key = _quantize_bbox_key("wetlands", bbox)
+        hit, data = _cache_get(cache_key)
+        if not hit:
+            envelope = f"{bbox[0]},{bbox[1]},{bbox[2]},{bbox[3]}"
+            data = await _fetch_json_async(
+                MELCCFP_WETLANDS_URL,
+                {
+                    "geometry": envelope,
+                    "geometryType": "esriGeometryEnvelope",
+                    "inSR": "4326",
+                    "outSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                    "outFields": "CLASSE,TYPE,CONFIANCE",
+                    "returnGeometry": "true",
+                    "geometryPrecision": "5",
+                    "resultRecordCount": "20",
+                    "f": "geojson",
+                },
+            )
+            _cache_set(cache_key, data)
+
         features = data.get("features") or []
         classes = sorted(
             {
@@ -411,9 +653,14 @@ async def _query_wetlands(bbox: List[float]) -> WetlandCheckResult:
             }
             - {""}
         )
+        direct_conflict, targets = _check_feature_conflicts(
+            features, panel_polygons, trench_segments or [], buffer_meters=0.0
+        )
         geojson = {"type": "FeatureCollection", "features": features} if features else None
         return WetlandCheckResult(
             detected=len(features) > 0,
+            direct_conflict=direct_conflict,
+            conflict_targets=targets,
             count=len(features),
             classes=classes[:5],
             available=True,
@@ -423,34 +670,48 @@ async def _query_wetlands(bbox: List[float]) -> WetlandCheckResult:
         return WetlandCheckResult(detected=False, count=0, classes=[], available=False, geojson=None)
 
 
-async def _query_hydrography(bbox: List[float]) -> HydrographyCheckResult:
+async def _query_hydrography(
+    bbox: List[float],
+    panel_polygons: Optional[List[List[List[float]]]] = None,
+    trench_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None,
+) -> HydrographyCheckResult:
     try:
-        envelope = f"{bbox[0]},{bbox[1]},{bbox[2]},{bbox[3]}"
-        data = await asyncio.to_thread(
-            _fetch_json_sync,
-            MRNF_GRHQ_URL,
-            {
-                "geometry": envelope,
-                "geometryType": "esriGeometryEnvelope",
-                "inSR": "4326",
-                "outSR": "4326",
-                "spatialRel": "esriSpatialRelIntersects",
-                "outFields": "TYPECE,PERENNITE,O_STRAHLER",
-                "returnGeometry": "true",
-                "geometryPrecision": "5",
-                "resultRecordCount": "25",
-                "f": "geojson",
-            },
-        )
+        cache_key = _quantize_bbox_key("hydro", bbox)
+        hit, data = _cache_get(cache_key)
+        if not hit:
+            envelope = f"{bbox[0]},{bbox[1]},{bbox[2]},{bbox[3]}"
+            data = await _fetch_json_async(
+                MRNF_GRHQ_URL,
+                {
+                    "geometry": envelope,
+                    "geometryType": "esriGeometryEnvelope",
+                    "inSR": "4326",
+                    "outSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                    "outFields": "TYPECE,PERENNITE,O_STRAHLER",
+                    "returnGeometry": "true",
+                    "geometryPrecision": "5",
+                    "resultRecordCount": "25",
+                    "f": "geojson",
+                },
+            )
+            _cache_set(cache_key, data)
+
         features = data.get("features") or []
         perennial = any(
             "perm" in str((f.get("properties") or f.get("attributes") or {}).get("PERENNITE", "")).lower()
             for f in features
             if isinstance(f, dict)
         )
+        # Check 15 m bande riveraine riparian buffer around GRHQ watercourses
+        direct_conflict, targets = _check_feature_conflicts(
+            features, panel_polygons, trench_segments or [], buffer_meters=15.0
+        )
         geojson = {"type": "FeatureCollection", "features": features} if features else None
         return HydrographyCheckResult(
             stream_detected=len(features) > 0,
+            direct_conflict=direct_conflict,
+            conflict_targets=targets,
             count=len(features),
             perennial=perennial,
             available=True,
@@ -460,42 +721,65 @@ async def _query_hydrography(bbox: List[float]) -> HydrographyCheckResult:
         return HydrographyCheckResult(stream_detected=False, count=0, perennial=False, available=False, geojson=None)
 
 
-async def _query_mrnf_ecoforestry(lon: float, lat: float) -> EcoforestryResult:
-    """Query MRNF Carte écoforestière & Dépôts de surface via WMS GetFeatureInfo."""
+async def _query_wms_layer_point(layer: str, lon: float, lat: float) -> Dict[str, str]:
+    qlon = round(lon / 0.0005) * 0.0005
+    qlat = round(lat / 0.0005) * 0.0005
+    cache_key = f"wms:{layer}:{qlon:.4f},{qlat:.4f}"
+    hit, kv = _cache_get(cache_key)
+    if hit:
+        return kv
     pad = 0.0015
     wms_bbox = f"{lon - pad},{lat - pad},{lon + pad},{lat + pad}"
-    base_params = {
-        "SERVICE": "WMS",
-        "VERSION": "1.1.1",
-        "REQUEST": "GetFeatureInfo",
-        "SRS": "EPSG:4326",
-        "BBOX": wms_bbox,
-        "WIDTH": "100",
-        "HEIGHT": "100",
-        "X": "50",
-        "Y": "50",
-        "INFO_FORMAT": "text/plain",
-    }
+    txt = await _fetch_text_async(
+        MRNF_ECOFOR_WMS_URL,
+        {
+            "SERVICE": "WMS",
+            "VERSION": "1.1.1",
+            "REQUEST": "GetFeatureInfo",
+            "SRS": "EPSG:4326",
+            "BBOX": wms_bbox,
+            "WIDTH": "100",
+            "HEIGHT": "100",
+            "X": "50",
+            "Y": "50",
+            "INFO_FORMAT": "text/plain",
+            "LAYERS": layer,
+            "QUERY_LAYERS": layer,
+        },
+    )
+    kv = parse_wms_key_values(txt)
+    _cache_set(cache_key, kv)
+    return kv
+
+
+async def _query_mrnf_ecoforestry(
+    lon: float,
+    lat: float,
+    trench_midpoint: Optional[Tuple[float, float]] = None,
+) -> EcoforestryResult:
+    """Query MRNF Carte écoforestière & Dépôts de surface at array and optional trench midpoint."""
     try:
-        dep_txt, eco_txt = await asyncio.gather(
-            asyncio.to_thread(
-                _fetch_text_sync,
-                MRNF_ECOFOR_WMS_URL,
-                {**base_params, "LAYERS": "depots_surface", "QUERY_LAYERS": "depots_surface"},
-            ),
-            asyncio.to_thread(
-                _fetch_text_sync,
-                MRNF_ECOFOR_WMS_URL,
-                {**base_params, "LAYERS": "ori_pee_ori_prov", "QUERY_LAYERS": "ori_pee_ori_prov"},
-            ),
-        )
-        dep_kv = parse_wms_key_values(dep_txt)
-        eco_kv = parse_wms_key_values(eco_txt)
+        tasks = [
+            _query_wms_layer_point("depots_surface", lon, lat),
+            _query_wms_layer_point("ori_pee_ori_prov", lon, lat),
+        ]
+        if trench_midpoint is not None:
+            tasks.append(_query_wms_layer_point("depots_surface", trench_midpoint[0], trench_midpoint[1]))
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        dep_kv = results[0] if isinstance(results[0], dict) else {}
+        eco_kv = results[1] if isinstance(results[1], dict) else {}
+        trench_dep_kv = results[2] if len(results) > 2 and isinstance(results[2], dict) else {}
 
         dep_code = dep_kv.get("dep_sur") or eco_kv.get("dep_sur") or None
         dep_desc = dep_kv.get("dep_sur_desc") or None
+        trench_dep_code = trench_dep_kv.get("dep_sur") or None
+        trench_dep_desc = trench_dep_kv.get("dep_sur_desc") or None
+
         raw_cover = (eco_kv.get("type_couv") or "").upper()
-        cover_type = COVER_TYPE_MAP.get(raw_cover) or (raw_cover or None)
+        cover_entry = COVER_TYPE_MAP.get(raw_cover)
+        cover_type = cover_entry[0] if cover_entry else (raw_cover or None)
+        cover_code = cover_entry[1] if cover_entry else None
 
         if not dep_code and not eco_kv.get("gr_ess") and not cover_type:
             return EcoforestryResult(available=False)
@@ -504,7 +788,10 @@ async def _query_mrnf_ecoforestry(lon: float, lat: float) -> EcoforestryResult:
             available=True,
             deposit_code=dep_code,
             deposit_description=dep_desc,
+            trench_deposit_code=trench_dep_code,
+            trench_deposit_description=trench_dep_desc,
             cover_type=cover_type,
+            cover_code=cover_code,
             species_group=eco_kv.get("gr_ess") or None,
             slope_class=eco_kv.get("cl_pent") or None,
             drainage_class=eco_kv.get("cl_drai") or None,
@@ -529,17 +816,36 @@ async def get_site_constraints(
         max_lon = max(max_lon, h_lon)
         min_lat = min(min_lat, h_lat)
         max_lat = max(max_lat, h_lat)
+    for wp in (request.trench_waypoints or []):
+        min_lon = min(min_lon, float(wp[0]))
+        max_lon = max(max_lon, float(wp[0]))
+        min_lat = min(min_lat, float(wp[1]))
+        max_lat = max(max_lat, float(wp[1]))
 
     query_bbox = [min_lon, min_lat, max_lon, max_lat]
     center_lon = (min_lon + max_lon) / 2.0
     center_lat = (min_lat + max_lat) / 2.0
 
-    # Sample MRNF surficial deposit at first solar array centroid when available (most relevant to racking/trenching)
+    # Sample MRNF surficial deposit at first solar array centroid + trench midpoint (if >25 m away)
     sample_lon, sample_lat = center_lon, center_lat
     if request.panel_polygons:
         c = _polygon_centroid(request.panel_polygons[0])
         if c:
             sample_lon, sample_lat = c
+
+    _, shared_segs = _build_trench_segment_coords(
+        request.home_point, request.panel_polygons, request.trench_waypoints
+    )
+    trench_midpoint: Optional[Tuple[float, float]] = None
+    if request.home_point and _haversine_meters(sample_lon, sample_lat, request.home_point[0], request.home_point[1]) > 25.0:
+        if request.trench_waypoints:
+            mid_wp = request.trench_waypoints[len(request.trench_waypoints) // 2]
+            trench_midpoint = (float(mid_wp[0]), float(mid_wp[1]))
+        else:
+            trench_midpoint = (
+                (sample_lon + float(request.home_point[0])) / 2.0,
+                (sample_lat + float(request.home_point[1])) / 2.0,
+            )
 
     async def _load_dem_metrics():
         try:
@@ -559,9 +865,9 @@ async def get_site_constraints(
             return (TerrainProfile(dem_available=False), None, None, None)
 
     wetlands, hydrography, ecoforestry, dem_bundle = await asyncio.gather(
-        _query_wetlands(query_bbox),
-        _query_hydrography(query_bbox),
-        _query_mrnf_ecoforestry(sample_lon, sample_lat),
+        _query_wetlands(query_bbox, request.panel_polygons, shared_segs),
+        _query_hydrography(query_bbox, request.panel_polygons, shared_segs),
+        _query_mrnf_ecoforestry(sample_lon, sample_lat, trench_midpoint=trench_midpoint),
         _load_dem_metrics(),
     )
     terrain_profile, dtm, inv_transform, transformer = dem_bundle
@@ -572,6 +878,7 @@ async def get_site_constraints(
         dtm=dtm,
         inv_transform=inv_transform,
         transformer=transformer,
+        trench_waypoints=request.trench_waypoints,
     )
 
     return SiteConstraintsResponse(
