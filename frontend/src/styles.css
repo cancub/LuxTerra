@@ -3115,3 +3115,447 @@ input:focus, select:focus {
     display: inline-flex;
   }
 }
+
+/* ==========================================================================
+   Quebec Solar System Cost Estimator Panel (Nordic Daylight Studio)
+   ========================================================================== */
+.cost-estimator-panel {
+  position: fixed;
+  top: 72px;
+  right: 16px;
+  width: min(410px, calc(100vw - 32px));
+  max-height: calc(100vh - 110px);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+.cost-estimator-panel.hidden {
+  display: none;
+}
+
+.cost-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-card);
+  background: rgba(255, 255, 255, 0.55);
+}
+
+.cost-panel-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.cost-panel-title-group svg {
+  color: var(--accent-sun);
+}
+
+.cost-region-badge {
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #c2410c;
+  background: rgba(234, 88, 12, 0.12);
+  border: 1px solid rgba(234, 88, 12, 0.28);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+
+.cost-close-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cost-close-btn:hover {
+  background: rgba(15, 23, 42, 0.1);
+  color: var(--text-primary);
+}
+
+.cost-panel-body {
+  padding: 12px 14px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cost-empty-banner {
+  padding: 12px;
+  border-radius: 10px;
+  background: rgba(234, 88, 12, 0.08);
+  border: 1px solid rgba(234, 88, 12, 0.25);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.cost-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.cost-kpi-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--border-card);
+}
+
+.cost-kpi-card.is-primary {
+  background: rgba(234, 88, 12, 0.09);
+  border-color: rgba(234, 88, 12, 0.35);
+}
+
+.cost-kpi-label {
+  font-size: 0.65rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.cost-kpi-value {
+  font-family: var(--font-mono);
+  font-size: 0.96rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.cost-kpi-card.is-primary .cost-kpi-value {
+  color: #c2410c;
+}
+
+.cost-kpi-sub {
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.cost-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-card);
+}
+
+.cost-section:first-child {
+  border-top: none;
+  padding-top: 0;
+}
+
+.cost-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
+.cost-loading-tag {
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--accent-solar);
+}
+
+.cost-home-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.cost-trench-badge {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: rgba(15, 23, 42, 0.05);
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+
+.cost-inline-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.cost-segmented {
+  display: inline-flex;
+  background: rgba(15, 23, 42, 0.06);
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.cost-seg-btn {
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.cost-seg-btn.active {
+  background: #ffffff;
+  color: #c2410c;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.cost-opendata-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cost-data-pill {
+  font-size: 0.72rem;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--border-card);
+  background: rgba(255, 255, 255, 0.72);
+  color: var(--text-primary);
+}
+
+.cost-data-pill.is-warn {
+  background: rgba(234, 88, 12, 0.1);
+  border-color: rgba(234, 88, 12, 0.35);
+  color: #9a3412;
+}
+
+.cost-data-pill.is-ok {
+  background: rgba(5, 150, 105, 0.09);
+  border-color: rgba(5, 150, 105, 0.25);
+  color: #065f46;
+}
+
+.cost-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.cost-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.cost-field select,
+.cost-field input {
+  width: 100%;
+  height: 30px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+}
+
+.cost-checkbox-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.cost-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.76rem;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.cost-checkbox input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent-sun);
+  cursor: pointer;
+}
+
+.cost-table {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cost-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
+.cost-row-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.cost-row-label {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cost-row-sub {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+}
+
+.cost-row-amt {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.cost-row.is-divider {
+  padding-top: 6px;
+  margin-top: 2px;
+  border-top: 1px dashed rgba(15, 23, 42, 0.16);
+}
+
+.cost-row.is-grant .cost-row-label,
+.cost-row.is-grant .cost-row-amt {
+  color: #059669;
+}
+
+.cost-row.is-total {
+  padding-top: 7px;
+  margin-top: 2px;
+  border-top: 1.5px solid rgba(15, 23, 42, 0.2);
+  font-size: 0.88rem;
+}
+
+.cost-row.is-total .cost-row-amt {
+  color: #c2410c;
+  font-size: 0.96rem;
+}
+
+.cost-alerts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cost-alert {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 0.74rem;
+  line-height: 1.35;
+}
+
+.cost-alert.is-warning {
+  background: rgba(234, 88, 12, 0.1);
+  border: 1px solid rgba(234, 88, 12, 0.3);
+  color: #7c2d12;
+}
+
+.cost-alert.is-info {
+  background: rgba(2, 132, 199, 0.08);
+  border: 1px solid rgba(2, 132, 199, 0.25);
+  color: #0c4a6e;
+}
+
+.cost-advanced-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border-card);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.04);
+  color: var(--text-primary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cost-advanced-grid {
+  margin-top: 4px;
+}
+
+.cost-reset-wrap button {
+  height: 30px;
+  justify-content: center;
+}
+
+/* Home Tie-In Map Marker */
+.home-tiein-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: #ea580c;
+  color: #ffffff;
+  border: 2px solid #ffffff;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.35);
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: grab;
+  user-select: none;
+}
+
+.home-tiein-marker:active {
+  cursor: grabbing;
+}
+
+@media (max-width: 768px), (max-height: 500px) {
+  .cost-estimator-panel {
+    top: 54px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: calc(100vh - 130px);
+  }
+
+  .cost-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}

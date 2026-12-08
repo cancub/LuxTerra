@@ -163,3 +163,20 @@ export async function selectCanopyObject(lon, lat, options = {}) {
     }
   );
 }
+
+/**
+ * Query Quebec open-data site constraints (MELCCFP wetlands, MRNF hydrography,
+ * physiographic bedrock/snow-load estimate, and trench distances).
+ */
+export async function fetchSiteConstraints(payload, signal = null) {
+  const response = await fetch('/api/site/constraints', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal
+  });
+  if (!response.ok) {
+    throw new Error(`Site constraints request failed (HTTP ${response.status})`);
+  }
+  return response.json();
+}

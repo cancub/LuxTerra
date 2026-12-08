@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  QUEBEC_TAX_RATE,
+  computeTrenchRoutes,
+  computeClearingAreaM2,
+  sizeFeederConductor,
+  estimateSystemCost
+} from '../src/utils/costEstimator.js';
+
+test('computeTrenchRoutes computes shorter shared trunk than separate runs for 2 arrays', () => {
+  const home = [-74.2680, 45.7780];
+  const array1 = [
+    [-74.2684, 45.7768],
+    [-74.2681, 45.7768],
+    [-74.2681, 45.7770],
+    [-74.2684, 45.7770]
+  ];
+  const array2 = [
+    [-74.2690, 45.7768],
+    [-74.2687, 45.7768],
+    [-74.2687, 45.7770],
+    [-74.2690, 45.7770]
+  ];
+
+  const shared = computeTrenchRoutes(home, [array1, array2], 'shared');
+  const separate = computeTrenchRoutes(home, [array1, array2], 'separate');
+
+  assert.equal(shared.segments.length, 2);
+  assert.equal(separate.segments.length, 2);
+  assert.ok(shared.totalMeters > 100);
+  assert.ok(shared.totalMeters < separate.totalMeters);
+});
+
+test('computeClearingAreaM2 sums only remove_canopy overrides', () => {
+  const poly = [
+    [-74.268, 45.777],
+    [-74.267, 45.777],
+    [-74.267, 45.778],
+    [-74.268, 45.778],
+    [-74.268, 45.777]
+  ];
+  const area = computeClearingAreaM2([
+    { type: 'to_geology', polygon: poly },
+    { type: 'remove_canopy', polygon: poly }
+  ]);
+  assert.ok(area > 5000 && area < 15000);
+});
+
+test('sizeFeederConductor respects 3% max voltage drop and scales with distance & power', () => {
+  const shortRun = sizeFeederConductor({ powerKw: 10, distanceM: 30, feederType: 'ac', material: 'aluminum', maxVoltageDropPct: 3.0 });
+  const longHeavyRun = sizeFeederConductor({ powerKw: 40, distanceM: 140, feederType: 'ac', material: 'aluminum', maxVoltageDropPct: 3.0 });
+  const dcRun = sizeFeederConductor({ powerKw: 40, distanceM: 140, feederType: 'dc', material: 'aluminum', maxVoltageDropPct: 3.0 });
+
+  assert.ok(shortRun.actualDropPct <= 3.0);
+  assert.ok(longHeavyRun.actualDropPct <= 3.0);
+  assert.equal(longHeavyRun.voltageV, 480);
+  assert.equal(dcRun.voltageV, 600);
+  assert.ok(longHeavyRun.wireCostTotal > shortRun.wireCostTotal);
+});
+
+test('estimateSystemCost models Gore-like 69.3 kWp ground-mount with LogisVert, taxes, and Quebec site alerts', () => {
+  const home = [-74.2680, 45.7780];
+  const array1 = [
+    [-74.2684, 45.7768],
+    [-74.2681, 45.7768],
+    [-74.2681, 45.7770],
+    [-74.2684, 45.7770]
+  ];
+  const array2 = [
+    [-74.2690, 45.7768],
+    [-74.2687, 45.7768],
+    [-74.2687, 45.7770],
+    [-74.2690, 45.7770]
+  ];
+
+  const est = estimateSystemCost({
+    panelCount: 126,
+    installedDcKw: 69.3,
+    acCapacityKw: 39.8,
+    deploymentMode: 'ground_mount',
+    panelPolygons: [array1, array2],
+    homePoint: home,
+    shadeOverrides: [{ type: 'remove_canopy', polygon: array1 }],
+    siteConstraints: {
+      geology_estimate: {
+        zone: 'Canadian Shield / Laurentians',
+        bedrock_risk: 'high',
+        recommended_foundation: 'rock_anchors',
+        snow_load_kpa: 3.8,
+        note: 'Shallow Shield bedrock'
+      },
+      wetlands: { detected: true, count: 1, classes: ['Marécage'], available: true },
+      hydrography: { stream_detected: true, count: 2, perennial: true, available: true }
+    },
+    config: {
+      systemType: 'grid_tied',
+      applyLogisVert: true,
+      includeTaxes: true,
+      annualUsageKwh: 25000
+    }
+  });
+
+  assert.equal(est.resolvedFoundation, 'rock_anchors');
+  assert.equal(est.resolvedServiceUpgrade, '400a');
+  assert.ok(est.breakdown.modules > 30000);
+  assert.ok(est.breakdown.trenching > 10000);
+  assert.ok(est.breakdown.treeClearing > 0);
+  assert.equal(est.taxesCost, Math.round(est.subtotalPreTax * QUEBEC_TAX_RATE));
+  assert.ok(est.logisVertGrant > 0 && est.logisVertGrant <= 69300);
+  assert.equal(est.netCost, est.grossTotal - est.logisVertGrant);
+  assert.ok(est.alerts.some((a) => a.title.includes('Service Entrance')));
+  assert.ok(est.alerts.some((a) => a.title.includes('Wetland')));
+  assert.ok(est.alerts.some((a) => a.title.includes('Watercourse')));
+  assert.ok(est.alerts.some((a) => a.title.includes('Bedrock')));
+});

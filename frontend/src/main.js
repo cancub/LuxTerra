@@ -10,6 +10,7 @@ import './styles.css';
 import { initMap } from './components/MapViewer.js';
 import { LayerToggle } from './components/LayerToggle.js';
 import { TownSearch } from './components/TownSearch.js';
+import { CostEstimatorPanel } from './components/CostEstimatorPanel.js';
 import { isQuebecCoordinate } from './services/quebecGeocoder.js';
 import { BoxDrawer } from './components/BoxDrawer.js';
 import { ShapeToolbar } from './components/ShapeToolbar.js';
@@ -80,6 +81,12 @@ if (appContainer) {
           <div class="command-divider"></div>
           <div id="shape-toolbar-primary-mount"></div>
           <div class="command-divider"></div>
+          <button id="cost-estimator-btn" class="command-nav-btn command-icon-btn" title="System Cost Estimator (Québec CAD)" aria-label="System Cost Estimator">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="12" y1="1" x2="12" y2="23"></line>
+              <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"></path>
+            </svg>
+          </button>
           <button id="settings-cog-btn" class="command-nav-btn command-icon-btn" title="PV System Configuration" aria-label="Settings">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="3"></circle>
@@ -151,7 +158,9 @@ if (appContainer) {
   const dateSelectorMount = document.getElementById('date-selector-mount');
   const timelineScrubberMount = document.getElementById('timeline-scrubber-mount');
   const energyMetricsMount = document.getElementById('energy-metrics-mount');
+  const costEstimatorBtn = document.getElementById('cost-estimator-btn');
   const settingsCogBtn = document.getElementById('settings-cog-btn');
+  let costEstimatorPanel = null;
   const settingsMount = document.createElement('div');
   settingsMount.className = 'settings-card-mount';
 
@@ -782,6 +791,28 @@ if (appContainer) {
     }
   }
 
+  function syncCostEstimatorContext(simData = currentSimulationData) {
+    if (!costEstimatorPanel) return;
+    const layout = simData?.layout || null;
+    const summary = simData?.daily_summary || null;
+    const totalPanels = layout?.total_panels ?? summary?.total_panels ?? 0;
+    const installedDcKw = layout?.installed_dc_kw ?? summary?.installed_dc_kw ?? 0;
+    const acCapacityKw = summary?.unshaded_peak_kw || summary?.peak_power_kw || (installedDcKw > 0 ? installedDcKw / 1.25 : 0);
+    const panelPolygons = Array.isArray(currentPolygons) && currentPolygons.length > 0
+      ? currentPolygons
+      : (currentPolygon ? [currentPolygon] : []);
+    costEstimatorPanel.setSimulationContext({
+      panelCount: totalPanels,
+      installedDcKw,
+      acCapacityKw,
+      deploymentMode: simData?.metadata?.deployment_mode || pvConfigPanel?.getConfig?.()?.deploymentMode || 'ground_mount',
+      panelPolygons,
+      bbox: currentContextBbox || currentBbox || null,
+      shadeOverrides: currentOverrides || [],
+      dailyEnergyKwh: summary?.total_energy_kwh || 0
+    });
+  }
+
   function clearSimulationLoadingUI() {
     const loadingPill = document.getElementById('sim-loading-pill');
     if (loadingPill) {
@@ -816,6 +847,7 @@ if (appContainer) {
     }
     solarDashboard.setSimulationData(effectiveData, 1.0);
     syncMobileKpis();
+    syncCostEstimatorContext(effectiveData);
     timeScrubber.setTimeseries(effectiveData.timeseries, effectiveData.daily_summary);
     playbackEngine.setSimulationContext(effectiveData.timeseries.length, effectiveData.metadata.time_step_minutes);
     lastSimulationKey = simKey;
@@ -1320,6 +1352,26 @@ if (appContainer) {
     }
   });
   syncLayerAvailability();
+
+  costEstimatorPanel = new CostEstimatorPanel(map, {
+    showToast,
+    onCostUpdated: (est) => {
+      if (costEstimatorBtn) {
+        costEstimatorBtn.classList.toggle('active', Boolean(costEstimatorPanel?.isOpen));
+        costEstimatorBtn.title = est && est.netCost > 0
+          ? `System Cost Estimator (Est. $${est.netCost.toLocaleString('en-CA')} CAD net)`
+          : 'System Cost Estimator (Québec CAD)';
+      }
+    }
+  });
+  if (costEstimatorBtn) {
+    costEstimatorBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      syncCostEstimatorContext();
+      costEstimatorPanel.toggle();
+      costEstimatorBtn.classList.toggle('active', costEstimatorPanel.isOpen);
+    });
+  }
 
   if (townSearchMount) {
     let userLocationMarker = null;
