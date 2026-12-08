@@ -15,7 +15,7 @@ from .services.occlusion.factory import is_gpu_available
 from .routers.simulate import router as simulate_router
 from .routers.elevation import router as elevation_router
 from .routers.telemetry import router as telemetry_router
-from .routers.site import router as site_router
+from .routers.site import router as site_router, close_site_http_client
 from .telemetry import init_telemetry, shutdown_telemetry
 
 cfg = get_config()
@@ -24,6 +24,7 @@ cfg = get_config()
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     yield
+    await close_site_http_client()
     shutdown_telemetry()
 
 

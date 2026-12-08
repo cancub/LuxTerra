@@ -164,21 +164,62 @@ export async function selectCanopyObject(lon, lat, options = {}) {
   );
 }
 
+async function postJsonWithTimeout(url, payload, signal = null, timeoutMs = 20000, errorPrefix = 'Request failed') {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => controller.abort(signal.reason);
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timerId = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort(new Error(`${errorPrefix} timed out after ${Math.round(timeoutMs / 1000)}s`));
+      }, timeoutMs)
+    : null;
+
+  let response;
+  try {
+    response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (timedOut) {
+      throw new Error(`${errorPrefix} timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
+  } finally {
+    if (timerId !== null) clearTimeout(timerId);
+    if (signal) signal.removeEventListener('abort', onCallerAbort);
+  }
+
+  if (!response.ok) {
+    let detail = `${errorPrefix} (HTTP ${response.status})`;
+    try {
+      const err = await response.json();
+      if (Array.isArray(err?.detail)) {
+        detail = err.detail.map((d) => d?.msg || JSON.stringify(d)).join('; ');
+      } else if (typeof err?.detail === 'object' && err.detail !== null) {
+        detail = err.detail.message || JSON.stringify(err.detail);
+      } else if (err?.detail) {
+        detail = String(err.detail);
+      }
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return response.json();
+}
+
 /**
  * Query Quebec open-data site constraints (MELCCFP wetlands, MRNF hydrography,
  * physiographic bedrock/snow-load estimate, and trench distances).
  */
-export async function fetchSiteConstraints(payload, signal = null) {
-  const response = await fetch('/api/site/constraints', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal
-  });
-  if (!response.ok) {
-    throw new Error(`Site constraints request failed (HTTP ${response.status})`);
-  }
-  return response.json();
+export async function fetchSiteConstraints(payload, signal = null, timeoutMs = 15000) {
+  return postJsonWithTimeout('/api/site/constraints', payload, signal, timeoutMs, 'Site constraints request failed');
 }
 
 /**
@@ -186,20 +227,6 @@ export async function fetchSiteConstraints(payload, signal = null) {
  * using HRDEM LiDAR DTM/DSM, seasonal canopy phenology, shade overrides,
  * row self-shading, and Quebec monthly cloud & snow-soiling factors.
  */
-export async function runAnnualSimulation(payload, signal = null) {
-  const response = await fetch('/api/simulate/annual', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-    signal
-  });
-  if (!response.ok) {
-    let detail = `Annual simulation failed (HTTP ${response.status})`;
-    try {
-      const err = await response.json();
-      if (err?.detail) detail = String(err.detail);
-    } catch (_) {}
-    throw new Error(detail);
-  }
-  return response.json();
+export async function runAnnualSimulation(payload, signal = null, timeoutMs = 45000) {
+  return postJsonWithTimeout('/api/simulate/annual', payload, signal, timeoutMs, 'Annual simulation failed');
 }

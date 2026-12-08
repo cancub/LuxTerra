@@ -303,15 +303,25 @@ class _ClientTraceparentPropagator(TextMapPropagator):
 
 
 class _IgnoreTelemetryInternalLogsFilter(logging.Filter):
-    """Prevent recursive log export from Kafka/OTel internal loggers."""
+    """Prevent recursive log export from Kafka/OTel/telemetry internal loggers."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        return not record.name.startswith(("kafka", "opentelemetry"))
+        return not record.name.startswith((
+            "kafka",
+            "opentelemetry",
+            "backend.app.telemetry",
+            "backend.app.routers.telemetry",
+        ))
 
 
 def _observe_rss_bytes(_options) -> Iterable[metrics.Observation]:
-    # ru_maxrss is KiB on Linux
-    rss_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    try:
+        with open("/proc/self/statm", "r") as f:
+            rss_pages = int(f.read().split()[1])
+        rss_bytes = rss_pages * os.sysconf("SC_PAGE_SIZE")
+    except Exception:
+        # Fallback: ru_maxrss is KiB on Linux
+        rss_bytes = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
     yield metrics.Observation(rss_bytes)
 
 

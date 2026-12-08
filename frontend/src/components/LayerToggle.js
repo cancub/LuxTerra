@@ -411,8 +411,9 @@ export class LayerToggle {
         this.map.once('styledata', apply);
         return;
       }
+      const targetLayer = this.activeLayer;
       try {
-        if (layerId === 'osm') {
+        if (targetLayer === 'osm') {
           this.map.setLayoutProperty('osm-layer', 'visibility', 'visible');
           this.map.setLayoutProperty('esri-layer', 'visibility', 'none');
         } else {

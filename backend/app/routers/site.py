@@ -12,6 +12,7 @@ using cached 1 m HRDEM LiDAR.
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 import time
@@ -27,6 +28,9 @@ from shapely.geometry import LineString, Polygon, shape
 
 from ..dependencies import get_elevation_provider
 from ..interfaces.elevation_source import ElevationProvider
+from ..services.elevation.geo_utils import get_transformer
+
+logger = logging.getLogger(__name__)
 from ..schemas.site import (
     EcoforestryResult,
     GeologyZoneEstimate,
@@ -101,6 +105,14 @@ def _cache_set(key: str, val: Any, ttl: float = GIS_CACHE_TTL_SECONDS) -> None:
 def clear_site_gis_cache() -> None:
     """Clear the in-memory GIS lookup cache (useful for deterministic unit tests)."""
     _GIS_CACHE.clear()
+
+
+async def close_site_http_client() -> None:
+    """Gracefully close the shared pooled httpx AsyncClient on FastAPI shutdown."""
+    global _HTTP_CLIENT
+    if _HTTP_CLIENT is not None and not _HTTP_CLIENT.is_closed:
+        await _HTTP_CLIENT.aclose()
+    _HTTP_CLIENT = None
 
 
 def _haversine_meters(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
@@ -458,7 +470,7 @@ def _compute_terrain_metrics_from_dem(
     if dtm is None or crs is None or transform is None:
         return (TerrainProfile(dem_available=False), None, None, None)
 
-    transformer = Transformer.from_crs("EPSG:4326", crs, always_xy=True)
+    transformer = get_transformer("EPSG:4326", crs)
     inv_transform = ~transform
 
     def _polygons_to_mask(polys: Optional[List[List[List[float]]]]) -> Optional[np.ndarray]:
@@ -847,39 +859,47 @@ async def get_site_constraints(
                 (sample_lat + float(request.home_point[1])) / 2.0,
             )
 
-    async def _load_dem_metrics():
+    async def _load_dem_and_trench():
         try:
-            elev_data = await asyncio.to_thread(
-                elevation_provider.get_elevation_window,
-                min_lon=min_lon,
-                min_lat=min_lat,
-                max_lon=max_lon,
-                max_lat=max_lat,
-                buffer_meters=15.0,
-                target_resolution_m=2.0,
-            )
-            return _compute_terrain_metrics_from_dem(
-                elev_data, request.panel_polygons, request.clearing_polygons
-            )
-        except Exception:
-            return (TerrainProfile(dem_available=False), None, None, None)
+            def _sync_dem_work():
+                elev_data = elevation_provider.get_elevation_window(
+                    min_lon=min_lon,
+                    min_lat=min_lat,
+                    max_lon=max_lon,
+                    max_lat=max_lat,
+                    buffer_meters=15.0,
+                    target_resolution_m=2.0,
+                )
+                tp, dtm, inv_tr, tr = _compute_terrain_metrics_from_dem(
+                    elev_data, request.panel_polygons, request.clearing_polygons
+                )
+                tr_summary = compute_trench_summary(
+                    request.home_point,
+                    request.panel_polygons,
+                    dtm=dtm,
+                    inv_transform=inv_tr,
+                    transformer=tr,
+                    trench_waypoints=request.trench_waypoints,
+                )
+                return (tp, tr_summary)
 
-    wetlands, hydrography, ecoforestry, dem_bundle = await asyncio.gather(
+            return await asyncio.to_thread(_sync_dem_work)
+        except Exception as exc:
+            logger.warning("DEM/trench profiling fallback (no local elevation): %s", exc)
+            tr_summary = compute_trench_summary(
+                request.home_point,
+                request.panel_polygons,
+                trench_waypoints=request.trench_waypoints,
+            )
+            return (TerrainProfile(dem_available=False), tr_summary)
+
+    wetlands, hydrography, ecoforestry, (terrain_profile, trench) = await asyncio.gather(
         _query_wetlands(query_bbox, request.panel_polygons, shared_segs),
         _query_hydrography(query_bbox, request.panel_polygons, shared_segs),
         _query_mrnf_ecoforestry(sample_lon, sample_lat, trench_midpoint=trench_midpoint),
-        _load_dem_metrics(),
+        _load_dem_and_trench(),
     )
-    terrain_profile, dtm, inv_transform, transformer = dem_bundle
     geology_estimate = estimate_quebec_geology_and_snow(sample_lon, sample_lat, ecoforestry)
-    trench = compute_trench_summary(
-        request.home_point,
-        request.panel_polygons,
-        dtm=dtm,
-        inv_transform=inv_transform,
-        transformer=transformer,
-        trench_waypoints=request.trench_waypoints,
-    )
 
     return SiteConstraintsResponse(
         wetlands=wetlands,

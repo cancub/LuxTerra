@@ -139,6 +139,14 @@ export class TownSearch {
     });
 
     this.clearBtn.addEventListener('click', () => {
+      if (this.debounceTimer) {
+        clearTimeout(this.debounceTimer);
+        this.debounceTimer = null;
+      }
+      if (this.abortController) {
+        this.abortController.abort();
+        this.abortController = null;
+      }
       this.inputEl.value = '';
       this.lastQuery = '';
       this.results = [];

@@ -98,7 +98,8 @@ def calculate_module_rack_sky_view_factor(
 def calculate_array_self_shading_fraction(
     layout: PVLayoutResult,
     solar_azimuth_deg: float,
-    solar_elevation_deg: float
+    solar_elevation_deg: float,
+    tilt_deg_override: Optional[float] = None,
 ) -> float:
     """
     Calculates the weighted average self-shading fraction across all panels in the layout.
@@ -123,10 +124,11 @@ def calculate_array_self_shading_fraction(
 
     # First table's tilt and slant height represent the array racking
     ref_table = layout.tables[0]
+    eff_tilt = float(tilt_deg_override) if tilt_deg_override is not None else ref_table.tilt_deg
     row_shaded_fraction = calculate_row_self_shading_fraction(
         row_pitch_m=layout.row_pitch_m,
         slant_height_m=ref_table.slant_height_m,
-        tilt_deg=ref_table.tilt_deg,
+        tilt_deg=eff_tilt,
         solar_azimuth_deg=solar_azimuth_deg,
         solar_elevation_deg=solar_elevation_deg,
         rack_azimuth_deg=ref_table.azimuth_deg

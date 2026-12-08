@@ -25,7 +25,7 @@ import { SolarPanel3DLayer } from './components/SolarPanel3DLayer.js';
 import { rasterizePanelShadowMask, base64ToBytes, decodeBitmask } from './utils/maskDecoder.js';
 import { normalizeBboxCoords as normalizeBboxKey, normalizePolygonCoords as normalizePolygonKey } from './utils/geometry.js';
 import { runSimulation } from './services/api.js';
-import { recordClientAction, recordFrameRenderMs, recordSimCacheLookup } from './utils/telemetry.js';
+import { initTelemetry, recordClientAction, recordFrameRenderMs, recordSimCacheLookup } from './utils/telemetry.js';
 import {
   applyCloudCoverToSimulation,
   cloudDirectTransmittance,
@@ -43,7 +43,7 @@ import {
   updateSatelliteLabelsState
 } from './utils/stateStorage.js';
 
-void import('./utils/telemetry.js').then((m) => m.initTelemetry());
+void initTelemetry();
 
 const appContainer = document.getElementById('app');
 if (appContainer) {
@@ -145,10 +145,14 @@ if (appContainer) {
         <div style="display:flex;align-items:center;justify-content:center;height:100%;color:#e2e8f0;font-family:var(--font-sans,sans-serif);padding:24px;text-align:center;">
           <div class="glass-panel" style="padding:20px 24px;max-width:440px;">
             <div style="font-weight:600;margin-bottom:8px;">Map failed to initialize (WebGL unavailable)</div>
-            <div style="font-size:0.875rem;color:#94a3b8;">${err?.message || 'Please enable hardware acceleration / WebGL or reload the browser.'}</div>
+            <div id="map-init-error-msg" style="font-size:0.875rem;color:#94a3b8;"></div>
           </div>
         </div>
       `;
+      const msgEl = mapEl.querySelector('#map-init-error-msg');
+      if (msgEl) {
+        msgEl.textContent = err?.message || 'Please enable hardware acceleration / WebGL or reload the browser.';
+      }
     }
     throw err;
   }
@@ -666,6 +670,9 @@ if (appContainer) {
 
   map.on('mousemove', (e) => {
     if (!solarPanel3DLayer || !solarPanel3DLayer.isVisible()) return;
+    if (costEstimatorPanel && (costEstimatorPanel.isPickingHome || costEstimatorPanel.isPickingWaypoint)) {
+      return;
+    }
     if (map.isMoving() || (boxDrawer && (boxDrawer.isDrawingActive || boxDrawer.isResizing))) {
       solarPanel3DLayer.setHoveredPanel(null);
       return;
@@ -733,6 +740,7 @@ if (appContainer) {
 
     solarDashboard.setScaleFactor(scaleFactor);
     syncMobileKpis();
+    syncCostEstimatorContext();
   }, { isModal: true });
   currentPotentialScale = pvConfigPanel.getConfig().potentialScale || 'colorblind';
 
@@ -1049,11 +1057,13 @@ if (appContainer) {
         }
         panelShadowBytes = rasterizePanelShadowMask(
           currentSimulationData.layout,
+          metric.solar_azimuth_deg,
+          metric.solar_elevation_deg,
           meta.patch_bounds_wgs84,
           meta.grid_rows,
           meta.grid_cols,
-          metric.solar_azimuth_deg,
-          metric.solar_elevation_deg,
+          activeBaseLayer === 'satellite' ? currentChmBytes : null,
+          currentOutsideMaskBytes,
           scratchPanelShadowBytes
         );
       }

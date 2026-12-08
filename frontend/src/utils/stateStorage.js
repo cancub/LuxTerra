@@ -167,7 +167,7 @@ export function validateSelection(selection) {
  */
 export function validateMapState(mapObj) {
   if (!mapObj || typeof mapObj !== 'object') {
-    return { ...DEFAULT_APP_STATE.map };
+    return { ...DEFAULT_APP_STATE.map, center: [...DEFAULT_APP_STATE.map.center] };
   }
 
   const center = isValidCenter(mapObj.center)
@@ -192,11 +192,13 @@ export function validateMapState(mapObj) {
 function defaultAppStateCopy() {
   return {
     version: DEFAULT_APP_STATE.version,
-    map: { ...DEFAULT_APP_STATE.map },
+    map: { ...DEFAULT_APP_STATE.map, center: [...DEFAULT_APP_STATE.map.center] },
     layer: DEFAULT_APP_STATE.layer,
+    satelliteLabels: DEFAULT_APP_STATE.satelliteLabels,
     selection: null,
     shadeOverrides: [],
-    date: DEFAULT_APP_STATE.date
+    date: DEFAULT_APP_STATE.date,
+    cloudCover: DEFAULT_APP_STATE.cloudCover
   };
 }
 
@@ -291,23 +293,36 @@ export function saveAppState(state, customStorage = null) {
   const storage = getStorage(customStorage);
   if (!storage) return false;
 
+  const sanitized = {
+    version: 1,
+    map: validateMapState(state.map),
+    layer: isValidLayer(state.layer) ? state.layer : DEFAULT_APP_STATE.layer,
+    satelliteLabels: typeof state.satelliteLabels === 'boolean'
+      ? state.satelliteLabels
+      : DEFAULT_APP_STATE.satelliteLabels,
+    selection: validateSelection(state.selection),
+    shadeOverrides: validateShadeOverrides(state.shadeOverrides),
+    date: isValidDate(state.date) ? state.date : DEFAULT_APP_STATE.date,
+    cloudCover: typeof state.cloudCover === 'number' && Number.isFinite(state.cloudCover)
+      ? Math.min(1.0, Math.max(0.0, state.cloudCover))
+      : DEFAULT_APP_STATE.cloudCover
+  };
   try {
-    const sanitized = {
-      version: 1,
-      map: validateMapState(state.map),
-      layer: isValidLayer(state.layer) ? state.layer : DEFAULT_APP_STATE.layer,
-      selection: validateSelection(state.selection),
-      shadeOverrides: validateShadeOverrides(state.shadeOverrides),
-      date: isValidDate(state.date) ? state.date : DEFAULT_APP_STATE.date,
-      cloudCover: typeof state.cloudCover === 'number' && Number.isFinite(state.cloudCover)
-        ? Math.min(1.0, Math.max(0.0, state.cloudCover))
-        : DEFAULT_APP_STATE.cloudCover
-    };
     storage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(sanitized));
     return true;
   } catch (err) {
-    console.warn('Failed to save app state to localStorage:', err);
-    return false;
+    // Fallback on QuotaExceededError: strip base64 thumbnails from shadeOverrides and retry
+    try {
+      const compact = {
+        ...sanitized,
+        shadeOverrides: sanitized.shadeOverrides.map(({ thumbnail, ...rest }) => rest)
+      };
+      storage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(compact));
+      return true;
+    } catch (retryErr) {
+      console.warn('Failed to save app state to localStorage:', retryErr || err);
+      return false;
+    }
   }
 }
 

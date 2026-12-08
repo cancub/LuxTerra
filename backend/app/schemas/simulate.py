@@ -235,7 +235,13 @@ class SimulateRequest(BaseModel):
                 raise ValueError(
                     f"Selected area ({area:,.1f} m²) exceeds the maximum allowable limit of {max_area:,.0f} m²."
                 )
-            eff_area = area
+            eff_area = (
+                calculate_bbox_area_meters(
+                    self.context_bbox.min_lon, self.context_bbox.min_lat, self.context_bbox.max_lon, self.context_bbox.max_lat
+                )
+                if self.context_bbox
+                else area
+            )
 
         est_pixels = eff_area / (self.resolution_m ** 2)
         est_frames = 1440.0 / self.time_step_minutes
@@ -451,6 +457,7 @@ class AnnualSimulateRequest(BaseModel):
                 raise ValueError(
                     f"Enclosing bounding box area ({bbox_area:,.1f} m²) is disproportionately large."
                 )
+            eff_area = bbox_area
         else:
             area = calculate_bbox_area_meters(
                 self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat
@@ -459,6 +466,15 @@ class AnnualSimulateRequest(BaseModel):
                 raise ValueError(
                     f"Selected area ({area:,.1f} m²) exceeds maximum limit of {max_area:,.0f} m²."
                 )
+            eff_area = area
+
+        # Annual sim runs 12 days (~12h daylight each -> 720 * 12 / step_min frames)
+        est_pixels = eff_area / (self.resolution_m ** 2)
+        est_frames = (12.0 * 720.0) / self.time_step_minutes
+        if est_pixels * est_frames > 350_000_000:
+            raise ValueError(
+                "Annual simulation exceeds compute budget. Increase resolution_m or time_step_minutes."
+            )
         return self
 
 

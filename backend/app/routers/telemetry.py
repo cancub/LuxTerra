@@ -2,6 +2,7 @@
 Browser OTLP/HTTP -> Kafka proxy and frontend telemetry configuration endpoints.
 """
 
+import asyncio
 import logging
 from fastapi import APIRouter, HTTPException, Request, Response, status
 
@@ -38,15 +39,29 @@ async def ingest_otlp_signal(signal: str, request: Request):
     if not is_telemetry_enabled():
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-    body = await request.body()
-    if len(body) > _MAX_PAYLOAD_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="Telemetry payload exceeds 2MB limit",
-        )
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > _MAX_PAYLOAD_BYTES:
+                raise HTTPException(
+                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    detail="Telemetry payload exceeds 2MB limit",
+                )
+        except ValueError:
+            pass
+
+    chunks = bytearray()
+    async for chunk in request.stream():
+        chunks.extend(chunk)
+        if len(chunks) > _MAX_PAYLOAD_BYTES:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail="Telemetry payload exceeds 2MB limit",
+            )
+    body = bytes(chunks)
 
     try:
-        ok = forward_otlp_to_kafka(signal, body)
+        ok = await asyncio.to_thread(forward_otlp_to_kafka, signal, body)
         if not ok:
             telemetry_proxy_errors_counter.add(1, {"signal": signal, "status": "kafka_error"})
             logger.warning("OTLP Kafka proxy forwarding failed", extra={"signal": signal})

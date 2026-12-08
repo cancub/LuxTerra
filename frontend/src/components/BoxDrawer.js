@@ -1311,6 +1311,7 @@ export class BoxDrawer {
         ];
         this.currentBbox = bbox;
         this.currentPolygon = null;
+        this.currentPolygons = [];
         this.renderFinalBbox(bbox, clamped.isClamped);
 
         const msg = `${clamped.widthM.toFixed(0)}m × ${clamped.heightM.toFixed(0)}m · ${clamped.areaM2.toLocaleString('en-US', { maximumFractionDigits: 0 })} m²${clamped.isClamped ? ' (Max 100,000 m² reached)' : ''}`;
@@ -1484,6 +1485,7 @@ export class BoxDrawer {
         } else {
           this.currentBbox = null;
           this.currentPolygon = null;
+          this.currentPolygons = [];
           this.clearDrawingSources();
           this.notifyState();
         }
@@ -2541,19 +2543,29 @@ export class BoxDrawer {
       [e, n],
       [w, n]
     ];
-    const pointInPoly = (pt) => {
+    const pointOnOrInPoly = (pt) => {
       const [x, y] = pt;
+      const eps = 1e-7;
       let inside = false;
       for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
         const [xi, yi] = poly[i];
         const [xj, yj] = poly[j];
+        // Treat points lying within epsilon of an edge segment as enclosed
+        const dx = xj - xi;
+        const dy = yj - yi;
+        const lenSq = dx * dx + dy * dy;
+        if (lenSq > 0) {
+          const t = Math.max(0, Math.min(1, ((x - xi) * dx + (y - yi) * dy) / lenSq));
+          const distSq = (x - (xi + t * dx)) ** 2 + (y - (yi + t * dy)) ** 2;
+          if (distSq <= eps * eps) return true;
+        }
         const intersect = ((yi > y) !== (yj > y)) &&
           (x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-18) + xi);
         if (intersect) inside = !inside;
       }
       return inside;
     };
-    return corners.every(pointInPoly);
+    return corners.every(pointOnOrInPoly);
   }
 
   setContextPolygon(points, notify = true) {
@@ -2811,6 +2823,29 @@ export class BoxDrawer {
       );
       const summary = this._computePolygonsSummary(this.currentPolygons);
       this.currentBbox = summary ? summary.bbox : this._translateBbox(this.moveOrigSnapshot.bbox, dLon, dLat);
+      if (this.currentContextBbox && this.currentBbox) {
+        const expanded = [
+          Math.min(this.currentContextBbox[0], this.currentBbox[0]),
+          Math.min(this.currentContextBbox[1], this.currentBbox[1]),
+          Math.max(this.currentContextBbox[2], this.currentBbox[2]),
+          Math.max(this.currentContextBbox[3], this.currentBbox[3])
+        ];
+        if (
+          expanded[0] !== this.currentContextBbox[0] ||
+          expanded[1] !== this.currentContextBbox[1] ||
+          expanded[2] !== this.currentContextBbox[2] ||
+          expanded[3] !== this.currentContextBbox[3]
+        ) {
+          this.currentContextBbox = expanded;
+          this.currentContextPolygon = [
+            [expanded[0], expanded[1]],
+            [expanded[2], expanded[1]],
+            [expanded[2], expanded[3]],
+            [expanded[0], expanded[3]],
+            [expanded[0], expanded[1]]
+          ];
+        }
+      }
     } else {
       this.currentPolygons = movedPoly ? [movedPoly] : [];
       this.currentBbox = this._translateBbox(this.moveOrigSnapshot.bbox, dLon, dLat);

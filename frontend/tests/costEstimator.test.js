@@ -46,9 +46,10 @@ test('computeClearingAreaM2 sums only remove_canopy overrides', () => {
   ];
   const area = computeClearingAreaM2([
     { type: 'to_geology', polygon: poly },
-    { type: 'remove_canopy', polygon: poly }
+    { type: 'remove_canopy', polygon: poly },
+    { type: 'remove_canopy', center: [-74.268, 45.777], radius_m: 10 }
   ]);
-  assert.ok(area > 5000 && area < 15000);
+  assert.ok(area > 5300 && area < 15400);
 });
 
 test('sizeFeederConductor respects 3% max voltage drop and scales with distance & power', () => {

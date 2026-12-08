@@ -151,6 +151,7 @@ class LocalGeoTIFFProvider(ElevationProvider):
         max_lat: float,
         buffer_meters: float = 1000.0,
         skip_dtm: bool = False,
+        existing_dtm_name: Optional[str] = None,
     ) -> Tuple[Optional[Path], Optional[Path]]:
         """
         Dynamically discovers and acquires a 1m LiDAR DTM and paired DSM raster from official NRCan STAC & S3 COG catalog
@@ -177,20 +178,25 @@ class LocalGeoTIFFProvider(ElevationProvider):
                 logger.warning("No DTM asset URL found in matching NRCan STAC records")
                 return (None, None)
 
-            # Calculate buffered bounds to ensure full raymarching search radius is contained (+200m margin)
+            # Always acquire at least a 1,000m raymarch buffer (+200m margin) so small-buffer callers
+            # like /api/site/constraints or /select-object never poison the cache with tiny tiles.
+            acq_buffer = max(float(buffer_meters), 1000.0)
             geo_info = buffer_bounding_box_meters(
-                min_lon, min_lat, max_lon, max_lat, buffer_meters=buffer_meters + 200.0
+                min_lon, min_lat, max_lon, max_lat, buffer_meters=acq_buffer + 200.0
             )
             wgs84_buffered = geo_info["buffered_bounds_wgs84"]
 
             center_lon = (min_lon + max_lon) / 2.0
             center_lat = (min_lat + max_lat) / 2.0
-            buf_tag = int(round(buffer_meters))
+            buf_tag = int(round(acq_buffer))
             bounds_sig = hashlib.sha1(
                 f"{wgs84_buffered[0]:.4f},{wgs84_buffered[1]:.4f},{wgs84_buffered[2]:.4f},{wgs84_buffered[3]:.4f}".encode()
             ).hexdigest()[:6]
             dtm_filename = f"dtm_auto_{center_lat:.3f}_{center_lon:.3f}_b{buf_tag}_{bounds_sig}.tif"
-            dsm_filename = f"dsm_auto_{center_lat:.3f}_{center_lon:.3f}_b{buf_tag}_{bounds_sig}.tif"
+            if skip_dtm and existing_dtm_name:
+                dsm_filename = existing_dtm_name.replace("dtm", "dsm").replace("DTM", "DSM")
+            else:
+                dsm_filename = f"dsm_auto_{center_lat:.3f}_{center_lon:.3f}_b{buf_tag}_{bounds_sig}.tif"
 
             cached_dtm = None
             if not skip_dtm:
@@ -271,27 +277,40 @@ class LocalGeoTIFFProvider(ElevationProvider):
 
         b_min_lon, b_min_lat, b_max_lon, b_max_lat = geo_info["buffered_bounds_wgs84"]
         tile_pairs = self.cache_manager.get_tile_pairs(b_min_lon, b_min_lat, b_max_lon, b_max_lat)
-        # Ensure cached tiles actually cover the inner target patch (not merely grazing the 1km buffer)
+        # Ensure cached tiles cover both the inner patch AND >=95% of the requested raymarch buffer
+        # (prevents small-buffer tiles like b15 from starving 1km shadow simulations).
         inner_box = box(min_lon, min_lat, max_lon, max_lat)
+        buffered_box = box(b_min_lon, b_min_lat, b_max_lon, b_max_lat)
         inner_covered = False
+        buffer_covered = False
         if tile_pairs:
+            from shapely.ops import unary_union
             manifest = self.cache_manager.load_manifest()
             cached_names = {p[0].name for p in tile_pairs if p[0]}
+            tile_geoms = []
             for t in manifest.get("tiles", []):
-                if t.get("filename") in cached_names and box(*t["bounds_wgs84"]).intersects(inner_box):
-                    inner_covered = True
-                    break
+                if t.get("filename") in cached_names and t.get("bounds_wgs84"):
+                    g = box(*t["bounds_wgs84"])
+                    tile_geoms.append(g)
+                    if g.intersects(inner_box):
+                        inner_covered = True
+            if inner_covered and tile_geoms and buffered_box.area > 0:
+                covered_union = unary_union(tile_geoms)
+                coverage_ratio = covered_union.intersection(buffered_box).area / buffered_box.area
+                buffer_covered = coverage_ratio >= 0.95
 
-        dtm_path, dsm_path = tile_pairs[0] if (tile_pairs and inner_covered) else (None, None)
+        has_full_coverage = bool(tile_pairs and inner_covered and buffer_covered)
+        dtm_path, dsm_path = tile_pairs[0] if has_full_coverage else (None, None)
         if not dtm_path or not dsm_path:
             logger.info(
-                f"Local elevation coverage incomplete (dtm={dtm_path is not None}, dsm={dsm_path is not None}) "
+                f"Local elevation coverage incomplete (dtm={dtm_path is not None}, dsm={dsm_path is not None}, buf_ok={buffer_covered}) "
                 f"for [{min_lon:.4f}, {min_lat:.4f}, {max_lon:.4f}, {max_lat:.4f}]. Attempting on-demand acquisition..."
             )
             acq_dtm, acq_dsm = self.acquire_covering_tile_pair(
                 min_lon, min_lat, max_lon, max_lat,
                 buffer_meters=buffer_meters,
                 skip_dtm=bool(dtm_path),
+                existing_dtm_name=dtm_path.name if dtm_path else None,
             )
             if not dtm_path and acq_dtm:
                 dtm_path = acq_dtm
@@ -299,6 +318,9 @@ class LocalGeoTIFFProvider(ElevationProvider):
                 dsm_path = acq_dsm
             if dtm_path:
                 tile_pairs = [(dtm_path, dsm_path)] + [p for p in tile_pairs if p[0] != dtm_path]
+            elif tile_pairs and inner_covered:
+                # Graceful offline fallback: if NRCan STAC is unreachable, use best partial local tile
+                dtm_path, dsm_path = tile_pairs[0]
 
         if not dtm_path:
             raise FileNotFoundError(
@@ -410,9 +432,22 @@ class LocalGeoTIFFProvider(ElevationProvider):
             "tile_source": str(dtm_path.name),
             "dsm_tile_source": str(dsm_path.name) if dsm_path else None
         }
+        max_cache_bytes = 384 * 1024 * 1024  # 384 MiB cap across cached elevation windows
+
+        def _entry_nbytes(entry: dict) -> int:
+            total = 0
+            for k in ("dtm", "dsm", "chm"):
+                arr = entry.get(k)
+                if isinstance(arr, np.ndarray):
+                    total += int(arr.nbytes)
+            return total
+
         with self._window_cache_lock:
             self._window_cache[cache_key] = result
             self._window_cache.move_to_end(cache_key)
-            while len(self._window_cache) > 4:
+            while len(self._window_cache) > 4 or (
+                len(self._window_cache) > 1
+                and sum(_entry_nbytes(v) for v in self._window_cache.values()) > max_cache_bytes
+            ):
                 self._window_cache.popitem(last=False)
         return dict(result)

@@ -181,7 +181,8 @@ class TileCacheManager:
 
                 dtm_candidate = self.cache_dir / tile["filename"]
                 if not dtm_candidate.exists() and tile.get("path"):
-                    dtm_candidate = Path(tile["path"])
+                    raw_dtm_p = Path(tile["path"])
+                    dtm_candidate = raw_dtm_p if raw_dtm_p.is_absolute() else (self.cache_dir.parent / raw_dtm_p)
 
                 if not dtm_candidate.exists():
                     continue
@@ -271,7 +272,7 @@ class TileCacheManager:
                         existing_manifest = json.load(f)
                     if existing_manifest == manifest:
                         self._manifest_cache = manifest
-                        self._manifest_mtime = self.manifest_path.stat().st_mtime
+                        self._manifest_mtime = self.manifest_path.stat().st_mtime_ns
                         return manifest
                 except Exception as e:
                     logger.debug(f"Could not compare existing manifest: {e}")
@@ -287,7 +288,7 @@ class TileCacheManager:
                 raise
 
             self._manifest_cache = manifest
-            self._manifest_mtime = self.manifest_path.stat().st_mtime
+            self._manifest_mtime = self.manifest_path.stat().st_mtime_ns
             return manifest
 
     def upsert_manifest_tile(self, filepath: Path, layer: str = "dtm") -> Dict[str, Any]:

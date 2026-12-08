@@ -199,10 +199,14 @@ export function computeClearingAreaM2(shadeOverrides) {
   if (!Array.isArray(shadeOverrides) || shadeOverrides.length === 0) return 0;
   let total = 0;
   for (const ov of shadeOverrides) {
-    if (ov?.type !== 'remove_canopy' || !Array.isArray(ov.polygon) || ov.polygon.length < 3) continue;
-    const dims = computePolygonDimensions(ov.polygon);
-    if (dims && Number.isFinite(dims.areaM2)) {
-      total += dims.areaM2;
+    if (ov?.type !== 'remove_canopy') continue;
+    if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+      const dims = computePolygonDimensions(ov.polygon);
+      if (dims && Number.isFinite(dims.areaM2)) {
+        total += dims.areaM2;
+      }
+    } else if (Number.isFinite(ov.radius_m) && ov.radius_m > 0) {
+      total += Math.PI * ov.radius_m * ov.radius_m;
     }
   }
   return total;

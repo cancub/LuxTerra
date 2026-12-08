@@ -7,6 +7,7 @@ import {
   saveAppState,
   updateMapState,
   updateLayerState,
+  updateSatelliteLabelsState,
   updateSelectionState,
   updateDateState,
   clearAppState,
@@ -237,4 +238,34 @@ test('stateStorage: partial update helpers preserve existing fields', () => {
   // 5. Clear all app state
   clearAppState(storage);
   assert.equal(storage.getItem(APP_STATE_STORAGE_KEY), null);
+});
+
+test('stateStorage: satelliteLabels persists and QuotaExceededError strips thumbnails', () => {
+  const storage = createMockStorage();
+  updateSatelliteLabelsState(false, storage);
+  assert.equal(loadAppState(storage).satelliteLabels, false);
+  updateSatelliteLabelsState(true, storage);
+  assert.equal(loadAppState(storage).satelliteLabels, true);
+
+  let attempts = 0;
+  const quotaStorage = {
+    getItem: () => null,
+    setItem: (_k, val) => {
+      attempts++;
+      if (attempts === 1 && val.includes('data:image/png')) {
+        throw new Error('QuotaExceededError');
+      }
+      quotaStorage._saved = val;
+    },
+    removeItem: () => {}
+  };
+  const ok = saveAppState({
+    map: { center: [-73.6, 45.5], zoom: 15, pitch: 0, bearing: 0 },
+    layer: 'esri',
+    satelliteLabels: false,
+    shadeOverrides: [{ type: 'remove_canopy', center: [-73.6, 45.5], radius_m: 12, thumbnail: 'data:image/png;base64,AAA' }]
+  }, quotaStorage);
+  assert.equal(ok, true);
+  assert.equal(attempts, 2);
+  assert.ok(!quotaStorage._saved.includes('data:image/png'));
 });

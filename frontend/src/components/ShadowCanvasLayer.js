@@ -81,35 +81,42 @@ export class ShadowCanvasLayer {
 
   attachLayer(coordinates) {
     if (typeof this.map.getSource !== 'function') return;
-    if (this.map.getSource(this.sourceId)) return;
+    if (this.map.getSource(this.sourceId) && this.map.getLayer?.(this.layerId)) {
+      this.isLayerAttached = true;
+      return;
+    }
 
     try {
-      this.map.addSource(this.sourceId, {
-        type: 'canvas',
-        canvas: this.shadowRenderer.getCanvas(),
-        coordinates: coordinates,
-        animate: false
-      });
+      if (!this.map.getSource(this.sourceId)) {
+        this.map.addSource(this.sourceId, {
+          type: 'canvas',
+          canvas: this.shadowRenderer.getCanvas(),
+          coordinates: coordinates,
+          animate: false
+        });
+      }
 
-      // Insert layer beneath labels/draw overlays if possible
-      const beforeId = this.map.getLayer('draw-box-fill') ? 'draw-box-fill' : undefined;
+      if (!this.map.getLayer?.(this.layerId)) {
+        // Insert layer beneath labels/draw overlays if possible
+        const beforeId = this.map.getLayer?.('draw-box-fill') ? 'draw-box-fill' : undefined;
 
-      this.map.addLayer(
-        {
-          id: this.layerId,
-          type: 'raster',
-          source: this.sourceId,
-          layout: {
-            visibility: this.visible ? 'visible' : 'none'
+        this.map.addLayer(
+          {
+            id: this.layerId,
+            type: 'raster',
+            source: this.sourceId,
+            layout: {
+              visibility: this.visible ? 'visible' : 'none'
+            },
+            paint: {
+              'raster-fade-duration': 0,
+              'raster-resampling': 'nearest',
+              'raster-opacity': this._shadowOpacity
+            }
           },
-          paint: {
-            'raster-fade-duration': 0,
-            'raster-resampling': 'nearest',
-            'raster-opacity': this._shadowOpacity
-          }
-        },
-        beforeId
-      );
+          beforeId
+        );
+      }
 
       this.isLayerAttached = true;
     } catch (err) {

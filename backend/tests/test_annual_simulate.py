@@ -216,3 +216,25 @@ async def test_api_simulate_annual_montreal_cached_tile():
     assert data["specific_yield_kwh_per_kwp"] > 500
     assert data["climate_zone"].startswith("Montréal")
     assert elapsed < 15.0
+
+
+def test_annual_and_daily_compute_budget_guards():
+    from backend.app.schemas.simulate import SimulateRequest
+
+    # AnnualSimulateRequest rejects excessive pixel*frame compute budgets (~80,000 m² at 0.5m / 5min = ~553M)
+    with pytest.raises(ValueError, match="compute budget"):
+        AnnualSimulateRequest(
+            bbox=GeoBoundingBox(min_lon=-73.6195, min_lat=45.5005, max_lon=-73.6165, max_lat=45.5030),
+            resolution_m=0.5,
+            time_step_minutes=5,
+        )
+
+    # SimulateRequest enforces compute budget on context_bbox (~200,000 m² at 0.5m / 1min = ~1.15B) even without polygons
+    with pytest.raises(ValueError, match="compute budget"):
+        SimulateRequest(
+            bbox=GeoBoundingBox(min_lon=-73.6182, min_lat=45.5022, max_lon=-73.6180, max_lat=45.5024),
+            context_bbox=GeoBoundingBox.model_construct(min_lon=-73.621, min_lat=45.500, max_lon=-73.615, max_lat=45.504),
+            date="2026-06-21",
+            resolution_m=0.5,
+            time_step_minutes=1,
+        )

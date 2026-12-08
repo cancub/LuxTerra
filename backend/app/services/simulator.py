@@ -704,8 +704,7 @@ class SimulationOrchestrator:
         """
         Executes a 24-hour simulation for the requested bounding box and date.
         """
-        with _SIMULATION_SEMAPHORE:
-            return self._run_simulation_impl(request)
+        return self._run_simulation_impl(request)
 
     def _run_simulation_impl(self, request: SimulateRequest) -> SimulateResponse:
         # 1. Extract elevation window (co-registered DTM, DSM, and CHM)
@@ -825,7 +824,7 @@ class SimulationOrchestrator:
             ground_canopy_shade_levels_arr = None
             visual_canopy_shade_levels_arr = None
 
-            with with_span(
+            with _SIMULATION_SEMAPHORE, with_span(
                 "luxterra.simulation.raymarch",
                 {
                     "engine": type(self.occlusion_engine).__name__,
@@ -990,7 +989,7 @@ class SimulationOrchestrator:
         svf_roi_mask = visual_clip_mask if has_context_expansion else polygon_mask
         svf_grid = None
         if hasattr(self.occlusion_engine, "compute_sky_view_factor"):
-            with with_span("luxterra.simulation.svf", {"grid_rows": patch_h, "grid_cols": patch_w}):
+            with _SIMULATION_SEMAPHORE, with_span("luxterra.simulation.svf", {"grid_rows": patch_h, "grid_cols": patch_w}):
                 res_svf = self.occlusion_engine.compute_sky_view_factor(
                     dtm_grid=dtm_grid,
                     dsm_grid=dsm_grid,
@@ -1304,16 +1303,13 @@ class SimulationOrchestrator:
                     active_dl = pre_rack_self[:, row_pos] > 1e-4
                     if not np.any(active_dl):
                         continue
-                    c_lon = m["center_lon"]
-                    c_lat = m["center_lat"]
-                    s_tables = m["south_tables"]
-                    bounds_list = [b for st in s_tables if (b := _table_lon_bounds(st.corners_wgs84)) is not None]
-                    if bounds_list:
-                        s_lon_min = np.array([b[0] for b in bounds_list], dtype=np.float64)[None, :]
-                        s_lon_max = np.array([b[1] for b in bounds_list], dtype=np.float64)[None, :]
-                        deg_per_m_lon = 1.0 / (111320.0 * max(0.1, np.cos(np.radians(c_lat))))
-                        proj_lon = c_lon + (layout.row_pitch_m * dl_tan_az[active_dl, None]) * deg_per_m_lon
-                        pre_has_obs[active_dl, i] = np.any((proj_lon >= s_lon_min) & (proj_lon <= s_lon_max), axis=1)
+                    pre_has_obs[active_dl, i] = has_south_rack_obstruction(
+                        m["center_lon"],
+                        m["center_lat"],
+                        layout.row_pitch_m,
+                        dl_tan_az[active_dl],
+                        m["south_tables"],
+                    )
 
         for idx, ts in enumerate(timestamps):
             py_dt = ts.to_pydatetime()
@@ -2192,15 +2188,13 @@ class SimulationOrchestrator:
                     for i_m, mod in enumerate(discrete_modules):
                         if mod["is_front_row"] or not mod["south_tables"]:
                             continue
-                        bounds_list = [b for st in mod["south_tables"] if (b := _table_lon_bounds(st.corners_wgs84)) is not None]
-                        if bounds_list:
-                            s_lon_min = np.array([b[0] for b in bounds_list], dtype=np.float64)[None, :]
-                            s_lon_max = np.array([b[1] for b in bounds_list], dtype=np.float64)[None, :]
-                            deg_per_m_lon = 1.0 / (111320.0 * max(0.1, np.cos(np.radians(mod["center_lat"]))))
-                            proj_lon = mod["center_lon"] + (row_pitch_m * dl_tan_az[active_self_mask, None]) * deg_per_m_lon
-                            pre_has_obs[active_self_mask, i_m] = np.any(
-                                (proj_lon >= s_lon_min) & (proj_lon <= s_lon_max), axis=1
-                            )
+                        pre_has_obs[active_self_mask, i_m] = has_south_rack_obstruction(
+                            mod["center_lon"],
+                            mod["center_lat"],
+                            row_pitch_m,
+                            dl_tan_az[active_self_mask],
+                            mod["south_tables"],
+                        )
 
                 for local_k in range(n_dl):
                     global_k = s_start + local_k
@@ -2269,7 +2263,10 @@ class SimulationOrchestrator:
                     f_self = 0.0
                     if request.deployment_mode == DeploymentMode.GROUND_MOUNT and layout is not None:
                         f_self = calculate_array_self_shading_fraction(
-                            layout, dl_angles[local_k].azimuth_deg, dl_angles[local_k].elevation_deg
+                            layout,
+                            dl_angles[local_k].azimuth_deg,
+                            dl_angles[local_k].elevation_deg,
+                            tilt_deg_override=m_tilt,
                         )
 
                     dir_unit_cl = poa_dir_cl[local_k] * grid_conv_factor

@@ -134,6 +134,7 @@ export class ShadowRenderer {
           this.ctx.restore();
           this.currentMaskBase64 = '__FULL_SHADE_POLYGON__';
           this.currentCanopyBase64 = null;
+          this.lastDecodedMasks = null;
           return this.canvas;
         }
       }

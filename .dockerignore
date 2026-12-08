@@ -18,3 +18,4 @@ k8s
 .env*
 .idea
 .vscode
+docs

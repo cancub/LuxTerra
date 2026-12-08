@@ -428,28 +428,44 @@ class CuPyOcclusionEngine(OcclusionEngine):
         """
         cp = self.cp
         num_angles = len(sun_angles)
-        d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p = self._launch_ground_and_top_batch(
-            dtm_grid, dsm_grid, patch_slice_y, patch_slice_x, sun_angles,
-            resolution_m, max_search_radius_m, ground_stand_height_m,
-        )
+        if num_angles == 0:
+            return ([], [], [], [], [], [])
 
-        h_g_t = cp.asnumpy(d_g_t)
-        h_g_c = cp.asnumpy(d_g_c)
-        h_g_p = cp.asnumpy(d_g_p)
-        h_t_t = cp.asnumpy(d_t_t)
-        h_t_c = cp.asnumpy(d_t_c)
-        h_t_p = cp.asnumpy(d_t_p)
-        del d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p
-        self._release_vram_pool()
+        batch_size = 96
+        out_g_t: List[np.ndarray] = []
+        out_g_c: List[np.ndarray] = []
+        out_g_p: List[np.ndarray] = []
+        out_t_t: List[np.ndarray] = []
+        out_t_c: List[np.ndarray] = []
+        out_t_p: List[np.ndarray] = []
 
-        return (
-            [h_g_t[i] for i in range(num_angles)],
-            [h_g_c[i] for i in range(num_angles)],
-            [h_g_p[i] for i in range(num_angles)],
-            [h_t_t[i] for i in range(num_angles)],
-            [h_t_c[i] for i in range(num_angles)],
-            [h_t_p[i] for i in range(num_angles)],
-        )
+        try:
+            for start in range(0, num_angles, batch_size):
+                chunk = sun_angles[start:start + batch_size]
+                d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p = self._launch_ground_and_top_batch(
+                    dtm_grid, dsm_grid, patch_slice_y, patch_slice_x, chunk,
+                    resolution_m, max_search_radius_m, ground_stand_height_m,
+                )
+                h_g_t = cp.asnumpy(d_g_t)
+                h_g_c = cp.asnumpy(d_g_c)
+                h_g_p = cp.asnumpy(d_g_p)
+                h_t_t = cp.asnumpy(d_t_t)
+                h_t_c = cp.asnumpy(d_t_c)
+                h_t_p = cp.asnumpy(d_t_p)
+                del d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p
+                self._release_vram_pool()
+
+                n_c = len(chunk)
+                out_g_t.extend(h_g_t[i] for i in range(n_c))
+                out_g_c.extend(h_g_c[i] for i in range(n_c))
+                out_g_p.extend(h_g_p[i] for i in range(n_c))
+                out_t_t.extend(h_t_t[i] for i in range(n_c))
+                out_t_c.extend(h_t_c[i] for i in range(n_c))
+                out_t_p.extend(h_t_p[i] for i in range(n_c))
+        finally:
+            self._release_vram_pool()
+
+        return (out_g_t, out_g_c, out_g_p, out_t_t, out_t_c, out_t_p)
 
     def compute_ground_and_top_sim_batch(
         self,
@@ -466,71 +482,103 @@ class CuPyOcclusionEngine(OcclusionEngine):
         clip_mask: Optional[np.ndarray] = None,
     ) -> Tuple[List[np.ndarray], List[np.ndarray], List[np.ndarray], np.ndarray, List[np.ndarray], List[np.ndarray], np.ndarray]:
         """
-        Single-pass GPU ray-march + Beer-Lambert transmittance and 4-bit nibble-packed
-        shade-level quantization. Avoids transferring top-of-canopy float32 paths
-        and eliminates CPU np.exp loops.
+        Chunked single-pass GPU ray-march + Beer-Lambert transmittance and 4-bit nibble-packed
+        shade-level quantization. Bounds peak VRAM usage well within GPU memory limits and
+        guarantees VRAM pool release via try/finally.
         """
         cp = self.cp
         num_angles = len(sun_angles)
-        d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p = self._launch_ground_and_top_batch(
-            dtm_grid, dsm_grid, patch_slice_y, patch_slice_x, sun_angles,
-            resolution_m, max_search_radius_m, ground_stand_height_m,
-        )
+        patch_h = patch_slice_y.stop - patch_slice_y.start
+        patch_w = patch_slice_x.stop - patch_slice_x.start
+        packed_cols = (patch_h * patch_w + 1) // 2
+
+        if num_angles == 0:
+            empty_lvl = np.zeros((0, packed_cols), dtype=np.uint8)
+            return ([], [], [], empty_lvl, [], [], empty_lvl.copy())
 
         tau = float(canopy_transmittance)
-        if tau >= 1.0:
-            d_g_tau = cp.ones(d_g_p.shape, dtype=cp.float32)
-            d_g_lvl = cp.zeros(d_g_p.shape, dtype=cp.uint8)
-            d_t_lvl = cp.zeros(d_t_p.shape, dtype=cp.uint8)
-        elif tau <= 0.0:
-            d_g_tau = cp.where(d_g_p > 0.0, cp.float32(0.0), cp.float32(1.0)).astype(cp.float32)
-            d_g_lvl = cp.where(d_g_p > 0.0, cp.uint8(7), cp.uint8(0)).astype(cp.uint8)
-            d_t_lvl = cp.where(d_t_p > 0.0, cp.uint8(7), cp.uint8(0)).astype(cp.uint8)
-        else:
-            mu = cp.float32(-math.log(tau) / max(0.5, float(reference_path_m)))
-            d_g_tau = cp.exp(-mu * cp.maximum(d_g_p, cp.float32(0.0))).astype(cp.float32)
-            thresholds = compute_canopy_shade_thresholds(tau, reference_path_m)
-            d_g_lvl = cp.zeros(d_g_p.shape, dtype=cp.uint8)
-            d_t_lvl = cp.zeros(d_t_p.shape, dtype=cp.uint8)
-            for thresh in thresholds:
-                t_val = cp.float32(thresh)
-                d_g_lvl += (d_g_p > t_val).astype(cp.uint8)
-                d_t_lvl += (d_t_p > t_val).astype(cp.uint8)
+        thresholds = compute_canopy_shade_thresholds(tau, reference_path_m) if (0.0 < tau < 1.0) else ()
+        mu = cp.float32(-math.log(tau) / max(0.5, float(reference_path_m))) if (0.0 < tau < 1.0) else None
 
-        if clip_mask is not None:
-            d_outside = ~cp.asarray(clip_mask, dtype=cp.bool_)
-            d_g_lvl[:, d_outside] = 0
-            d_t_lvl[:, d_outside] = 0
+        # Adaptive chunk size targeting <= ~250 MB VRAM per chunk
+        pixels_per_frame = max(1, patch_h * patch_w)
+        batch_size = max(8, min(96, int((16 * 1024 * 1024) // pixels_per_frame)))
 
-        def _nibble_pack(arr_3d):
-            flat = arr_3d.reshape(num_angles, -1)
-            if flat.shape[1] & 1:
-                flat = cp.pad(flat, ((0, 0), (0, 1)), mode="constant")
-            return ((flat[:, 0::2] << 4) | flat[:, 1::2]).astype(cp.uint8)
+        out_g_t: List[np.ndarray] = []
+        out_g_c: List[np.ndarray] = []
+        out_g_tau: List[np.ndarray] = []
+        out_g_lvl = np.empty((num_angles, packed_cols), dtype=np.uint8)
+        out_t_t: List[np.ndarray] = []
+        out_t_c: List[np.ndarray] = []
+        out_t_lvl = np.empty((num_angles, packed_cols), dtype=np.uint8)
 
-        d_g_lvl_packed = _nibble_pack(d_g_lvl)
-        d_t_lvl_packed = _nibble_pack(d_t_lvl)
-        del d_g_p, d_t_p, d_g_lvl, d_t_lvl
+        d_outside = None
+        try:
+            if clip_mask is not None:
+                d_outside = ~cp.asarray(clip_mask, dtype=cp.bool_)
 
-        h_g_t = cp.asnumpy(d_g_t)
-        h_g_c = cp.asnumpy(d_g_c)
-        h_g_tau = cp.asnumpy(d_g_tau)
-        h_g_lvl = cp.asnumpy(d_g_lvl_packed)
-        h_t_t = cp.asnumpy(d_t_t)
-        h_t_c = cp.asnumpy(d_t_c)
-        h_t_lvl = cp.asnumpy(d_t_lvl_packed)
-        del d_g_t, d_g_c, d_g_tau, d_g_lvl_packed, d_t_t, d_t_c, d_t_lvl_packed
-        self._release_vram_pool()
+            for start in range(0, num_angles, batch_size):
+                chunk = sun_angles[start:start + batch_size]
+                n_c = len(chunk)
+                d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p = self._launch_ground_and_top_batch(
+                    dtm_grid, dsm_grid, patch_slice_y, patch_slice_x, chunk,
+                    resolution_m, max_search_radius_m, ground_stand_height_m,
+                )
 
-        return (
-            [h_g_t[i] for i in range(num_angles)],
-            [h_g_c[i] for i in range(num_angles)],
-            [h_g_tau[i] for i in range(num_angles)],
-            h_g_lvl,
-            [h_t_t[i] for i in range(num_angles)],
-            [h_t_c[i] for i in range(num_angles)],
-            h_t_lvl,
-        )
+                if tau >= 1.0:
+                    d_g_tau = cp.ones(d_g_p.shape, dtype=cp.float32)
+                    d_g_lvl = cp.zeros(d_g_p.shape, dtype=cp.uint8)
+                    d_t_lvl = cp.zeros(d_t_p.shape, dtype=cp.uint8)
+                elif tau <= 0.0:
+                    d_g_tau = cp.where(d_g_p > 0.0, cp.float32(0.0), cp.float32(1.0)).astype(cp.float32)
+                    d_g_lvl = cp.where(d_g_p > 0.0, cp.uint8(7), cp.uint8(0)).astype(cp.uint8)
+                    d_t_lvl = cp.where(d_t_p > 0.0, cp.uint8(7), cp.uint8(0)).astype(cp.uint8)
+                else:
+                    d_g_tau = cp.exp(-mu * cp.maximum(d_g_p, cp.float32(0.0))).astype(cp.float32)
+                    d_g_lvl = cp.zeros(d_g_p.shape, dtype=cp.uint8)
+                    d_t_lvl = cp.zeros(d_t_p.shape, dtype=cp.uint8)
+                    for thresh in thresholds:
+                        t_val = cp.float32(thresh)
+                        d_g_lvl += (d_g_p > t_val).astype(cp.uint8)
+                        d_t_lvl += (d_t_p > t_val).astype(cp.uint8)
+
+                if d_outside is not None:
+                    d_g_lvl[:, d_outside] = 0
+                    d_t_lvl[:, d_outside] = 0
+
+                def _nibble_pack(arr_3d):
+                    flat = arr_3d.reshape(n_c, -1)
+                    if flat.shape[1] & 1:
+                        flat = cp.pad(flat, ((0, 0), (0, 1)), mode="constant")
+                    return ((flat[:, 0::2] << 4) | flat[:, 1::2]).astype(cp.uint8)
+
+                d_g_lvl_packed = _nibble_pack(d_g_lvl)
+                d_t_lvl_packed = _nibble_pack(d_t_lvl)
+                del d_g_p, d_t_p, d_g_lvl, d_t_lvl
+
+                h_g_t = cp.asnumpy(d_g_t)
+                h_g_c = cp.asnumpy(d_g_c)
+                h_g_tau = cp.asnumpy(d_g_tau)
+                h_g_lvl = cp.asnumpy(d_g_lvl_packed)
+                h_t_t = cp.asnumpy(d_t_t)
+                h_t_c = cp.asnumpy(d_t_c)
+                h_t_lvl = cp.asnumpy(d_t_lvl_packed)
+                del d_g_t, d_g_c, d_g_tau, d_g_lvl_packed, d_t_t, d_t_c, d_t_lvl_packed
+                self._release_vram_pool()
+
+                out_g_t.extend(h_g_t[i] for i in range(n_c))
+                out_g_c.extend(h_g_c[i] for i in range(n_c))
+                out_g_tau.extend(h_g_tau[i] for i in range(n_c))
+                out_g_lvl[start:start + n_c] = h_g_lvl
+                out_t_t.extend(h_t_t[i] for i in range(n_c))
+                out_t_c.extend(h_t_c[i] for i in range(n_c))
+                out_t_lvl[start:start + n_c] = h_t_lvl
+        finally:
+            if d_outside is not None:
+                del d_outside
+            self._release_vram_pool()
+
+        return (out_g_t, out_g_c, out_g_tau, out_g_lvl, out_t_t, out_t_c, out_t_lvl)
 
     def compute_sky_view_factor(
         self,

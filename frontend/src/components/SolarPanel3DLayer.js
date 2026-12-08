@@ -133,6 +133,29 @@ export class SolarPanel3DLayer {
       this.initWebGL(gl);
     }
 
+    const canvas = map && typeof map.getCanvas === 'function' ? map.getCanvas() : null;
+    if (canvas && typeof canvas.addEventListener === 'function') {
+      this._onContextLost = () => {
+        this.program = null;
+        this.faceBuffer = null;
+        this.facePosBuffer = null;
+        this.faceColorBuffer = null;
+        this.lineBuffer = null;
+        this.highlightBuffer = null;
+      };
+      this._onContextRestored = () => {
+        if (!this.gl) return;
+        this.initWebGL(this.gl);
+        this._facePosDirty = true;
+        if (this.layout) {
+          this.uploadBuffers();
+          this.map?.triggerRepaint?.();
+        }
+      };
+      canvas.addEventListener('webglcontextlost', this._onContextLost);
+      canvas.addEventListener('webglcontextrestored', this._onContextRestored);
+    }
+
     if (this.pendingLayout) {
       if (this.layout === this.pendingLayout && this.faceVertices && this.gl && this.program) {
         this.uploadBuffers();
@@ -211,7 +234,10 @@ export class SolarPanel3DLayer {
       this.faceVertexCount = 0;
       this.lineVertexCount = 0;
       this.faceVertices = null;
+      this.facePositions = null;
+      this.faceColorBytes = null;
       this.lineVertices = null;
+      this.highlightVertices = null;
       if (this.map && typeof this.map.triggerRepaint === 'function') {
         this.map.triggerRepaint();
       }
@@ -1391,12 +1417,26 @@ export class SolarPanel3DLayer {
   }
 
   onRemove(map, gl) {
+    const canvas = map && typeof map.getCanvas === 'function' ? map.getCanvas() : null;
+    if (canvas && typeof canvas.removeEventListener === 'function') {
+      if (this._onContextLost) canvas.removeEventListener('webglcontextlost', this._onContextLost);
+      if (this._onContextRestored) canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
+    }
+    this._onContextLost = null;
+    this._onContextRestored = null;
     if (gl) {
       if (this.faceBuffer) gl.deleteBuffer(this.faceBuffer);
+      if (this.facePosBuffer) gl.deleteBuffer(this.facePosBuffer);
+      if (this.faceColorBuffer) gl.deleteBuffer(this.faceColorBuffer);
       if (this.lineBuffer) gl.deleteBuffer(this.lineBuffer);
       if (this.highlightBuffer) gl.deleteBuffer(this.highlightBuffer);
       if (this.program) gl.deleteProgram(this.program);
     }
+    this.faceBuffer = null;
+    this.facePosBuffer = null;
+    this.faceColorBuffer = null;
+    this.lineBuffer = null;
+    this.highlightBuffer = null;
     this.map = null;
     this.gl = null;
     this.program = null;
