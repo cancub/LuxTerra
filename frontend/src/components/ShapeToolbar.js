@@ -1304,6 +1304,7 @@ export class ShapeToolbar {
       shadeOverrides: this.cloneOverrides(this.currentOverrides),
       homePoint: siteExtras.homePoint || null,
       trenchWaypoints: Array.isArray(siteExtras.trenchWaypoints) ? siteExtras.trenchWaypoints : [],
+      frontEdgeIndex: siteExtras.frontEdgeIndex ?? null,
       date,
       createdAt: new Date().toISOString()
     };
@@ -1351,7 +1352,10 @@ export class ShapeToolbar {
       homePoint: siteExtras.homePoint !== undefined ? siteExtras.homePoint : (this.savedViews[idx].homePoint || null),
       trenchWaypoints: Array.isArray(siteExtras.trenchWaypoints)
         ? siteExtras.trenchWaypoints
-        : (this.savedViews[idx].trenchWaypoints || [])
+        : (this.savedViews[idx].trenchWaypoints || []),
+      frontEdgeIndex: siteExtras.frontEdgeIndex !== undefined
+        ? siteExtras.frontEdgeIndex
+        : (this.savedViews[idx].frontEdgeIndex ?? null)
     };
 
     this.saveToStorage(this.savedViews);

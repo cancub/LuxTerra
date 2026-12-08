@@ -31,6 +31,9 @@ const WETLANDS_STROKE_LAYER_ID = 'luxterra-wetlands-stroke';
 const STREAMS_SOURCE_ID = 'luxterra-streams-source';
 const STREAMS_BUFFER_LAYER_ID = 'luxterra-streams-buffer';
 const STREAMS_LINE_LAYER_ID = 'luxterra-streams-line';
+const FRONT_BUFFER_SOURCE_ID = 'luxterra-front-buffer-source';
+const FRONT_BUFFER_FILL_LAYER_ID = 'luxterra-front-buffer-fill';
+const FRONT_BUFFER_LINE_LAYER_ID = 'luxterra-front-buffer-line';
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -87,9 +90,11 @@ export class CostEstimatorPanel {
     this.config = this._loadConfig();
     this.homePoint = this._loadHomePoint();
     this.trenchWaypoints = this._loadTrenchWaypoints();
+    this.frontEdgeIndex = null;
     this.isOpen = false;
     this.isPickingHome = false;
     this.isPickingWaypoint = false;
+    this.isPickingRoadEdge = false;
     this.showAdvancedRates = false;
     this.showConstraintsOverlay = true;
 
@@ -100,6 +105,7 @@ export class CostEstimatorPanel {
       deploymentMode: 'ground_mount',
       panelPolygons: [],
       polygon: null,
+      contextPolygon: null,
       solarBbox: null,
       bbox: null,
       shadeOverrides: [],
@@ -136,11 +142,12 @@ export class CostEstimatorPanel {
   getPerViewState() {
     return {
       homePoint: this.homePoint ? [...this.homePoint] : null,
-      trenchWaypoints: this.trenchWaypoints.map((pt) => [...pt])
+      trenchWaypoints: this.trenchWaypoints.map((pt) => [...pt]),
+      frontEdgeIndex: this.frontEdgeIndex
     };
   }
 
-  applyViewState({ homePoint = null, trenchWaypoints = [] } = {}) {
+  applyViewState({ homePoint = null, trenchWaypoints = [], frontEdgeIndex = null } = {}) {
     this.homePoint = (Array.isArray(homePoint) && homePoint.length >= 2 && Number.isFinite(homePoint[0]) && Number.isFinite(homePoint[1]))
       ? [Number(homePoint[0]), Number(homePoint[1])]
       : null;
@@ -149,6 +156,7 @@ export class CostEstimatorPanel {
           .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
           .map((pt) => [Number(pt[0]), Number(pt[1])])
       : [];
+    this.frontEdgeIndex = Number.isInteger(frontEdgeIndex) ? frontEdgeIndex : null;
     this._saveHomePoint();
     this._saveTrenchWaypoints();
     this._lastConstraintsKey = null;
@@ -281,7 +289,7 @@ export class CostEstimatorPanel {
 
   _onKeyDown(e) {
     if (e.key === 'Escape') {
-      if (this.isPickingHome || this.isPickingWaypoint) {
+      if (this.isPickingHome || this.isPickingWaypoint || this.isPickingRoadEdge) {
         this.stopPickingMode();
       } else if (this.isOpen) {
         this.close();
@@ -448,15 +456,61 @@ export class CostEstimatorPanel {
     this.recomputeAndRender();
   }
 
+  startPickingRoadEdge() {
+    if (!Array.isArray(this.context.contextPolygon) || this.context.contextPolygon.length < 3) {
+      this.showToast('Draw a Shadow Box (property boundary) first to mark road frontage.', 'info', 3500);
+      return;
+    }
+    if (this.isPickingRoadEdge) {
+      this.stopPickingMode();
+      return;
+    }
+    this.stopPickingMode(false);
+    this.isPickingRoadEdge = true;
+    if (this.map?.getCanvas) {
+      this.map.getCanvas().style.cursor = 'crosshair';
+    }
+    this.map.on('click', this._onMapClickPick);
+    this.showToast('Click near the road-frontage edge of your Shadow Box (Esc to cancel)', 'info', 4000);
+    this.recomputeAndRender();
+  }
+
   stopPickingMode(render = true) {
-    if (!this.isPickingHome && !this.isPickingWaypoint) return;
+    if (!this.isPickingHome && !this.isPickingWaypoint && !this.isPickingRoadEdge) return;
     this.isPickingHome = false;
     this.isPickingWaypoint = false;
+    this.isPickingRoadEdge = false;
     if (this.map?.getCanvas) {
       this.map.getCanvas().style.cursor = '';
     }
     this.map.off('click', this._onMapClickPick);
     if (render) this.recomputeAndRender();
+  }
+
+  _findNearestPolygonEdgeIndex(ring, clickPt) {
+    if (!Array.isArray(ring) || ring.length < 3) return null;
+    const last = ring[ring.length - 1];
+    const pts = ring.length > 1 && ring[0][0] === last[0] && ring[0][1] === last[1]
+      ? ring.slice(0, -1)
+      : ring;
+    let bestIdx = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const dx = b[0] - a[0];
+      const dy = b[1] - a[1];
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 0 ? Math.max(0, Math.min(1, ((clickPt[0] - a[0]) * dx + (clickPt[1] - a[1]) * dy) / lenSq)) : 0;
+      const px = a[0] + t * dx;
+      const py = a[1] + t * dy;
+      const d = Math.hypot(clickPt[0] - px, clickPt[1] - py);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    return bestIdx;
   }
 
   _onMapClickPick(e) {
@@ -470,6 +524,13 @@ export class CostEstimatorPanel {
       this.stopPickingMode(false);
       this.setTrenchWaypoints([...this.trenchWaypoints, pt]);
       this.showToast('Trench bend added — drag dot to refine, right-click dot to remove', 'success', 3500);
+    } else if (this.isPickingRoadEdge) {
+      this.stopPickingMode(false);
+      this.frontEdgeIndex = this._findNearestPolygonEdgeIndex(this.context.contextPolygon, pt);
+      this.onSiteLayoutChanged(this.getPerViewState());
+      this._updateConstraintsGeoJSON();
+      this.recomputeAndRender();
+      this.showToast('15 m front wooded buffer (bande boisée avant) applied to selected edge', 'success', 3500);
     }
   }
 
@@ -555,6 +616,35 @@ export class CostEstimatorPanel {
             }
           });
         }
+        if (!this.map.getSource(FRONT_BUFFER_SOURCE_ID)) {
+          this.map.addSource(FRONT_BUFFER_SOURCE_ID, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] }
+          });
+        }
+        if (!this.map.getLayer(FRONT_BUFFER_FILL_LAYER_ID)) {
+          this.map.addLayer({
+            id: FRONT_BUFFER_FILL_LAYER_ID,
+            type: 'fill',
+            source: FRONT_BUFFER_SOURCE_ID,
+            paint: {
+              'fill-color': '#15803d',
+              'fill-opacity': 0.22
+            }
+          });
+        }
+        if (!this.map.getLayer(FRONT_BUFFER_LINE_LAYER_ID)) {
+          this.map.addLayer({
+            id: FRONT_BUFFER_LINE_LAYER_ID,
+            type: 'line',
+            source: FRONT_BUFFER_SOURCE_ID,
+            paint: {
+              'line-color': '#15803d',
+              'line-width': 2.5,
+              'line-dasharray': [2, 1.5]
+            }
+          });
+        }
         this._updateTrenchGeoJSON();
         this._updateConstraintsGeoJSON();
       } catch (_) {}
@@ -612,6 +702,18 @@ export class CostEstimatorPanel {
     const sSrc = this.map.getSource(STREAMS_SOURCE_ID);
     if (sSrc) {
       sSrc.setData(show && this.siteConstraints?.hydrography?.geojson ? this.siteConstraints.hydrography.geojson : empty);
+    }
+    const fSrc = this.map.getSource(FRONT_BUFFER_SOURCE_ID);
+    if (fSrc) {
+      const zone = this.isOpen && this.latestEstimate?.permitReadiness?.frontBufferZone;
+      fSrc.setData(zone ? {
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          properties: { kind: 'front_wooded_buffer' },
+          geometry: { type: 'Polygon', coordinates: [zone.polygon] }
+        }]
+      } : empty);
     }
   }
 
@@ -705,7 +807,8 @@ export class CostEstimatorPanel {
       home: this.homePoint ? this.homePoint.map((v) => Number(v).toFixed(5)) : null,
       waypoints: hashPointsSignature(this.trenchWaypoints),
       panels: hashPolygonsSignature(panelPolygons),
-      clearing: hashPolygonsSignature(clearingPolygons)
+      clearing: hashPolygonsSignature(clearingPolygons),
+      lot: hashPolygonsSignature(this.context.contextPolygon ? [this.context.contextPolygon] : [])
     });
     if (!force && key === this._lastConstraintsKey) return;
     this._lastConstraintsKey = key;
@@ -727,7 +830,10 @@ export class CostEstimatorPanel {
           home_point: this.homePoint || undefined,
           trench_waypoints: this.trenchWaypoints.length ? this.trenchWaypoints : undefined,
           panel_polygons: panelPolygons.length ? panelPolygons : undefined,
-          clearing_polygons: clearingPolygons.length ? clearingPolygons : undefined
+          clearing_polygons: clearingPolygons.length ? clearingPolygons : undefined,
+          context_polygon: Array.isArray(this.context.contextPolygon) && this.context.contextPolygon.length >= 3
+            ? this.context.contextPolygon
+            : undefined
         },
         ctrl.signal
       );
@@ -1149,6 +1255,9 @@ export class CostEstimatorPanel {
         </div>
       </div>
 
+      <!-- Quebec Tree-Cutting & Solar Permit Readiness -->
+      ${this._renderPermitReadinessSection(est)}
+
       <!-- Primary System Options -->
       <div class="cost-section">
         <div class="cost-section-title">System &amp; Incentives</div>
@@ -1400,5 +1509,155 @@ export class CostEstimatorPanel {
     this.bodyEl.querySelector('#cost-reset-rates-btn')?.addEventListener('click', () => {
       this._updateConfig({ ...DEFAULT_COST_CONFIG });
     });
+    this.bodyEl.querySelector('#cost-mark-road-btn')?.addEventListener('click', () => {
+      this.startPickingRoadEdge();
+    });
+    this.bodyEl.querySelector('#cost-clear-road-btn')?.addEventListener('click', () => {
+      this.frontEdgeIndex = null;
+      this.onSiteLayoutChanged(this.getPerViewState());
+      this._updateConstraintsGeoJSON();
+      this.recomputeAndRender();
+    });
+    this.bodyEl.querySelector('#cost-print-permit-btn')?.addEventListener('click', () => {
+      this._openPrintablePermitSummary(this.latestEstimate);
+    });
+  }
+
+  _renderPermitReadinessSection(est) {
+    const pr = est?.permitReadiness;
+    if (!pr || (pr.clearingAreaM2 <= 0 && pr.lotAreaM2 <= 0)) {
+      return '';
+    }
+
+    const statusMap = {
+      straightforward: { cls: 'is-ok', label: 'Routine Approval Likely' },
+      review_needed: { cls: 'is-warn', label: 'Review Conditions' },
+      permit_blocker: { cls: 'is-warn', label: 'Action / Relocate Needed' },
+      no_clearing: { cls: '', label: 'No Tree Clearing' }
+    };
+    const st = statusMap[pr.readinessStatus] || statusMap.no_clearing;
+    const lotText = pr.lotAreaM2 > 0
+      ? `${pr.lotAreaM2.toLocaleString()} m² (${pr.lotAreaFt2.toLocaleString()} ft²)`
+      : 'Draw Shadow Box for lot %';
+    const clearingText = pr.clearingAreaM2 > 0
+      ? `${pr.clearingAreaM2.toLocaleString()} m²${pr.lotAreaM2 > 0 ? ` (${pr.clearingPctOfLot}% of lot)` : ''}`
+      : '0 m²';
+    const setbackText = pr.minClearingSetbackM !== null || pr.minPanelSetbackM !== null
+      ? `Setbacks: ${pr.minPanelSetbackM !== null ? `${pr.minPanelSetbackM}m panels` : '—'} · ${pr.minClearingSetbackM !== null ? `${pr.minClearingSetbackM}m clearing` : '—'}`
+      : null;
+
+    return `
+      <div class="cost-section cost-permit-section">
+        <div class="cost-section-title">
+          <span>Tree-Cutting &amp; Solar Permit Check</span>
+          <span class="cost-permit-badge ${st.cls}">${escapeHtml(st.label)}</span>
+        </div>
+        <div class="cost-permit-grid">
+          <div class="cost-permit-stat">
+            <span>Assumed Lot (Shadow Box)</span>
+            <strong>${escapeHtml(lotText)}</strong>
+          </div>
+          <div class="cost-permit-stat">
+            <span>Solar Corridor Clearing</span>
+            <strong>${escapeHtml(clearingText)}</strong>
+          </div>
+        </div>
+        <div class="cost-opendata-pills">
+          ${pr.clearingAreaM2 > 0 ? `
+            <span class="cost-data-pill ${pr.exceeds1HaThreshold ? 'is-warn' : 'is-ok'}">
+              ${pr.exceeds1HaThreshold ? '⚠ >1 ha: Forestry engineer (Prescription sylvicole) req.' : '✓ Under 1 ha MRC cap (No forestry engineer)'}
+            </span>
+            <span class="cost-data-pill ${pr.riparianClear ? 'is-ok' : 'is-warn'}">
+              ${pr.riparianClear ? '✓ Clear of 15 m stream & wetland buffers' : '⚠ Clearing overlaps 15 m riparian/wetland buffer'}
+            </span>
+            <span class="cost-data-pill ${pr.hasSteepSlopeRisk ? 'is-warn' : 'is-ok'}">
+              ${pr.hasSteepSlopeRisk ? `⚠ Steep clearing slope (${pr.maxSlopePct.toFixed(0)}% max, ${pr.steepAreaPct.toFixed(0)}% >30%)` : `✓ Clearing grade OK (${pr.maxSlopePct.toFixed(0)}% max vs 30% limit)`}
+            </span>
+            ${pr.frontEdgeIndex !== null ? `
+              <span class="cost-data-pill ${pr.frontBufferConflict ? 'is-warn' : 'is-ok'}">
+                ${pr.frontBufferConflict ? '⚠ Intrudes into 15 m front wooded buffer' : '✓ Behind 15 m front wooded buffer'}
+              </span>
+            ` : ''}
+            ${pr.likelyMatureDbh ? `
+              <span class="cost-data-pill">
+                🪵 Canopy ≥5 m (≥10 cm DHP): Certificat d'autorisation req.
+              </span>
+            ` : ''}
+          ` : ''}
+          ${setbackText ? `<span class="cost-data-pill">${escapeHtml(setbackText)}</span>` : ''}
+        </div>
+        <div class="cost-permit-actions">
+          ${this.context.contextPolygon ? `
+            <button type="button" class="btn btn-sm ${this.isPickingRoadEdge ? 'active' : ''}" id="cost-mark-road-btn" title="Select the road-frontage edge of your Shadow Box to visualize the 15 m bande boisée avant">
+              ${this.isPickingRoadEdge ? 'Click Road Edge...' : (this.frontEdgeIndex !== null ? 'Move Road Edge' : 'Mark Road Edge')}
+            </button>
+          ` : ''}
+          ${this.frontEdgeIndex !== null ? `<button type="button" class="btn btn-sm" id="cost-clear-road-btn">Clear Road</button>` : ''}
+          <button type="button" class="btn btn-sm" id="cost-print-permit-btn" title="Open printable solar & tree-cutting permit summary package">
+            📄 Permit Summary
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  _openPrintablePermitSummary(est) {
+    if (!est || typeof window === 'undefined') return;
+    const pr = est.permitReadiness || {};
+    const geo = this.siteConstraints?.geology_estimate || {};
+    const eco = this.siteConstraints?.ecoforestry || {};
+    const win = window.open('', '_blank', 'width=860,height=780');
+    if (!win) {
+      this.showToast('Popup blocked — allow popups to open the printable Permit Summary.', 'warning', 3500);
+      return;
+    }
+
+    const today = new Date().toISOString().slice(0, 10);
+    const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>LuxTerra Solar &amp; Tree-Clearing Permit Summary</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; color: #18181b; max-width: 780px; margin: 28px auto; padding: 0 20px; line-height: 1.45; }
+    h1 { font-size: 1.35rem; margin: 0 0 4px; color: #0f172a; }
+    .sub { color: #64748b; font-size: 0.85rem; margin-bottom: 18px; }
+    .toolbar { display: flex; gap: 10px; margin-bottom: 18px; }
+    button { background: #ea580c; color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0 20px; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+    th { background: #f8fafc; color: #475569; font-weight: 600; width: 42%; }
+    .note { background: #fff7ed; border: 1px solid #fed7aa; border-radius: 8px; padding: 10px 12px; font-size: 0.83rem; color: #7c2d12; }
+    @media print { .toolbar { display: none; } body { margin: 0; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <button onclick="window.print()">Print / Save PDF</button>
+  </div>
+  <h1>Solar Array &amp; Tree-Cutting Permit Summary (Québec)</h1>
+  <div class="sub">Generated by LuxTerra · ${escapeHtml(today)} · Intended for joint municipal <em>Certificat d'autorisation</em> &amp; solar equipment submission</div>
+
+  <table>
+    <tr><th>System Capacity</th><td>${this.context.panelCount} modules · ${this.context.installedDcKw.toFixed(1)} kWp DC / ${this.context.acCapacityKw.toFixed(1)} kW AC (${escapeHtml(this.context.deploymentMode)})</td></tr>
+    <tr><th>Simulated Annual Production</th><td>${est.estimatedAnnualKwh.toLocaleString()} kWh/yr (${est.specificYield.toLocaleString()} kWh/kWp · ${est.yieldSource === 'simulated_12mo' ? '12-Month 3D HRDEM LiDAR' : 'Regional Estimate'})</td></tr>
+    <tr><th>Assumed Lot Area (Shadow Box)</th><td>${pr.lotAreaM2 ? `${pr.lotAreaM2.toLocaleString()} m² (${pr.lotAreaFt2.toLocaleString()} ft² / ${(pr.lotAreaM2 / 10000).toFixed(2)} ha)` : 'Not specified'}</td></tr>
+    <tr><th>Proposed Clearing (Déboisement)</th><td>${pr.clearingAreaM2.toLocaleString()} m² (${pr.clearingAreaFt2.toLocaleString()} ft²)${pr.lotAreaM2 > 0 ? ` — <strong>${pr.clearingPctOfLot}% of lot</strong>` : ''}</td></tr>
+    <tr><th>MRC 1 ha Forestry Engineer Threshold</th><td>${pr.exceeds1HaThreshold ? 'Exceeds 10,000 m² — Licensed forestry engineer (Prescription sylvicole) likely required' : 'Pass — Under 10,000 m² (1 ha); no Prescription sylvicole required'}</td></tr>
+    <tr><th>15 m Riparian &amp; Wetland Buffers</th><td>${pr.riparianClear ? 'Pass — Clearing outside 15 m GRHQ watercourse &amp; MELCCFP wetland buffers' : 'Conflict detected — Relocate clearing outside 15 m bande riveraine / wetland buffer'}</td></tr>
+    <tr><th>HRDEM LiDAR Clearing Grade (&gt;30% limit)</th><td>${pr.maxSlopePct.toFixed(1)}% max slope (${pr.steepAreaPct.toFixed(1)}% of clearing &gt; 30% grade)</td></tr>
+    <tr><th>Front Wooded Buffer (Bande boisée avant)</th><td>${pr.frontEdgeIndex !== null ? (pr.frontBufferConflict ? 'Conflict — Clearing intrudes into 15 m front buffer' : 'Pass — Clearing positioned behind 15 m front buffer') : 'Road frontage not marked'}</td></tr>
+    <tr><th>Minimum Lot-Line Setbacks</th><td>Panels: ${pr.minPanelSetbackM !== null ? `${pr.minPanelSetbackM} m` : 'N/A'} · Clearing: ${pr.minClearingSetbackM !== null ? `${pr.minClearingSetbackM} m` : 'N/A'}</td></tr>
+    <tr><th>Surficial Geology &amp; Forest Stand</th><td>${escapeHtml(geo.zone || 'Quebec')}${eco.deposit_code ? ` · MRNF ${escapeHtml(eco.deposit_code)}` : ''}${eco.cover_type ? ` · ${escapeHtml(eco.cover_type)}` : ''}</td></tr>
+  </table>
+
+  <div class="note">
+    <strong>Municipal Submission Note:</strong> Submit this engineered solar layout alongside your tree-cutting application (<em>Certificat d'autorisation</em>) to demonstrate that all clearing is strictly proportional to the authorized solar array and its sun-exposure corridor.
+  </div>
+</body>
+</html>`;
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
   }
 }

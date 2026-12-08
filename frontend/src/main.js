@@ -670,7 +670,7 @@ if (appContainer) {
 
   map.on('mousemove', (e) => {
     if (!solarPanel3DLayer || !solarPanel3DLayer.isVisible()) return;
-    if (costEstimatorPanel && (costEstimatorPanel.isPickingHome || costEstimatorPanel.isPickingWaypoint)) {
+    if (costEstimatorPanel && (costEstimatorPanel.isPickingHome || costEstimatorPanel.isPickingWaypoint || costEstimatorPanel.isPickingRoadEdge)) {
       return;
     }
     if (map.isMoving() || (boxDrawer && (boxDrawer.isDrawingActive || boxDrawer.isResizing))) {
@@ -818,6 +818,7 @@ if (appContainer) {
       deploymentMode: simData?.metadata?.deployment_mode || pvCfg.deploymentMode || 'ground_mount',
       panelPolygons,
       polygon: currentPolygon || null,
+      contextPolygon: currentContextPolygon || null,
       solarBbox: currentBbox || null,
       bbox: currentContextBbox || currentBbox || null,
       shadeOverrides: currentOverrides || [],
@@ -1275,10 +1276,11 @@ if (appContainer) {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];
       updateShadeOverridesState(currentOverrides);
       boxDrawer.setShadeOverrides(currentOverrides);
-      if (costEstimatorPanel && ('homePoint' in view || 'trenchWaypoints' in view)) {
+      if (costEstimatorPanel && ('homePoint' in view || 'trenchWaypoints' in view || 'frontEdgeIndex' in view)) {
         costEstimatorPanel.applyViewState({
           homePoint: view.homePoint || null,
-          trenchWaypoints: view.trenchWaypoints || []
+          trenchWaypoints: view.trenchWaypoints || [],
+          frontEdgeIndex: view.frontEdgeIndex ?? null
         });
       }
       map.flyTo({

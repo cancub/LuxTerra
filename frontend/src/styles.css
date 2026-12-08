@@ -3744,6 +3744,66 @@ input:focus, select:focus {
   background: rgba(2, 132, 199, 0.16);
 }
 
+.cost-permit-section {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 10px;
+  padding: 9px 10px;
+}
+
+.cost-permit-badge {
+  font-size: 0.64rem;
+  font-weight: 700;
+  border-radius: 999px;
+  padding: 2px 8px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.cost-permit-badge.is-ok {
+  background: rgba(5, 150, 105, 0.12);
+  color: #047857;
+  border: 1px solid rgba(5, 150, 105, 0.25);
+}
+
+.cost-permit-badge.is-warn {
+  background: rgba(234, 88, 12, 0.12);
+  color: #c2410c;
+  border: 1px solid rgba(234, 88, 12, 0.28);
+}
+
+.cost-permit-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.cost-permit-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.03);
+}
+
+.cost-permit-stat span {
+  font-size: 0.63rem;
+  color: var(--text-muted);
+}
+
+.cost-permit-stat strong {
+  font-size: 0.75rem;
+  color: var(--text-primary);
+}
+
+.cost-permit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
 @media (max-width: 768px), (max-height: 500px) {
   .cost-estimator-panel {
     top: 54px;
