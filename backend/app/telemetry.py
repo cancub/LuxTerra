@@ -12,15 +12,72 @@ import threading
 from contextlib import contextmanager
 from typing import Any, Dict, Iterable, Optional, Sequence
 
-from opentelemetry import _logs, context as otel_context, metrics, trace
-from opentelemetry.exporter.otlp.proto.common._log_encoder import encode_logs
+from opentelemetry import context as otel_context, metrics, trace
+try:
+    from opentelemetry import logs as _otel_logs
+except ImportError:
+    from opentelemetry import _logs as _otel_logs
+try:
+    from opentelemetry.exporter.otlp.proto.common.log_encoder import encode_logs
+except ImportError:
+    from opentelemetry.exporter.otlp.proto.common._log_encoder import encode_logs
 from opentelemetry.exporter.otlp.proto.common.metrics_encoder import encode_metrics
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.instrumentation.requests import RequestsInstrumentor
 from opentelemetry.propagate import set_global_textmap
 from opentelemetry.propagators.textmap import CarrierT, Getter, Setter, TextMapPropagator, default_getter, default_setter
-from opentelemetry.sdk._logs import LoggerProvider, LoggingHandler
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor, LogExporter, LogExportResult
+try:
+    from opentelemetry.sdk.logs import LoggerProvider
+    from opentelemetry.sdk.logs.export import (
+        BatchLogRecordProcessor,
+        LogRecordExporter,
+        LogRecordExportResult,
+    )
+except ImportError:
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs.export import (
+        BatchLogRecordProcessor,
+        LogExporter as LogRecordExporter,
+        LogExportResult as LogRecordExportResult,
+    )
+
+try:
+    from opentelemetry.sdk._logs import LoggingHandler  # Legacy OTel SDK < 1.46
+except ImportError:
+    class LoggingHandler(logging.Handler):
+        """Lightweight stdlib logging.Handler bridge for OpenTelemetry SDK >= 1.46."""
+
+        _LEVEL_MAP = {
+            logging.DEBUG: 5,
+            logging.INFO: 9,
+            logging.WARNING: 13,
+            logging.ERROR: 17,
+            logging.CRITICAL: 21,
+        }
+
+        def __init__(self, level: int = logging.NOTSET, logger_provider: Optional[LoggerProvider] = None):
+            super().__init__(level=level)
+            self._logger_provider = logger_provider or _otel_logs.get_logger_provider()
+
+        def emit(self, record: logging.LogRecord) -> None:
+            try:
+                sev_enum = getattr(_otel_logs, "SeverityNumber", None)
+                sev_val = self._LEVEL_MAP.get(record.levelno, 9)
+                sev_num = sev_enum(sev_val) if sev_enum is not None else None
+                otel_logger = self._logger_provider.get_logger(record.name)
+                otel_logger.emit(
+                    timestamp=int(record.created * 1_000_000_000),
+                    severity_number=sev_num,
+                    severity_text=record.levelname,
+                    body=record.getMessage(),
+                    attributes={
+                        "code.filepath": record.pathname,
+                        "code.function": record.funcName,
+                        "code.lineno": record.lineno,
+                    },
+                )
+            except Exception:
+                pass
 from opentelemetry.sdk.metrics import Counter, Histogram, MeterProvider, ObservableGauge, UpDownCounter, ObservableCounter, ObservableUpDownCounter
 from opentelemetry.sdk.metrics.export import (
     AggregationTemporality,
@@ -181,18 +238,18 @@ class KafkaMetricExporter(MetricExporter):
         return None
 
 
-class KafkaLogExporter(LogExporter):
-    def export(self, batch: Sequence[Any]) -> LogExportResult:
+class KafkaLogExporter(LogRecordExporter):
+    def export(self, batch: Sequence[Any]) -> LogRecordExportResult:
         if not batch:
-            return LogExportResult.SUCCESS
+            return LogRecordExportResult.SUCCESS
         try:
             serialized = encode_logs(batch).SerializeToString()
             if not serialized:
-                return LogExportResult.SUCCESS
+                return LogRecordExportResult.SUCCESS
             ok = _send_otlp_proto_to_kafka(_kafka_topics["logs"], serialized)
-            return LogExportResult.SUCCESS if ok else LogExportResult.FAILURE
+            return LogRecordExportResult.SUCCESS if ok else LogRecordExportResult.FAILURE
         except Exception:
-            return LogExportResult.FAILURE
+            return LogRecordExportResult.FAILURE
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
         return True
@@ -304,7 +361,7 @@ def init_telemetry(app=None) -> None:
     # 3. Logs
     _logger_provider = LoggerProvider(resource=resource_attrs)
     _logger_provider.add_log_record_processor(BatchLogRecordProcessor(KafkaLogExporter()))
-    _logs.set_logger_provider(_logger_provider)
+    _otel_logs.set_logger_provider(_logger_provider)
 
     otel_handler = LoggingHandler(level=logging.INFO, logger_provider=_logger_provider)
     otel_handler.addFilter(_IgnoreTelemetryInternalLogsFilter())
