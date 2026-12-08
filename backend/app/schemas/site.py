@@ -52,6 +52,11 @@ class SiteConstraintsRequest(BaseModel):
         max_length=100,
         description="Optional list of remove_canopy polygon rings [[lon, lat], ...] for CHM height profiling",
     )
+    context_polygon: Optional[List[List[float]]] = Field(
+        default=None,
+        max_length=2000,
+        description="Optional Shadow Box / property lot polygon ring [[lon, lat], ...]",
+    )
 
     @field_validator("bbox")
     @classmethod
@@ -82,6 +87,15 @@ class SiteConstraintsRequest(BaseModel):
         if v is None:
             return None
         return [_validate_wgs84_point(pt, "trench_waypoint") for pt in v]
+
+    @field_validator("context_polygon")
+    @classmethod
+    def validate_context_polygon(cls, v: Optional[List[List[float]]]) -> Optional[List[List[float]]]:
+        if v is None:
+            return None
+        if len(v) < 3 or len(v) > 2000:
+            raise ValueError("context_polygon must have between 3 and 2000 vertices.")
+        return [_validate_wgs84_point(pt, "context_polygon vertex") for pt in v]
 
     @field_validator("panel_polygons", "clearing_polygons")
     @classmethod
@@ -169,6 +183,22 @@ class TerrainProfile(BaseModel):
     array_max_slope_deg: float = 0.0
     clearing_avg_height_m: float = 0.0
     clearing_max_height_m: float = 0.0
+    clearing_max_slope_pct: float = 0.0
+    clearing_steep_area_pct: float = 0.0  # % of clearing pixels exceeding 30% grade (16.7 deg)
+
+
+class ClearingPermitProfile(BaseModel):
+    lot_area_m2: float = 0.0
+    clearing_area_m2: float = 0.0
+    clearing_pct_of_lot: float = 0.0
+    exceeds_1ha_threshold: bool = False
+    clearing_wetland_conflict: bool = False
+    clearing_stream_conflict: bool = False
+    clearing_max_slope_pct: float = 0.0
+    clearing_steep_area_pct: float = 0.0
+    min_panel_setback_m: Optional[float] = None
+    min_clearing_setback_m: Optional[float] = None
+    likely_mature_dbh: bool = False
 
 
 class TrenchRunProfile(BaseModel):
@@ -198,3 +228,4 @@ class SiteConstraintsResponse(BaseModel):
     geology_estimate: GeologyZoneEstimate
     terrain: TerrainProfile
     trench: TrenchSummary
+    permit_profile: Optional[ClearingPermitProfile] = None

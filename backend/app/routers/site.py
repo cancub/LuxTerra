@@ -32,6 +32,7 @@ from ..services.elevation.geo_utils import get_transformer
 
 logger = logging.getLogger(__name__)
 from ..schemas.site import (
+    ClearingPermitProfile,
     EcoforestryResult,
     GeologyZoneEstimate,
     HydrographyCheckResult,
@@ -42,6 +43,7 @@ from ..schemas.site import (
     TrenchSummary,
     WetlandCheckResult,
 )
+from ..services.elevation.geo_utils import calculate_polygon_area_meters, get_transformer, get_utm_crs_for_lon_lat
 from ..services.solar.quebec_climatology import get_quebec_region_profile
 
 router = APIRouter(prefix="/api/site", tags=["Site Constraints"])
@@ -488,11 +490,17 @@ def _compute_terrain_metrics_from_dem(
             return None
         return geometry_mask(geoms, out_shape=dtm.shape, transform=transform, invert=True)
 
+    slope_deg_grid = None
+    slope_pct_grid = None
+    if (panel_polygons or clearing_polygons) and dtm.shape[0] >= 3 and dtm.shape[1] >= 3:
+        gy, gx = np.gradient(dtm.astype(np.float64), res_m)
+        hypot_grad = np.hypot(gx, gy)
+        slope_deg_grid = np.degrees(np.arctan(hypot_grad))
+        slope_pct_grid = hypot_grad * 100.0
+
     array_avg_slope = 0.0
     array_max_slope = 0.0
-    if panel_polygons and dtm.shape[0] >= 3 and dtm.shape[1] >= 3:
-        gy, gx = np.gradient(dtm.astype(np.float64), res_m)
-        slope_deg_grid = np.degrees(np.arctan(np.hypot(gx, gy)))
+    if panel_polygons and slope_deg_grid is not None:
         pmask = _polygons_to_mask(panel_polygons)
         if pmask is not None and np.any(pmask):
             vals = slope_deg_grid[pmask]
@@ -501,14 +509,22 @@ def _compute_terrain_metrics_from_dem(
 
     clearing_avg_h = 0.0
     clearing_max_h = 0.0
-    if clearing_polygons and chm is not None:
+    clearing_max_slope_pct = 0.0
+    clearing_steep_area_pct = 0.0
+    if clearing_polygons:
         cmask = _polygons_to_mask(clearing_polygons)
         if cmask is not None and np.any(cmask):
-            cvals = chm[cmask]
-            canopy_pixels = cvals[cvals >= 1.5]
-            if canopy_pixels.size > 0:
-                clearing_avg_h = float(np.mean(canopy_pixels))
-                clearing_max_h = float(np.percentile(canopy_pixels, 95))
+            if chm is not None:
+                cvals = chm[cmask]
+                canopy_pixels = cvals[cvals >= 1.5]
+                if canopy_pixels.size > 0:
+                    clearing_avg_h = float(np.mean(canopy_pixels))
+                    clearing_max_h = float(np.percentile(canopy_pixels, 95))
+            if slope_pct_grid is not None:
+                svals = slope_pct_grid[cmask]
+                if svals.size > 0:
+                    clearing_max_slope_pct = float(np.percentile(svals, 95))
+                    clearing_steep_area_pct = float(np.mean(svals > 30.0) * 100.0)
 
     return (
         TerrainProfile(
@@ -517,6 +533,8 @@ def _compute_terrain_metrics_from_dem(
             array_max_slope_deg=round(array_max_slope, 1),
             clearing_avg_height_m=round(clearing_avg_h, 1),
             clearing_max_height_m=round(clearing_max_h, 1),
+            clearing_max_slope_pct=round(clearing_max_slope_pct, 1),
+            clearing_steep_area_pct=round(clearing_steep_area_pct, 1),
         ),
         dtm,
         inv_transform,
@@ -524,30 +542,37 @@ def _compute_terrain_metrics_from_dem(
     )
 
 
-def _check_feature_conflicts(
-    features: List[Dict[str, Any]],
-    panel_polygons: Optional[List[List[List[float]]]],
-    trench_segments: List[Tuple[Tuple[float, float], Tuple[float, float]]],
-    buffer_meters: float = 0.0,
-) -> Tuple[bool, List[str]]:
-    """
-    Check whether GeoJSON features directly intersect panel polygons or trench segments
-    (optionally expanding features by `buffer_meters`, e.g., 15 m bande riveraine).
-    """
-    if not features:
-        return (False, [])
-
-    panel_shapes: List[Polygon] = []
-    for ring in (panel_polygons or []):
+def _to_valid_polygons(rings: Optional[List[List[List[float]]]]) -> List[Polygon]:
+    shapes: List[Polygon] = []
+    for ring in (rings or []):
         if len(ring) >= 3:
             try:
                 p = Polygon([(float(pt[0]), float(pt[1])) for pt in ring])
                 if not p.is_valid:
                     p = p.buffer(0)
                 if not p.is_empty:
-                    panel_shapes.append(p)
+                    shapes.append(p)
             except Exception:
                 continue
+    return shapes
+
+
+def _check_feature_conflicts(
+    features: List[Dict[str, Any]],
+    panel_polygons: Optional[List[List[List[float]]]],
+    trench_segments: List[Tuple[Tuple[float, float], Tuple[float, float]]],
+    clearing_polygons: Optional[List[List[List[float]]]] = None,
+    buffer_meters: float = 0.0,
+) -> Tuple[bool, List[str]]:
+    """
+    Check whether GeoJSON features directly intersect panel polygons, clearing polygons,
+    or trench segments (expanding features by `buffer_meters`, e.g. 15 m bande riveraine).
+    """
+    if not features:
+        return (False, [])
+
+    panel_shapes = _to_valid_polygons(panel_polygons)
+    clearing_shapes = _to_valid_polygons(clearing_polygons)
 
     trench_lines: List[LineString] = []
     for p1, p2 in trench_segments:
@@ -558,13 +583,14 @@ def _check_feature_conflicts(
         except Exception:
             continue
 
-    if not panel_shapes and not trench_lines:
+    if not panel_shapes and not clearing_shapes and not trench_lines:
         return (False, [])
 
     # Convert meter buffer to approximate WGS84 degrees at Quebec latitude (~46°N)
     buf_deg = (buffer_meters / 92000.0) if buffer_meters > 0.0 else 0.0
 
     hit_panels = False
+    hit_clearing = False
     hit_trench = False
     for feat in features:
         geom_raw = feat.get("geometry") if isinstance(feat, dict) else None
@@ -581,17 +607,88 @@ def _check_feature_conflicts(
 
         if not hit_panels and any(geom.intersects(p) for p in panel_shapes):
             hit_panels = True
+        if not hit_clearing and any(geom.intersects(c) for c in clearing_shapes):
+            hit_clearing = True
         if not hit_trench and any(geom.intersects(line) for line in trench_lines):
             hit_trench = True
-        if hit_panels and hit_trench:
+        if hit_panels and hit_clearing and hit_trench:
             break
 
     targets: List[str] = []
     if hit_panels:
         targets.append("panels")
+    if hit_clearing:
+        targets.append("clearing")
     if hit_trench:
         targets.append("trench")
     return (bool(targets), targets)
+
+
+def _compute_min_lot_setback_m(
+    lot_ring: Optional[List[List[float]]],
+    target_rings: Optional[List[List[List[float]]]],
+) -> Optional[float]:
+    """Compute minimum metric distance (m) from target polygons to the lot perimeter boundary."""
+    if not lot_ring or len(lot_ring) < 3 or not target_rings:
+        return None
+    lot_polys = _to_valid_polygons([lot_ring])
+    target_polys = _to_valid_polygons(target_rings)
+    if not lot_polys or not target_polys:
+        return None
+
+    c_lon, c_lat = _polygon_centroid(lot_ring) or (-73.6, 45.5)
+    utm_crs = get_utm_crs_for_lon_lat(c_lon, c_lat)
+    tr = get_transformer("EPSG:4326", utm_crs)
+
+    def _to_utm(poly: Polygon) -> Polygon:
+        ext = [tr.transform(x, y) for x, y in poly.exterior.coords]
+        return Polygon(ext)
+
+    lot_boundary = _to_utm(lot_polys[0]).boundary
+    min_dist = float("inf")
+    for tp in target_polys:
+        utp = _to_utm(tp)
+        # If target extends outside lot, distance to boundary is 0.0
+        if not _to_utm(lot_polys[0]).contains(utp):
+            d = 0.0 if not lot_boundary.intersects(utp) else 0.0
+            # Check if centroid is outside; if touching/outside, setback is 0
+            min_dist = min(min_dist, 0.0)
+        else:
+            d = float(utp.distance(lot_boundary))
+            min_dist = min(min_dist, d)
+    return round(min_dist, 1) if math.isfinite(min_dist) else None
+
+
+def _build_permit_profile(
+    request: SiteConstraintsRequest,
+    wetlands: WetlandCheckResult,
+    hydrography: HydrographyCheckResult,
+    terrain: TerrainProfile,
+) -> ClearingPermitProfile:
+    lot_area_m2 = (
+        calculate_polygon_area_meters(request.context_polygon)
+        if request.context_polygon and len(request.context_polygon) >= 3
+        else 0.0
+    )
+    clearing_area_m2 = sum(
+        calculate_polygon_area_meters(ring)
+        for ring in (request.clearing_polygons or [])
+        if ring and len(ring) >= 3
+    )
+    clearing_pct = (clearing_area_m2 / lot_area_m2 * 100.0) if lot_area_m2 > 1.0 else 0.0
+    return ClearingPermitProfile(
+        lot_area_m2=round(lot_area_m2, 1),
+        clearing_area_m2=round(clearing_area_m2, 1),
+        clearing_pct_of_lot=round(clearing_pct, 2),
+        exceeds_1ha_threshold=clearing_area_m2 > 10000.0,
+        clearing_wetland_conflict="clearing" in (wetlands.conflict_targets or []),
+        clearing_stream_conflict="clearing" in (hydrography.conflict_targets or []),
+        clearing_max_slope_pct=terrain.clearing_max_slope_pct,
+        clearing_steep_area_pct=terrain.clearing_steep_area_pct,
+        min_panel_setback_m=_compute_min_lot_setback_m(request.context_polygon, request.panel_polygons),
+        min_clearing_setback_m=_compute_min_lot_setback_m(request.context_polygon, request.clearing_polygons),
+        likely_mature_dbh=terrain.clearing_avg_height_m >= 5.0,
+    )
 
 
 async def _fetch_text_async(url: str, params: Dict[str, Any]) -> str:
@@ -629,6 +726,7 @@ async def _query_wetlands(
     bbox: List[float],
     panel_polygons: Optional[List[List[List[float]]]] = None,
     trench_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None,
+    clearing_polygons: Optional[List[List[List[float]]]] = None,
 ) -> WetlandCheckResult:
     try:
         cache_key = _quantize_bbox_key("wetlands", bbox)
@@ -665,8 +763,9 @@ async def _query_wetlands(
             }
             - {""}
         )
+        # Check 15 m riparian/wetland buffer around MELCCFP wetlands for clearing & direct intersection for panels/trench
         direct_conflict, targets = _check_feature_conflicts(
-            features, panel_polygons, trench_segments or [], buffer_meters=0.0
+            features, panel_polygons, trench_segments or [], clearing_polygons=clearing_polygons, buffer_meters=15.0
         )
         geojson = {"type": "FeatureCollection", "features": features} if features else None
         return WetlandCheckResult(
@@ -686,6 +785,7 @@ async def _query_hydrography(
     bbox: List[float],
     panel_polygons: Optional[List[List[List[float]]]] = None,
     trench_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None,
+    clearing_polygons: Optional[List[List[List[float]]]] = None,
 ) -> HydrographyCheckResult:
     try:
         cache_key = _quantize_bbox_key("hydro", bbox)
@@ -717,7 +817,7 @@ async def _query_hydrography(
         )
         # Check 15 m bande riveraine riparian buffer around GRHQ watercourses
         direct_conflict, targets = _check_feature_conflicts(
-            features, panel_polygons, trench_segments or [], buffer_meters=15.0
+            features, panel_polygons, trench_segments or [], clearing_polygons=clearing_polygons, buffer_meters=15.0
         )
         geojson = {"type": "FeatureCollection", "features": features} if features else None
         return HydrographyCheckResult(
@@ -894,12 +994,13 @@ async def get_site_constraints(
             return (TerrainProfile(dem_available=False), tr_summary)
 
     wetlands, hydrography, ecoforestry, (terrain_profile, trench) = await asyncio.gather(
-        _query_wetlands(query_bbox, request.panel_polygons, shared_segs),
-        _query_hydrography(query_bbox, request.panel_polygons, shared_segs),
+        _query_wetlands(query_bbox, request.panel_polygons, shared_segs, clearing_polygons=request.clearing_polygons),
+        _query_hydrography(query_bbox, request.panel_polygons, shared_segs, clearing_polygons=request.clearing_polygons),
         _query_mrnf_ecoforestry(sample_lon, sample_lat, trench_midpoint=trench_midpoint),
         _load_dem_and_trench(),
     )
     geology_estimate = estimate_quebec_geology_and_snow(sample_lon, sample_lat, ecoforestry)
+    permit_profile = _build_permit_profile(request, wetlands, hydrography, terrain_profile)
 
     return SiteConstraintsResponse(
         wetlands=wetlands,
@@ -908,4 +1009,5 @@ async def get_site_constraints(
         geology_estimate=geology_estimate,
         terrain=terrain_profile,
         trench=trench,
+        permit_profile=permit_profile,
     )

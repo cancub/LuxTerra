@@ -177,3 +177,29 @@ def test_site_constraints_endpoint_with_spatial_conflict_and_caching():
         resp2 = client.post("/api/site/constraints", json=payload)
         assert resp2.status_code == 200
         assert (json_mock.call_count + wms_mock.call_count) == calls_before
+
+        # Permit profile: lot area, clearing %, 1ha check, clearing wetland conflict, and setbacks
+        permit_payload = {
+            **payload,
+            "context_polygon": [
+                [-74.2700, 45.7760],
+                [-74.2660, 45.7760],
+                [-74.2660, 45.7790],
+                [-74.2700, 45.7790],
+                [-74.2700, 45.7760],
+            ],
+            "clearing_polygons": [
+                [[-74.2684, 45.7768], [-74.2681, 45.7768], [-74.2681, 45.7770], [-74.2684, 45.7770]]
+            ],
+        }
+        resp3 = client.post("/api/site/constraints", json=permit_payload)
+        assert resp3.status_code == 200
+        p3 = resp3.json()["permit_profile"]
+        assert p3["lot_area_m2"] > 80000
+        assert 400 < p3["clearing_area_m2"] < 900
+        assert p3["clearing_pct_of_lot"] < 2.0
+        assert p3["exceeds_1ha_threshold"] is False
+        assert p3["clearing_wetland_conflict"] is True
+        assert p3["clearing_stream_conflict"] is False
+        assert p3["min_panel_setback_m"] > 30.0
+        assert p3["min_clearing_setback_m"] > 30.0
