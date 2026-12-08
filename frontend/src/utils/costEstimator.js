@@ -255,11 +255,21 @@ export function estimateSystemCost({
   const panels = Math.max(0, Math.round(Number(panelCount) || 0));
   const isGround = deploymentMode !== 'rooftop';
 
-  // Resolve site geology & snow load
+  // Resolve site geology, ecoforestry, terrain slopes & snow load
   const geo = siteConstraints?.geology_estimate || null;
+  const eco = siteConstraints?.ecoforestry || null;
+  const terrain = siteConstraints?.terrain || null;
+  const demTrench = siteConstraints?.trench || null;
+
   const snowLoadKpa = Number(geo?.snow_load_kpa) || 3.2;
-  // Snow-load structural factor: baseline 2.8 kPa -> +6% per extra kPa on ground-mount racking
+  // Snow-load structural factor: baseline 2.8 kPa -> +8% per extra kPa on ground-mount racking
   const snowFactor = isGround ? Math.max(1.0, 1.0 + Math.max(0, snowLoadKpa - 2.8) * 0.08) : 1.0;
+
+  // Terrain slope factor from 1m HRDEM LiDAR (> 8 deg increases ground-mount racking & foundation cost)
+  const arrayAvgSlopeDeg = Number(terrain?.array_avg_slope_deg) || 0;
+  const slopeFactor = isGround && arrayAvgSlopeDeg > 8
+    ? Math.min(1.45, 1.0 + (arrayAvgSlopeDeg - 8) * 0.025)
+    : 1.0;
 
   const resolvedFoundation = cfg.foundationType === 'auto'
     ? (geo?.recommended_foundation || 'helical_piles')
@@ -268,26 +278,39 @@ export function estimateSystemCost({
   // 1. Hardware Costs
   const modulesCost = Math.round(dcWatts * cfg.moduleCostPerWatt);
   const invertersCost = Math.round(acKw * 1000 * cfg.inverterCostPerWattAc);
-  const rackingUnit = isGround ? cfg.groundRackingPerPanel * snowFactor : cfg.rooftopRackingPerPanel;
+  const rackingUnit = isGround ? cfg.groundRackingPerPanel * snowFactor * slopeFactor : cfg.rooftopRackingPerPanel;
   const rackingCost = Math.round(panels * rackingUnit);
   const foundationCost = isGround
-    ? Math.round(panels * (FOUNDATION_COST_PER_PANEL[resolvedFoundation] || FOUNDATION_COST_PER_PANEL.helical_piles))
+    ? Math.round(panels * (FOUNDATION_COST_PER_PANEL[resolvedFoundation] || FOUNDATION_COST_PER_PANEL.helical_piles) * slopeFactor)
     : 0;
   const batteryCost = cfg.systemType === 'off_grid'
     ? Math.round(Math.max(0, Number(cfg.batteryKwh) || 0) * cfg.batteryCostPerKwh)
     : 0;
 
-  // 2. Site Prep & Tree Clearing
+  // 2. Site Prep & Tree Clearing (scaled by CHM canopy height when LiDAR is available)
   const clearingAreaM2 = computeClearingAreaM2(shadeOverrides);
-  const treeClearingCost = Math.round(clearingAreaM2 * cfg.clearingPerM2);
+  const clearingAvgHeightM = Number(terrain?.clearing_avg_height_m) || 0;
+  const clearingHeightFactor = clearingAvgHeightM > 0
+    ? Math.min(1.55, Math.max(0.70, 0.65 + clearingAvgHeightM * 0.04))
+    : 1.0;
+  const treeClearingCost = Math.round(clearingAreaM2 * cfg.clearingPerM2 * clearingHeightFactor);
 
-  // 3. Trenching & Electrical Feeder Run
+  // 3. Trenching & Electrical Feeder Run (prefer 3D LiDAR DEM length when available)
   const trenchRoutes = computeTrenchRoutes(homePoint, panelPolygons, cfg.trenchTopology);
-  const trenchMeters = trenchRoutes.totalMeters;
+  const demTrench3d = cfg.trenchTopology === 'shared'
+    ? Number(demTrench?.shared_trunk_length_3d_m) || 0
+    : Number(demTrench?.total_length_3d_m) || 0;
+  const trenchMeters = demTrench3d > 0 ? demTrench3d : trenchRoutes.totalMeters;
+  const trenchElevationDeltaM = Number(demTrench?.max_elevation_delta_m) || 0;
+  const trenchMaxSlopeDeg = Number(demTrench?.max_slope_deg) || 0;
+  const trenchSlopeFactor = trenchMaxSlopeDeg > 12
+    ? Math.min(1.40, 1.0 + (trenchMaxSlopeDeg - 12) * 0.018)
+    : 1.0;
+
   const rockFraction = resolvedFoundation === 'rock_anchors'
     ? 0.65
-    : (geo?.bedrock_risk === 'moderate' ? 0.25 : 0.05);
-  const blendedTrenchRate = cfg.trenchSoilPerMeter * (1 - rockFraction) + cfg.trenchRockPerMeter * rockFraction;
+    : (geo?.bedrock_risk === 'moderate' ? 0.30 : 0.05);
+  const blendedTrenchRate = (cfg.trenchSoilPerMeter * (1 - rockFraction) + cfg.trenchRockPerMeter * rockFraction) * trenchSlopeFactor;
   const trenchingCost = Math.round(trenchMeters * blendedTrenchRate);
 
   const feederSizing = sizeFeederConductor({
@@ -376,8 +399,21 @@ export function estimateSystemCost({
   if (geo?.bedrock_risk === 'high') {
     alerts.push({
       level: 'info',
-      title: `${geo.zone} — High Bedrock Risk`,
+      title: `${geo.zone} — High Bedrock Risk${eco?.deposit_code ? ` (MRNF ${eco.deposit_code})` : ''}`,
       detail: geo.note
+    });
+  } else if (eco?.available && eco?.deposit_code) {
+    alerts.push({
+      level: 'info',
+      title: `MRNF Surficial Deposit: ${eco.deposit_code}`,
+      detail: geo?.note || eco.deposit_description || 'Official Quebec surficial geology deposit detected.'
+    });
+  }
+  if (isGround && arrayAvgSlopeDeg >= 12) {
+    alerts.push({
+      level: 'warning',
+      title: `Steep Array Terrain (${arrayAvgSlopeDeg.toFixed(1)}° avg slope)`,
+      detail: `LiDAR DTM shows sloped ground under the panels (+${Math.round((slopeFactor - 1) * 100)}% racking/foundation grading adder applied).`
     });
   }
 
@@ -385,7 +421,13 @@ export function estimateSystemCost({
     resolvedFoundation,
     resolvedServiceUpgrade,
     snowLoadKpa,
+    arrayAvgSlopeDeg,
+    slopeFactor: Number(slopeFactor.toFixed(2)),
+    clearingAvgHeightM,
+    clearingHeightFactor: Number(clearingHeightFactor.toFixed(2)),
     trenchMeters: Number(trenchMeters.toFixed(1)),
+    trenchElevationDeltaM,
+    trenchMaxSlopeDeg,
     trenchRoutes,
     clearingAreaM2: Number(clearingAreaM2.toFixed(1)),
     feederSizing,

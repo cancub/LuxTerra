@@ -20,7 +20,12 @@ const HOME_POINT_STORAGE_KEY = 'luxterra_home_point_v1';
 
 const TRENCH_SOURCE_ID = 'luxterra-trench-source';
 const TRENCH_LAYER_ID = 'luxterra-trench-line';
-const TRENCH_LABEL_LAYER_ID = 'luxterra-trench-label';
+const WETLANDS_SOURCE_ID = 'luxterra-wetlands-source';
+const WETLANDS_FILL_LAYER_ID = 'luxterra-wetlands-fill';
+const WETLANDS_STROKE_LAYER_ID = 'luxterra-wetlands-stroke';
+const STREAMS_SOURCE_ID = 'luxterra-streams-source';
+const STREAMS_BUFFER_LAYER_ID = 'luxterra-streams-buffer';
+const STREAMS_LINE_LAYER_ID = 'luxterra-streams-line';
 
 function formatCad(amount) {
   const n = Math.round(Number(amount) || 0);
@@ -39,6 +44,7 @@ export class CostEstimatorPanel {
     this.isOpen = false;
     this.isPickingHome = false;
     this.showAdvancedRates = false;
+    this.showConstraintsOverlay = true;
 
     this.context = {
       panelCount: 0,
@@ -165,6 +171,7 @@ export class CostEstimatorPanel {
     this.isOpen = true;
     this.el.classList.remove('hidden');
     this._syncHomeMarkerAndTrench();
+    this._updateConstraintsGeoJSON();
     this._refreshConstraintsIfNeeded();
     this.recomputeAndRender();
   }
@@ -173,6 +180,7 @@ export class CostEstimatorPanel {
     this.isOpen = false;
     this.stopPickingHome();
     this.el.classList.add('hidden');
+    this._updateConstraintsGeoJSON();
   }
 
   toggle() {
@@ -236,6 +244,65 @@ export class CostEstimatorPanel {
     if (!this.map || typeof this.map.getSource !== 'function') return;
     const addLayers = () => {
       try {
+        if (!this.map.getSource(WETLANDS_SOURCE_ID)) {
+          this.map.addSource(WETLANDS_SOURCE_ID, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] }
+          });
+        }
+        if (!this.map.getLayer(WETLANDS_FILL_LAYER_ID)) {
+          this.map.addLayer({
+            id: WETLANDS_FILL_LAYER_ID,
+            type: 'fill',
+            source: WETLANDS_SOURCE_ID,
+            paint: {
+              'fill-color': '#0d9488',
+              'fill-opacity': 0.28
+            }
+          });
+        }
+        if (!this.map.getLayer(WETLANDS_STROKE_LAYER_ID)) {
+          this.map.addLayer({
+            id: WETLANDS_STROKE_LAYER_ID,
+            type: 'line',
+            source: WETLANDS_SOURCE_ID,
+            paint: {
+              'line-color': '#0f766e',
+              'line-width': 2,
+              'line-dasharray': [2, 1.5]
+            }
+          });
+        }
+        if (!this.map.getSource(STREAMS_SOURCE_ID)) {
+          this.map.addSource(STREAMS_SOURCE_ID, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] }
+          });
+        }
+        if (!this.map.getLayer(STREAMS_BUFFER_LAYER_ID)) {
+          this.map.addLayer({
+            id: STREAMS_BUFFER_LAYER_ID,
+            type: 'line',
+            source: STREAMS_SOURCE_ID,
+            paint: {
+              'line-color': '#0284c7',
+              'line-width': 12,
+              'line-opacity': 0.16
+            }
+          });
+        }
+        if (!this.map.getLayer(STREAMS_LINE_LAYER_ID)) {
+          this.map.addLayer({
+            id: STREAMS_LINE_LAYER_ID,
+            type: 'line',
+            source: STREAMS_SOURCE_ID,
+            paint: {
+              'line-color': '#0284c7',
+              'line-width': 2.4,
+              'line-opacity': 0.9
+            }
+          });
+        }
         if (!this.map.getSource(TRENCH_SOURCE_ID)) {
           this.map.addSource(TRENCH_SOURCE_ID, {
             type: 'geojson',
@@ -256,6 +323,7 @@ export class CostEstimatorPanel {
           });
         }
         this._updateTrenchGeoJSON();
+        this._updateConstraintsGeoJSON();
       } catch (_) {}
     };
 
@@ -283,6 +351,21 @@ export class CostEstimatorPanel {
     }));
 
     src.setData({ type: 'FeatureCollection', features });
+  }
+
+  _updateConstraintsGeoJSON() {
+    if (!this.map || typeof this.map.getSource !== 'function') return;
+    const empty = { type: 'FeatureCollection', features: [] };
+    const show = Boolean(this.isOpen && this.showConstraintsOverlay);
+
+    const wSrc = this.map.getSource(WETLANDS_SOURCE_ID);
+    if (wSrc) {
+      wSrc.setData(show && this.siteConstraints?.wetlands?.geojson ? this.siteConstraints.wetlands.geojson : empty);
+    }
+    const sSrc = this.map.getSource(STREAMS_SOURCE_ID);
+    if (sSrc) {
+      sSrc.setData(show && this.siteConstraints?.hydrography?.geojson ? this.siteConstraints.hydrography.geojson : empty);
+    }
   }
 
   _syncHomeMarkerAndTrench() {
@@ -329,9 +412,13 @@ export class CostEstimatorPanel {
   async _refreshConstraintsIfNeeded(force = false) {
     const bbox = this.context.bbox;
     if (!Array.isArray(bbox) || bbox.length < 4) return;
+    const clearingPolygons = (this.context.shadeOverrides || [])
+      .filter((ov) => ov?.type === 'remove_canopy' && Array.isArray(ov.polygon) && ov.polygon.length >= 3)
+      .map((ov) => ov.polygon);
     const key = JSON.stringify({
       bbox: bbox.map((v) => Number(v).toFixed(4)),
-      home: this.homePoint ? this.homePoint.map((v) => Number(v).toFixed(4)) : null
+      home: this.homePoint ? this.homePoint.map((v) => Number(v).toFixed(4)) : null,
+      clearingCount: clearingPolygons.length
     });
     if (!force && key === this._lastConstraintsKey) return;
     this._lastConstraintsKey = key;
@@ -348,11 +435,13 @@ export class CostEstimatorPanel {
         {
           bbox,
           home_point: this.homePoint || undefined,
-          panel_polygons: this.context.panelPolygons?.length ? this.context.panelPolygons : undefined
+          panel_polygons: this.context.panelPolygons?.length ? this.context.panelPolygons : undefined,
+          clearing_polygons: clearingPolygons.length ? clearingPolygons : undefined
         },
         this._constraintsAbort.signal
       );
       this.siteConstraints = data;
+      this._updateConstraintsGeoJSON();
     } catch (err) {
       if (err?.name === 'AbortError') return;
     } finally {
@@ -384,8 +473,10 @@ export class CostEstimatorPanel {
   _renderBody(est) {
     const hasSystem = this.context.installedDcKw > 0 && this.context.panelCount > 0;
     const geo = this.siteConstraints?.geology_estimate || null;
+    const eco = this.siteConstraints?.ecoforestry || null;
     const wetlands = this.siteConstraints?.wetlands || null;
     const hydro = this.siteConstraints?.hydrography || null;
+    const terrain = this.siteConstraints?.terrain || null;
     const cfg = this.config;
 
     const foundationLabels = {
@@ -394,15 +485,25 @@ export class CostEstimatorPanel {
       rock_anchors: 'Rock Anchors'
     };
 
+    const elevDeltaStr = est.trenchElevationDeltaM !== 0
+      ? ` · ${est.trenchElevationDeltaM > 0 ? '+' : ''}${est.trenchElevationDeltaM.toFixed(1)} m elev`
+      : '';
+    const clearingSub = est.clearingAvgHeightM > 0
+      ? `${Math.round(est.clearingAreaM2).toLocaleString()} m² · ${est.clearingAvgHeightM.toFixed(1)} m canopy`
+      : `${Math.round(est.clearingAreaM2).toLocaleString()} m²`;
+    const rackingSub = est.arrayAvgSlopeDeg > 0
+      ? `${est.snowLoadKpa.toFixed(1)} kPa snow · ${est.arrayAvgSlopeDeg.toFixed(1)}° slope`
+      : `${est.snowLoadKpa.toFixed(1)} kPa snow load`;
+
     const rows = [
       ['Solar Modules', `${this.context.panelCount} panels · ${this.context.installedDcKw.toFixed(1)} kWp`, est.breakdown.modules],
       ['Inverters & BOS', `${this.context.acCapacityKw.toFixed(1)} kW AC`, est.breakdown.inverters],
-      ['Snow-Rated Racking', `${est.snowLoadKpa.toFixed(1)} kPa snow load`, est.breakdown.racking],
+      ['Snow-Rated Racking', rackingSub, est.breakdown.racking],
       ...(est.breakdown.foundations > 0 ? [['Foundations', foundationLabels[est.resolvedFoundation] || est.resolvedFoundation, est.breakdown.foundations]] : []),
       ...(est.breakdown.battery > 0 ? [['Off-Grid Battery Bank', `${cfg.batteryKwh} kWh LiFePO₄`, est.breakdown.battery]] : []),
-      ...(est.clearingAreaM2 > 0 ? [['Tree Clearing (Removed)', `${Math.round(est.clearingAreaM2).toLocaleString()} m²`, est.breakdown.treeClearing]] : []),
+      ...(est.clearingAreaM2 > 0 ? [['Tree Clearing (Removed)', clearingSub, est.breakdown.treeClearing]] : []),
       ...(est.trenchMeters > 0 ? [
-        ['Trenching & Conduit', `${Math.round(est.trenchMeters)} m (${cfg.trenchTopology})`, est.breakdown.trenching],
+        ['Trenching & Conduit', `${Math.round(est.trenchMeters)} m 3D (${cfg.trenchTopology}${elevDeltaStr})`, est.breakdown.trenching],
         ['Feeder Wire & Combiner', `${est.feederSizing.gaugeLabel} · ${est.feederSizing.voltageV}V (${est.feederSizing.actualDropPct}% drop)`, est.breakdown.feederWire]
       ] : []),
       ...(est.breakdown.serviceUpgrade > 0 ? [['Service Panel Upgrade', est.resolvedServiceUpgrade.toUpperCase(), est.breakdown.serviceUpgrade]] : []),
@@ -466,12 +567,26 @@ export class CostEstimatorPanel {
       <div class="cost-section">
         <div class="cost-section-title">
           <span>Québec Open Data Site Check</span>
-          ${this.isLoadingConstraints ? '<span class="cost-loading-tag">Querying Données Québec...</span>' : ''}
+          ${this.isLoadingConstraints
+            ? '<span class="cost-loading-tag">Querying Données Québec...</span>'
+            : ((wetlands?.detected || hydro?.stream_detected)
+              ? `<label class="cost-overlay-toggle"><input type="checkbox" id="cost-overlay-toggle" ${this.showConstraintsOverlay ? 'checked' : ''} /><span>Show on map</span></label>`
+              : '')}
         </div>
         <div class="cost-opendata-pills">
           <span class="cost-data-pill ${geo?.bedrock_risk === 'high' ? 'is-warn' : 'is-ok'}" title="${geo?.note || ''}">
-            🪨 ${geo ? `${geo.zone} (${geo.bedrock_risk} rock)` : 'Terrain zone pending'}
+            🪨 ${eco?.available && eco?.deposit_code ? `MRNF ${eco.deposit_code} (${geo?.bedrock_risk} rock)` : (geo ? `${geo.zone} (${geo.bedrock_risk} rock)` : 'Terrain zone pending')}
           </span>
+          ${eco?.available && eco?.cover_type ? `
+            <span class="cost-data-pill">
+              🌲 ${eco.cover_type}${eco.species_group ? ` · ${eco.species_group}` : ''}
+            </span>
+          ` : ''}
+          ${terrain?.dem_available ? `
+            <span class="cost-data-pill ${est.arrayAvgSlopeDeg >= 12 ? 'is-warn' : 'is-ok'}">
+              ⛰️ ${est.arrayAvgSlopeDeg.toFixed(1)}° array slope${elevDeltaStr}
+            </span>
+          ` : ''}
           <span class="cost-data-pill ${wetlands?.detected ? 'is-warn' : 'is-ok'}">
             🌿 ${wetlands ? (wetlands.available ? (wetlands.detected ? `Wetland: ${wetlands.count} zone(s)` : 'No MELCCFP wetlands') : 'Wetlands API unavailable') : 'Checking wetlands...'}
           </span>
@@ -649,6 +764,10 @@ export class CostEstimatorPanel {
     });
     this.bodyEl.querySelector('#cost-clear-home-btn')?.addEventListener('click', () => {
       this.setHomePoint(null);
+    });
+    this.bodyEl.querySelector('#cost-overlay-toggle')?.addEventListener('change', (e) => {
+      this.showConstraintsOverlay = e.target.checked;
+      this._updateConstraintsGeoJSON();
     });
     this.bodyEl.querySelectorAll('.cost-seg-btn').forEach((btn) => {
       btn.addEventListener('click', () => {

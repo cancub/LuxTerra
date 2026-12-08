@@ -3285,6 +3285,25 @@ input:focus, select:focus {
   color: var(--accent-solar);
 }
 
+.cost-overlay-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.cost-overlay-toggle input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  accent-color: #0d9488;
+  cursor: pointer;
+}
+
 .cost-home-row {
   display: flex;
   align-items: center;

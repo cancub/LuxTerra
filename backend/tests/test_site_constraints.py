@@ -4,7 +4,36 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.routers.site import compute_trench_summary, estimate_quebec_geology_and_snow
+from app.routers.site import (
+    compute_trench_summary,
+    estimate_quebec_geology_and_snow,
+    parse_wms_key_values,
+)
+from app.schemas.site import EcoforestryResult
+
+
+def test_parse_wms_key_values_and_mrnf_deposit_classification():
+    sample = """
+    Layer 'ori_pee_depots'
+      Feature 503136:
+        dep_sur = '1AY'
+        dep_sur_desc = 'Dépôt glaciaire, épaisseur moyenne de 50 cm à 1 m'
+    """
+    kv = parse_wms_key_values(sample)
+    assert kv["dep_sur"] == "1AY"
+    assert "50 cm" in kv["dep_sur_desc"]
+
+    eco_shallow = EcoforestryResult(available=True, deposit_code="R1A", deposit_description="Roc affleurant moins de 25 cm")
+    g_shallow = estimate_quebec_geology_and_snow(-74.268, 45.777, eco_shallow)
+    assert g_shallow.bedrock_risk == "high"
+    assert g_shallow.recommended_foundation == "rock_anchors"
+    assert g_shallow.from_mrnf_deposit is True
+
+    eco_deep = EcoforestryResult(available=True, deposit_code="1A", deposit_description="Till épais")
+    g_deep = estimate_quebec_geology_and_snow(-74.268, 45.777, eco_deep)
+    assert g_deep.bedrock_risk == "low"
+    assert g_deep.recommended_foundation == "helical_piles"
+    assert g_deep.from_mrnf_deposit is True
 
 
 def test_estimate_quebec_geology_and_snow_regions():
@@ -34,13 +63,17 @@ def test_compute_trench_summary_multi_array():
 
 
 def test_site_constraints_endpoint_with_mocked_quebec_apis():
-    def fake_fetch(url, params, timeout=4.5):
+    def fake_fetch_text(url, params, timeout=5.0):
         if "MH_potentiels" in url:
-            return {"features": [{"attributes": {"CLASSE": "Marécage", "TYPE": "Marécage arborescent"}}]}
-        return {"features": [{"attributes": {"TYPECE": "Cours d'eau", "PERENNITE": "Permanent"}}]}
+            return '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Polygon","coordinates":[[[-74.27,45.77],[-74.26,45.77],[-74.26,45.78],[-74.27,45.77]]]},"properties":{"CLASSE":"Marécage"}}]}'
+        if "GRHQ_HR_REST" in url:
+            return '{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"LineString","coordinates":[[-74.27,45.77],[-74.26,45.78]]},"properties":{"TYPECE":"Cours d\'eau","PERENNITE":"Permanent"}}]}'
+        if "mffpecofor" in url:
+            return "    dep_sur = '1AY'\n    dep_sur_desc = 'Till mince 50 cm à 1 m'\n    type_couv = 'F'\n    gr_ess = 'ERFT'\n"
+        return "{}"
 
     client = TestClient(app)
-    with patch("app.routers.site._fetch_json_sync", side_effect=fake_fetch):
+    with patch("app.routers.site._fetch_text_sync", side_effect=fake_fetch_text):
         resp = client.post(
             "/api/site/constraints",
             json={
@@ -54,8 +87,13 @@ def test_site_constraints_endpoint_with_mocked_quebec_apis():
     assert resp.status_code == 200
     body = resp.json()
     assert body["wetlands"]["detected"] is True
+    assert body["wetlands"]["geojson"]["type"] == "FeatureCollection"
     assert "Marécage" in body["wetlands"]["classes"]
     assert body["hydrography"]["stream_detected"] is True
     assert body["hydrography"]["perennial"] is True
-    assert body["geology_estimate"]["bedrock_risk"] == "high"
+    assert body["hydrography"]["geojson"]["type"] == "FeatureCollection"
+    assert body["ecoforestry"]["available"] is True
+    assert body["ecoforestry"]["deposit_code"] == "1AY"
+    assert body["ecoforestry"]["cover_type"] == "Hardwood (Feuillu)"
+    assert body["geology_estimate"]["from_mrnf_deposit"] is True
     assert body["trench"]["total_horizontal_m"] > 100.0

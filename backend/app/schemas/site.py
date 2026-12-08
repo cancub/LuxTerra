@@ -1,9 +1,10 @@
 """
-Pydantic schemas for Quebec site constraints, open-data checks (wetlands, hydrography),
-physiographic bedrock/snow-load estimation, and array-to-home trench profiling.
+Pydantic schemas for Quebec site constraints, live open-data checks
+(MELCCFP wetlands, MRNF GRHQ streams, MRNF Carte écoforestière & Dépôts de surface),
+3D HRDEM LiDAR trench/slope profiling, and canopy clearing height.
 """
 
-from typing import List, Optional, Literal
+from typing import Any, Dict, List, Optional, Literal
 from pydantic import BaseModel, Field
 
 
@@ -24,6 +25,10 @@ class SiteConstraintsRequest(BaseModel):
         default=None,
         description="Optional list of solar array polygon rings [[lon, lat], ...]",
     )
+    clearing_polygons: Optional[List[List[List[float]]]] = Field(
+        default=None,
+        description="Optional list of remove_canopy polygon rings [[lon, lat], ...] for CHM height profiling",
+    )
 
 
 class WetlandCheckResult(BaseModel):
@@ -31,6 +36,7 @@ class WetlandCheckResult(BaseModel):
     count: int = 0
     classes: List[str] = Field(default_factory=list)
     available: bool = True
+    geojson: Optional[Dict[str, Any]] = None
     source: str = "MELCCFP Milieux humides potentiels (Données Québec)"
 
 
@@ -39,7 +45,19 @@ class HydrographyCheckResult(BaseModel):
     count: int = 0
     perennial: bool = False
     available: bool = True
+    geojson: Optional[Dict[str, Any]] = None
     source: str = "MRNF GRHQ Hydrographie haute résolution (Données Québec)"
+
+
+class EcoforestryResult(BaseModel):
+    available: bool = False
+    deposit_code: Optional[str] = None
+    deposit_description: Optional[str] = None
+    cover_type: Optional[str] = None  # 'Hardwood' | 'Conifer' | 'Mixed'
+    species_group: Optional[str] = None
+    slope_class: Optional[str] = None
+    drainage_class: Optional[str] = None
+    source: str = "MRNF Carte écoforestière & Dépôts de surface (Données Québec)"
 
 
 class GeologyZoneEstimate(BaseModel):
@@ -48,6 +66,15 @@ class GeologyZoneEstimate(BaseModel):
     recommended_foundation: Literal["rock_anchors", "helical_piles", "concrete_piers"]
     snow_load_kpa: float
     note: str
+    from_mrnf_deposit: bool = False
+
+
+class TerrainProfile(BaseModel):
+    dem_available: bool = False
+    array_avg_slope_deg: float = 0.0
+    array_max_slope_deg: float = 0.0
+    clearing_avg_height_m: float = 0.0
+    clearing_max_height_m: float = 0.0
 
 
 class TrenchRunProfile(BaseModel):
@@ -62,11 +89,16 @@ class TrenchSummary(BaseModel):
     total_horizontal_m: float = 0.0
     total_length_3d_m: float = 0.0
     shared_trunk_horizontal_m: float = 0.0
+    shared_trunk_length_3d_m: float = 0.0
+    max_elevation_delta_m: float = 0.0
+    max_slope_deg: float = 0.0
     runs: List[TrenchRunProfile] = Field(default_factory=list)
 
 
 class SiteConstraintsResponse(BaseModel):
     wetlands: WetlandCheckResult
     hydrography: HydrographyCheckResult
+    ecoforestry: EcoforestryResult
     geology_estimate: GeologyZoneEstimate
+    terrain: TerrainProfile
     trench: TrenchSummary

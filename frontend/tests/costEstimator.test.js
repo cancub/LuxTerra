@@ -115,3 +115,51 @@ test('estimateSystemCost models Gore-like 69.3 kWp ground-mount with LogisVert, 
   assert.ok(est.alerts.some((a) => a.title.includes('Watercourse')));
   assert.ok(est.alerts.some((a) => a.title.includes('Bedrock')));
 });
+
+test('estimateSystemCost applies Stage 2 LiDAR slope, 3D trench, and CHM canopy height multipliers', () => {
+  const poly = [
+    [-74.2684, 45.7768],
+    [-74.2681, 45.7768],
+    [-74.2681, 45.7770],
+    [-74.2684, 45.7770]
+  ];
+  const base = estimateSystemCost({
+    panelCount: 50,
+    installedDcKw: 27.5,
+    acCapacityKw: 22.0,
+    deploymentMode: 'ground_mount',
+    panelPolygons: [poly],
+    homePoint: [-74.2680, 45.7780],
+    shadeOverrides: [{ type: 'remove_canopy', polygon: poly }]
+  });
+  const steepTall = estimateSystemCost({
+    panelCount: 50,
+    installedDcKw: 27.5,
+    acCapacityKw: 22.0,
+    deploymentMode: 'ground_mount',
+    panelPolygons: [poly],
+    homePoint: [-74.2680, 45.7780],
+    shadeOverrides: [{ type: 'remove_canopy', polygon: poly }],
+    siteConstraints: {
+      terrain: {
+        dem_available: true,
+        array_avg_slope_deg: 16.5,
+        clearing_avg_height_m: 19.0
+      },
+      trench: {
+        shared_trunk_length_3d_m: 155.0,
+        max_elevation_delta_m: 22.5,
+        max_slope_deg: 18.0
+      }
+    }
+  });
+
+  assert.ok(steepTall.slopeFactor > 1.15);
+  assert.ok(steepTall.clearingHeightFactor > 1.3);
+  assert.ok(steepTall.breakdown.racking > base.breakdown.racking);
+  assert.ok(steepTall.breakdown.treeClearing > base.breakdown.treeClearing);
+  assert.equal(steepTall.trenchMeters, 155.0);
+  assert.equal(steepTall.trenchElevationDeltaM, 22.5);
+  assert.ok(steepTall.alerts.some((a) => a.title.includes('Steep Array Terrain')));
+});
+
