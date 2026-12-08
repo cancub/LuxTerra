@@ -6,7 +6,12 @@ import logging
 import time
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from ..schemas.simulate import SimulateRequest, SimulateResponse
+from ..schemas.simulate import (
+    SimulateRequest,
+    SimulateResponse,
+    AnnualSimulateRequest,
+    AnnualSimulateResponse,
+)
 from ..interfaces.elevation_source import ElevationProvider
 from ..interfaces.solar_engine import SolarEngine
 from ..interfaces.occlusion_engine import OcclusionEngine
@@ -93,4 +98,53 @@ def simulate(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Simulation failed due to an internal error."
+        )
+
+
+@router.post(
+    "/simulate/annual",
+    response_model=AnnualSimulateResponse,
+    status_code=status.HTTP_200_OK,
+    summary="12-Month Climatology-Weighted Site-Specific Annual Yield Simulation",
+    description=(
+        "Simulates 12 monthly representative days using the site's actual HRDEM LiDAR DTM/DSM, "
+        "seasonal canopy phenology, shade overrides, row self-shading, and Quebec monthly cloud "
+        "and winter snow-soiling climatology."
+    ),
+)
+def simulate_annual(
+    request: AnnualSimulateRequest,
+    elevation_provider: ElevationProvider = Depends(get_elevation_provider),
+    solar_engine: SolarEngine = Depends(get_solar_engine),
+    occlusion_engine: OcclusionEngine = Depends(get_occlusion_engine),
+) -> AnnualSimulateResponse:
+    orchestrator = SimulationOrchestrator(
+        elevation_provider=elevation_provider,
+        solar_engine=solar_engine,
+        occlusion_engine=occlusion_engine,
+    )
+    start_ms = time.perf_counter() * 1000.0
+    try:
+        response = orchestrator.run_annual_simulation(request)
+        duration_ms = time.perf_counter() * 1000.0 - start_ms
+        set_active_span_attributes({
+            "luxterra.annual.year": request.year,
+            "luxterra.annual.tilt_strategy": request.tilt_strategy,
+            "luxterra.annual.snow_loss_mode": request.snow_loss_mode,
+            "luxterra.annual.specific_yield": response.specific_yield_kwh_per_kwp,
+            "luxterra.annual.duration_ms": round(duration_ms, 2),
+        })
+        return response
+    except FileNotFoundError as e:
+        logger.warning(f"Elevation data not found for annual simulation: {e}")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        logger.warning(f"Validation error in annual simulation request: {e}")
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+    except Exception as e:
+        record_span_exception(e)
+        logger.error(f"Unexpected error during annual simulation: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Annual simulation failed due to an internal error.",
         )

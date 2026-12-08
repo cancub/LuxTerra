@@ -13,7 +13,7 @@ import {
   computeTrenchRoutes,
   estimateSystemCost
 } from '../utils/costEstimator.js';
-import { fetchSiteConstraints } from '../services/api.js';
+import { fetchSiteConstraints, runAnnualSimulation } from '../services/api.js';
 
 const COST_CONFIG_STORAGE_KEY = 'luxterra_cost_config_v1';
 const HOME_POINT_STORAGE_KEY = 'luxterra_home_point_v1';
@@ -52,15 +52,26 @@ export class CostEstimatorPanel {
       acCapacityKw: 0,
       deploymentMode: 'ground_mount',
       panelPolygons: [],
+      polygon: null,
+      solarBbox: null,
       bbox: null,
       shadeOverrides: [],
-      dailyEnergyKwh: 0
+      dailyEnergyKwh: 0,
+      pvConfig: {}
     };
 
     this.siteConstraints = null;
     this.isLoadingConstraints = false;
     this._constraintsAbort = null;
     this._lastConstraintsKey = null;
+
+    this.annualSimulation = null;
+    this.isLoadingAnnual = false;
+    this.annualError = null;
+    this._annualAbort = null;
+    this._lastAnnualKey = null;
+    this._annualCache = new Map();
+
     this.homeMarker = null;
     this.latestEstimate = null;
 
@@ -173,6 +184,7 @@ export class CostEstimatorPanel {
     this._syncHomeMarkerAndTrench();
     this._updateConstraintsGeoJSON();
     this._refreshConstraintsIfNeeded();
+    this._refreshAnnualIfNeeded();
     this.recomputeAndRender();
   }
 
@@ -193,6 +205,7 @@ export class CostEstimatorPanel {
     this._syncHomeMarkerAndTrench();
     if (this.isOpen) {
       this._refreshConstraintsIfNeeded();
+      this._refreshAnnualIfNeeded();
     }
     this.recomputeAndRender();
   }
@@ -450,11 +463,103 @@ export class CostEstimatorPanel {
     }
   }
 
+  async _refreshAnnualIfNeeded(force = false) {
+    const solarBbox = this.context.solarBbox || this.context.bbox;
+    if (!Array.isArray(solarBbox) || solarBbox.length < 4 || !(this.context.installedDcKw > 0)) {
+      return;
+    }
+
+    const pv = this.context.pvConfig || {};
+    const panelPolygons = Array.isArray(this.context.panelPolygons) && this.context.panelPolygons.length > 0
+      ? this.context.panelPolygons
+      : (this.context.polygon ? [this.context.polygon] : []);
+    const overrides = (this.context.shadeOverrides || []).map((ov) => ({
+      type: ov.type,
+      ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m })
+    }));
+
+    const key = JSON.stringify({
+      bbox: solarBbox.map((v) => Number(v).toFixed(5)),
+      polys: panelPolygons.map((r) => r.length),
+      polySig: panelPolygons.map((r) => r[0] ? `${Number(r[0][0]).toFixed(5)},${Number(r[0][1]).toFixed(5)}` : ''),
+      mode: this.context.deploymentMode,
+      eff: pv.moduleEfficiency ?? null,
+      derate: pv.systemDerate ?? null,
+      gcr: pv.gcr ?? null,
+      canopy: pv.includeTreeCanopy ?? true,
+      canopyMode: pv.canopyMode || 'seasonal',
+      overridesCount: overrides.length,
+      overridesSig: overrides.map((o) => `${o.type}:${o.polygon?.length || o.radius_m || 0}`),
+      tiltStrategy: this.config.tiltStrategy,
+      snowLossMode: this.config.snowLossMode
+    });
+
+    if (!force && key === this._lastAnnualKey && (this.annualSimulation || this.isLoadingAnnual)) {
+      return;
+    }
+    this._lastAnnualKey = key;
+
+    if (!force && this._annualCache.has(key)) {
+      this.annualSimulation = this._annualCache.get(key);
+      this.annualError = null;
+      this.isLoadingAnnual = false;
+      this.recomputeAndRender();
+      return;
+    }
+
+    if (this._annualAbort) {
+      this._annualAbort.abort();
+    }
+    this._annualAbort = new AbortController();
+    this.isLoadingAnnual = true;
+    this.annualError = null;
+    this.recomputeAndRender();
+
+    try {
+      const payload = {
+        bbox: {
+          min_lon: solarBbox[0],
+          min_lat: solarBbox[1],
+          max_lon: solarBbox[2],
+          max_lat: solarBbox[3]
+        },
+        polygon: panelPolygons.length === 1 ? panelPolygons[0] : undefined,
+        polygons: panelPolygons.length > 1 ? panelPolygons : undefined,
+        year: 2026,
+        time_step_minutes: 20,
+        deployment_mode: this.context.deploymentMode || 'ground_mount',
+        module_efficiency: pv.moduleEfficiency,
+        system_derate: pv.systemDerate,
+        gcr: pv.gcr,
+        include_tree_canopy: pv.includeTreeCanopy !== undefined ? pv.includeTreeCanopy : true,
+        canopy_mode: pv.canopyMode || 'seasonal',
+        shade_overrides: overrides,
+        tilt_strategy: this.config.tiltStrategy || 'fixed_annual',
+        snow_loss_mode: this.config.snowLossMode || 'natural'
+      };
+      const data = await runAnnualSimulation(payload, this._annualAbort.signal);
+      this.annualSimulation = data;
+      this._annualCache.set(key, data);
+      if (this._annualCache.size > 16) {
+        const oldest = this._annualCache.keys().next().value;
+        this._annualCache.delete(oldest);
+      }
+      this.annualError = null;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      this.annualError = err?.message || 'Unable to compute 12-month yield';
+    } finally {
+      this.isLoadingAnnual = false;
+      this.recomputeAndRender();
+    }
+  }
+
   recomputeAndRender() {
     this.latestEstimate = estimateSystemCost({
       ...this.context,
       homePoint: this.homePoint,
       siteConstraints: this.siteConstraints,
+      annualSimulation: this.annualSimulation,
       config: this.config
     });
 
@@ -464,10 +569,76 @@ export class CostEstimatorPanel {
   }
 
   _updateConfig(patch) {
+    const needsAnnualRefresh = (
+      ('tiltStrategy' in patch && patch.tiltStrategy !== this.config.tiltStrategy) ||
+      ('snowLossMode' in patch && patch.snowLossMode !== this.config.snowLossMode)
+    );
     this.config = { ...this.config, ...patch };
     this._saveConfig();
     this._updateTrenchGeoJSON();
+    if (needsAnnualRefresh && this.isOpen) {
+      this._refreshAnnualIfNeeded();
+    }
     this.recomputeAndRender();
+  }
+
+  _renderMonthlyChartSvg(est) {
+    const months = est.monthlyProfile;
+    if (!Array.isArray(months) || months.length !== 12) return '';
+
+    const width = 356;
+    const height = 108;
+    const padL = 6;
+    const padR = 6;
+    const padT = 10;
+    const padB = 18;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+    const maxVal = Math.max(
+      10,
+      ...months.map((m) => Math.max(m.solarKwh, m.loadKwh))
+    );
+
+    const slotW = plotW / 12;
+    const barW = Math.max(10, slotW - 7);
+
+    const bars = months.map((m, i) => {
+      const cx = padL + i * slotW + slotW / 2;
+      const barH = Math.max(2, (m.solarKwh / maxVal) * plotH);
+      const x = cx - barW / 2;
+      const y = padT + plotH - barH;
+      const netSign = m.netKwh >= 0 ? '+' : '';
+      const tip = `${m.label}: ${m.solarKwh.toLocaleString()} kWh solar vs ${m.loadKwh.toLocaleString()} kWh est. QC load (${netSign}${m.netKwh.toLocaleString()} kWh) · ${m.shadeLossPct.toFixed(0)}% shade · ${m.snowLossPct.toFixed(0)}% snow · ${m.tiltDeg}° tilt`;
+      return `
+        <g class="cost-chart-bar-group">
+          <title>${tip}</title>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${barH.toFixed(1)}" rx="3" class="cost-chart-bar" />
+          <text x="${cx.toFixed(1)}" y="${(height - 4).toFixed(1)}" text-anchor="middle" class="cost-chart-label">${m.label.slice(0, 1)}</text>
+        </g>
+      `;
+    }).join('');
+
+    const loadPoints = months.map((m, i) => {
+      const cx = padL + i * slotW + slotW / 2;
+      const ly = padT + plotH - (m.loadKwh / maxVal) * plotH;
+      return `${cx.toFixed(1)},${ly.toFixed(1)}`;
+    }).join(' ');
+
+    const loadDots = months.map((m, i) => {
+      const cx = padL + i * slotW + slotW / 2;
+      const ly = padT + plotH - (m.loadKwh / maxVal) * plotH;
+      return `<circle cx="${cx.toFixed(1)}" cy="${ly.toFixed(1)}" r="2.3" class="cost-chart-load-dot"><title>${m.label} Est. Usage: ${m.loadKwh.toLocaleString()} kWh</title></circle>`;
+    }).join('');
+
+    return `
+      <svg class="cost-monthly-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="12-month simulated solar production versus Quebec residential load">
+        <line x1="${padL}" y1="${padT + plotH}" x2="${width - padR}" y2="${padT + plotH}" class="cost-chart-axis" />
+        <line x1="${padL}" y1="${padT + plotH * 0.5}" x2="${width - padR}" y2="${padT + plotH * 0.5}" class="cost-chart-grid" />
+        ${bars}
+        <polyline points="${loadPoints}" fill="none" class="cost-chart-load-line" />
+        ${loadDots}
+      </svg>
+    `;
   }
 
   _renderBody(est) {
@@ -523,15 +694,66 @@ export class CostEstimatorPanel {
             <span class="cost-kpi-sub">${est.costPerWattDc.toFixed(2)} $/W DC</span>
           </div>
           <div class="cost-kpi-card">
-            <span class="cost-kpi-label">Est. Annual Yield</span>
+            <span class="cost-kpi-label">${est.yieldSource === 'simulated_12mo' ? '12-Mo LiDAR Yield' : 'Est. Annual Yield'}</span>
             <strong class="cost-kpi-value">${est.estimatedAnnualKwh.toLocaleString()} kWh</strong>
-            <span class="cost-kpi-sub">Save ~${formatCad(est.annualSavingsCad)}/yr</span>
+            <span class="cost-kpi-sub">${est.specificYield.toLocaleString()} kWh/kWp · ${formatCad(est.annualSavingsCad)}/yr</span>
           </div>
           <div class="cost-kpi-card">
-            <span class="cost-kpi-label">Simple Payback</span>
-            <strong class="cost-kpi-value">${est.paybackYears ? `${est.paybackYears} yrs` : '—'}</strong>
-            <span class="cost-kpi-sub">Hydro-Québec Rate D</span>
+            <span class="cost-kpi-label">Payback (Rate D)</span>
+            <strong class="cost-kpi-value">${est.projection25Yr.escalatedPaybackYears ? `${est.projection25Yr.escalatedPaybackYears} yrs` : (est.paybackYears ? `${est.paybackYears} yrs` : '—')}</strong>
+            <span class="cost-kpi-sub">${est.projection25Yr.netProfit25YrCad >= 0 ? `25-yr: +${formatCad(est.projection25Yr.netProfit25YrCad)}` : `25-yr: ${formatCad(est.projection25Yr.netProfit25YrCad)}`}</span>
           </div>
+        </div>
+
+        <!-- Stage 3: 12-Month Climatology Yield & 25-Year ROI -->
+        <div class="cost-section cost-annual-section">
+          <div class="cost-section-title">
+            <span>12-Month Yield &amp; 25-Yr ROI</span>
+            ${this.isLoadingAnnual
+              ? '<span class="cost-loading-tag">Simulating 12 months...</span>'
+              : (this.annualSimulation
+                ? `<span class="cost-annual-badge">${this.annualSimulation.climate_zone}</span>`
+                : `<button type="button" class="cost-retry-btn" id="cost-run-annual-btn">Run 12-Mo Sim</button>`)}
+          </div>
+          <div class="cost-annual-controls">
+            ${this.context.deploymentMode !== 'rooftop' ? `
+              <div class="cost-segmented">
+                <button type="button" class="cost-seg-btn ${cfg.tiltStrategy === 'fixed_annual' ? 'active' : ''}" data-cfg="tiltStrategy" data-val="fixed_annual">Fixed${this.annualSimulation ? ` (${this.annualSimulation.fixed_tilt_deg}°)` : ''}</button>
+                <button type="button" class="cost-seg-btn ${cfg.tiltStrategy === 'seasonal_monthly' ? 'active' : ''}" data-cfg="tiltStrategy" data-val="seasonal_monthly">Seasonal Tilt</button>
+              </div>
+            ` : ''}
+            <div class="cost-segmented">
+              <button type="button" class="cost-seg-btn ${cfg.snowLossMode === 'natural' ? 'active' : ''}" data-cfg="snowLossMode" data-val="natural">Natural Snow</button>
+              <button type="button" class="cost-seg-btn ${cfg.snowLossMode === 'cleared' ? 'active' : ''}" data-cfg="snowLossMode" data-val="cleared">Snow Cleared</button>
+            </div>
+          </div>
+          ${est.monthlyProfile.length === 12 ? `
+            <div class="cost-chart-wrap">
+              ${this._renderMonthlyChartSvg(est)}
+              <div class="cost-chart-legend">
+                <span><i class="cost-swatch-solar"></i>Simulated Solar (kWh)</span>
+                <span><i class="cost-swatch-load"></i>Est. QC Demand (${est.selfSufficiencyPct}% offset)</span>
+              </div>
+            </div>
+            <div class="cost-roi-strip">
+              <div class="cost-roi-cell">
+                <span>Site Shade Loss</span>
+                <strong>${est.annualShadeLossPct.toFixed(1)}%</strong>
+              </div>
+              <div class="cost-roi-cell">
+                <span>Winter Snow Loss</span>
+                <strong>${est.annualSnowLossKwh.toLocaleString()} kWh</strong>
+              </div>
+              <div class="cost-roi-cell">
+                <span>25-Yr Savings (${cfg.rateEscalationPct}%/yr)</span>
+                <strong>${formatCad(est.projection25Yr.savings25YrCad)}</strong>
+              </div>
+            </div>
+          ` : (this.annualError ? `
+            <div class="cost-annual-note">12-month simulation unavailable (${this.annualError}). Showing regional estimate.</div>
+          ` : `
+            <div class="cost-annual-note">Computing 12-month 3D HRDEM LiDAR terrain, canopy phenology &amp; Quebec cloud/snow yield...</div>
+          `)}
         </div>
       `}
 
@@ -746,6 +968,18 @@ export class CostEstimatorPanel {
               <span>Soft Costs (%)</span>
               <input type="number" step="1" min="0" max="60" data-rate="softCostPct" value="${cfg.softCostPct}" />
             </label>
+            <label class="cost-field">
+              <span>HQ Escalation (%/yr)</span>
+              <input type="number" step="0.5" min="0" max="12" data-rate="rateEscalationPct" value="${cfg.rateEscalationPct}" />
+            </label>
+            <label class="cost-field">
+              <span>Rate D Tier 1 ($/kWh)</span>
+              <input type="number" step="0.002" min="0.01" max="0.5" data-rate="rateDTier1" value="${cfg.rateDTier1}" />
+            </label>
+            <label class="cost-field">
+              <span>Rate D Tier 2 ($/kWh)</span>
+              <input type="number" step="0.002" min="0.01" max="0.5" data-rate="rateDTier2" value="${cfg.rateDTier2}" />
+            </label>
             <div class="cost-field cost-reset-wrap">
               <span>Defaults</span>
               <button type="button" class="btn btn-sm" id="cost-reset-rates-btn">Reset Rates</button>
@@ -759,6 +993,9 @@ export class CostEstimatorPanel {
   }
 
   _bindBodyInputs() {
+    this.bodyEl.querySelector('#cost-run-annual-btn')?.addEventListener('click', () => {
+      this._refreshAnnualIfNeeded(true);
+    });
     this.bodyEl.querySelector('#cost-pick-home-btn')?.addEventListener('click', () => {
       this.startPickingHome();
     });

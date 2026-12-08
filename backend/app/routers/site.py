@@ -186,7 +186,7 @@ def _sample_trench_segment_dem(
         lon = lon1 + (lon2 - lon1) * t
         lat = lat1 + (lat2 - lat1) * t
         x, y = transformer.transform(lon, lat)
-        col_f, row_f = inv_transform * (x, y)
+        col_f, row_f = inv_transform @ (x, y)
         r = min(h - 1, max(0, int(round(row_f))))
         c = min(w - 1, max(0, int(round(col_f))))
         elevs.append(float(dtm[r, c]))

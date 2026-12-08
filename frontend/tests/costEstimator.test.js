@@ -3,9 +3,12 @@ import assert from 'node:assert/strict';
 
 import {
   QUEBEC_TAX_RATE,
+  QUEBEC_MONTHLY_LOAD_SHARES,
   computeTrenchRoutes,
   computeClearingAreaM2,
   sizeFeederConductor,
+  buildMonthlyNetMeteringProfile,
+  compute25YearProjection,
   estimateSystemCost
 } from '../src/utils/costEstimator.js';
 
@@ -161,5 +164,81 @@ test('estimateSystemCost applies Stage 2 LiDAR slope, 3D trench, and CHM canopy 
   assert.equal(steepTall.trenchMeters, 155.0);
   assert.equal(steepTall.trenchElevationDeltaM, 22.5);
   assert.ok(steepTall.alerts.some((a) => a.title.includes('Steep Array Terrain')));
+});
+
+test('Stage 3: QUEBEC_MONTHLY_LOAD_SHARES sums to 1.0 and peaks in winter', () => {
+  const sum = QUEBEC_MONTHLY_LOAD_SHARES.reduce((a, b) => a + b, 0);
+  assert.ok(Math.abs(sum - 1.0) < 1e-6);
+  assert.ok(QUEBEC_MONTHLY_LOAD_SHARES[0] > QUEBEC_MONTHLY_LOAD_SHARES[6] * 2.5);
+});
+
+test('Stage 3: compute25YearProjection computes escalated payback faster than simple payback when rates rise', () => {
+  const proj = compute25YearProjection({
+    netCost: 35000,
+    annualEnergyKwh: 22000,
+    annualUsageKwh: 25000,
+    systemType: 'grid_tied',
+    rateDTier1: 0.069,
+    rateDTier2: 0.107,
+    rateEscalationPct: 3.0,
+    panelDegradationPct: 0.5
+  });
+
+  assert.equal(proj.years, 25);
+  assert.ok(proj.year1SavingsCad > 1800 && proj.year1SavingsCad < 2200);
+  const simplePayback = 35000 / proj.year1SavingsCad;
+  assert.ok(proj.escalatedPaybackYears !== null && proj.escalatedPaybackYears < simplePayback);
+  assert.ok(proj.savings25YrCad > 35000);
+  assert.equal(proj.netProfit25YrCad, proj.savings25YrCad - 35000);
+});
+
+test('Stage 3: estimateSystemCost uses 12-month simulated yield, builds monthly profile, and flags high shade loss', () => {
+  const labels = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const monthlyKwh = [450, 720, 1250, 1600, 2050, 2250, 2350, 2100, 1550, 1050, 520, 360];
+  const annualTotal = monthlyKwh.reduce((a, b) => a + b, 0);
+  const mockAnnual = {
+    year: 2026,
+    tilt_strategy: 'fixed_annual',
+    snow_loss_mode: 'natural',
+    fixed_tilt_deg: 39.8,
+    climate_zone: 'Laurentians / Outaouais',
+    annual_energy_kwh: annualTotal,
+    specific_yield_kwh_per_kwp: 903,
+    annual_shade_loss_pct: 21.4,
+    annual_terrain_loss_kwh: 1100,
+    annual_canopy_loss_kwh: 3250,
+    annual_snow_loss_kwh: 780,
+    monthly: labels.map((label, i) => ({
+      month: i + 1,
+      label,
+      energy_kwh: monthlyKwh[i],
+      shade_loss_pct: 21.4,
+      cloud_cover: 0.55,
+      snow_loss_pct: i <= 2 || i === 11 ? 15 : 0,
+      tilt_deg: 39.8
+    }))
+  };
+
+  const profile = buildMonthlyNetMeteringProfile(mockAnnual.monthly, 25000);
+  assert.equal(profile.length, 12);
+  assert.ok(profile[6].netKwh > 0, 'July should export surplus solar');
+  assert.ok(profile[0].netKwh < 0, 'January should draw from grid/bank');
+
+  const est = estimateSystemCost({
+    panelCount: 36,
+    installedDcKw: 18.0,
+    acCapacityKw: 15.0,
+    deploymentMode: 'ground_mount',
+    annualSimulation: mockAnnual,
+    config: { annualUsageKwh: 25000 }
+  });
+
+  assert.equal(est.yieldSource, 'simulated_12mo');
+  assert.equal(est.estimatedAnnualKwh, annualTotal);
+  assert.equal(est.specificYield, 903);
+  assert.equal(est.monthlyProfile.length, 12);
+  assert.equal(est.annualCanopyLossKwh, 3250);
+  assert.equal(est.annualSnowLossKwh, 780);
+  assert.ok(est.alerts.some((a) => a.title.includes('Significant Site Shade Loss')));
 });
 

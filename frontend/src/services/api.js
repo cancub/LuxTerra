@@ -180,3 +180,26 @@ export async function fetchSiteConstraints(payload, signal = null) {
   }
   return response.json();
 }
+
+/**
+ * Run a 12-month climatology-weighted site-specific solar yield simulation
+ * using HRDEM LiDAR DTM/DSM, seasonal canopy phenology, shade overrides,
+ * row self-shading, and Quebec monthly cloud & snow-soiling factors.
+ */
+export async function runAnnualSimulation(payload, signal = null) {
+  const response = await fetch('/api/simulate/annual', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal
+  });
+  if (!response.ok) {
+    let detail = `Annual simulation failed (HTTP ${response.status})`;
+    try {
+      const err = await response.json();
+      if (err?.detail) detail = String(err.detail);
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return response.json();
+}

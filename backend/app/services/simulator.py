@@ -20,6 +20,9 @@ from ..schemas.simulate import (
     DailySummary,
     TimestepMetric,
     SolarPotentialSummary,
+    AnnualSimulateRequest,
+    AnnualSimulateResponse,
+    MonthlyYieldEntry,
 )
 from ..schemas.domain import PVConfig, DeploymentMode, CloudOptimalTiltEntry
 from ..constants import DEFAULT_TIMEZONE
@@ -28,11 +31,22 @@ from ..interfaces.solar_engine import SolarEngine
 from ..interfaces.occlusion_engine import OcclusionEngine
 from .elevation.geo_utils import transform_geometry, get_transformer
 from .serializer import encode_masks_batch, encode_mask_bitmask
-from .solar.phenology import calculate_canopy_transmittance
+from .solar.phenology import (
+    calculate_canopy_transmittance,
+    SUMMER_DIFFUSE,
+    WINTER_DIFFUSE,
+)
 from .solar.cloud_model import (
     cloud_direct_transmittance,
     cloud_ghi_transmittance,
+    apply_cloud_cover_to_irradiance,
     decompose_anisotropic_cloud_irradiance,
+)
+from .solar.quebec_climatology import (
+    MONTH_LABELS,
+    MONTH_DAYS,
+    compute_fixed_annual_tilt,
+    get_monthly_cloud_and_snow,
 )
 from ..telemetry import set_active_span_attributes, with_span
 from .occlusion.ray_math import compute_canopy_transmittance_grid, quantize_canopy_shade_levels
@@ -1690,4 +1704,684 @@ class SimulationOrchestrator:
             chm_base64=chm_base64,
             geology_u8_b64=geology_u8_b64,
             solar_potential=solar_potential,
+        )
+
+    def run_annual_simulation(self, request: AnnualSimulateRequest) -> AnnualSimulateResponse:
+        """
+        Executes a fast, site-specific 12-month climatology-weighted simulation using
+        the site's actual HRDEM LiDAR DTM/DSM, canopy phenology, shade overrides,
+        3D Sky View Factor, and row self-shading.
+        """
+        with _SIMULATION_SEMAPHORE:
+            return self._run_annual_simulation_impl(request)
+
+    def _run_annual_simulation_impl(self, request: AnnualSimulateRequest) -> AnnualSimulateResponse:
+        import rasterio
+        import rasterio.features
+        import rasterio.transform
+        from shapely.geometry import Polygon as ShapelyPolygon
+        from shapely.ops import unary_union
+
+        solar_bbox = request.bbox
+        center_lon = (solar_bbox.min_lon + solar_bbox.max_lon) / 2.0
+        center_lat = (solar_bbox.min_lat + solar_bbox.max_lat) / 2.0
+        is_rooftop = (request.deployment_mode == DeploymentMode.ROOFTOP)
+        stand_height = 0.0 if is_rooftop else 1.5
+
+        with with_span("luxterra.annual.elevation_fetch", {"year": request.year}):
+            elev_data = self.elevation_provider.get_elevation_window(
+                min_lon=solar_bbox.min_lon,
+                min_lat=solar_bbox.min_lat,
+                max_lon=solar_bbox.max_lon,
+                max_lat=solar_bbox.max_lat,
+                buffer_meters=request.buffer_meters,
+                target_resolution_m=request.resolution_m,
+            )
+
+        dtm_grid = elev_data.get("dtm", elev_data["buffered_elevation"])
+        dsm_grid = elev_data.get("dsm", dtm_grid)
+        has_canopy = (
+            bool(elev_data.get("has_canopy", False))
+            and request.include_tree_canopy
+            and (request.canopy_mode.lower().strip() != "bare_terrain")
+        )
+        patch_slice_y = elev_data["patch_slice_y"]
+        patch_slice_x = elev_data["patch_slice_x"]
+        median_elev = elev_data["median_elevation_m"]
+        geo_info = elev_data["geo_info"]
+
+        if request.shade_overrides:
+            dtm_grid, dsm_grid, overridden_chm = _apply_shade_overrides(
+                dtm_grid, dsm_grid, elev_data.get("chm"), geo_info, request.shade_overrides
+            )
+            if overridden_chm is not None:
+                elev_data["chm"] = overridden_chm
+
+        patch_h = patch_slice_y.stop - patch_slice_y.start
+        patch_w = patch_slice_x.stop - patch_slice_x.start
+        cell_area_m2 = request.resolution_m * request.resolution_m
+
+        target_crs = elev_data["crs"]
+        patch_transform = elev_data.get("patch_affine_transform")
+        if patch_transform is None and elev_data.get("affine_transform") is not None:
+            patch_transform = elev_data["affine_transform"] @ rasterio.Affine.translation(
+                patch_slice_x.start, patch_slice_y.start
+            )
+        if patch_transform is None:
+            p_min_x, p_min_y, p_max_x, p_max_y = geo_info["patch_bounds_metric"]
+            patch_transform = rasterio.transform.from_bounds(
+                p_min_x, p_min_y, p_max_x, p_max_y, patch_w, patch_h
+            )
+        wgs84_to_utm = get_transformer("EPSG:4326", target_crs)
+        inv_patch_transform = ~patch_transform
+
+        active_polygons = (
+            [p for p in request.polygons if p and len(p) >= 3]
+            if request.polygons and len(request.polygons) > 0
+            else ([request.polygon] if request.polygon and len(request.polygon) >= 3 else [])
+        )
+
+        polygon_mask = None
+        polygon_area_m2 = None
+        if active_polygons:
+            shapely_polys = []
+            for ring in active_polygons:
+                p_wgs84 = ShapelyPolygon(ring)
+                if not p_wgs84.is_valid:
+                    p_wgs84 = p_wgs84.buffer(0)
+                if not p_wgs84.is_empty:
+                    shapely_polys.append(p_wgs84)
+            if shapely_polys:
+                merged_poly_wgs84 = unary_union(shapely_polys) if len(shapely_polys) > 1 else shapely_polys[0]
+                geom_utm = transform_geometry(merged_poly_wgs84, "EPSG:4326", target_crs)
+                polygon_area_m2 = float(geom_utm.area)
+                rast = rasterio.features.rasterize(
+                    [geom_utm],
+                    out_shape=(patch_h, patch_w),
+                    transform=patch_transform,
+                    fill=0,
+                    default_value=1,
+                    dtype=np.uint8,
+                ).astype(bool)
+                if np.any(rast):
+                    polygon_mask = rast
+
+        fixed_tilt_deg = 30.0 if is_rooftop else compute_fixed_annual_tilt(center_lat)
+
+        # Pack PV layout once for ground mount
+        layout = None
+        if request.deployment_mode == DeploymentMode.GROUND_MOUNT:
+            if len(active_polygons) > 1:
+                layout = self.packing_engine.generate_multi_layout(
+                    polygons=active_polygons,
+                    latitude=center_lat,
+                    design_tilt_deg=30.0,
+                    current_tilt_deg=fixed_tilt_deg,
+                )
+            else:
+                boundary_target = active_polygons[0] if active_polygons else solar_bbox
+                layout = self.packing_engine.generate_layout(
+                    boundary=boundary_target,
+                    latitude=center_lat,
+                    design_tilt_deg=30.0,
+                    current_tilt_deg=fixed_tilt_deg,
+                )
+
+        pv_kwargs = {"deployment_mode": request.deployment_mode}
+        if request.module_efficiency is not None:
+            pv_kwargs["module_efficiency"] = request.module_efficiency
+        if request.system_derate is not None:
+            pv_kwargs["system_derate"] = request.system_derate
+        if request.gcr is not None:
+            pv_kwargs["gcr"] = request.gcr
+        pv_cfg = PVConfig(**pv_kwargs)
+
+        # Precompute SVF grid(s) once (interpolate winter/summer for seasonal canopy mode)
+        def _compute_svf(diff_tau: float) -> np.ndarray:
+            if hasattr(self.occlusion_engine, "compute_sky_view_factor"):
+                res = self.occlusion_engine.compute_sky_view_factor(
+                    dtm_grid=dtm_grid,
+                    dsm_grid=dsm_grid,
+                    patch_slice_y=patch_slice_y,
+                    patch_slice_x=patch_slice_x,
+                    resolution_m=request.resolution_m,
+                    max_search_radius_m=min(request.buffer_meters, 500.0),
+                    num_azimuths=32,
+                    is_rooftop=is_rooftop,
+                    ground_stand_height_m=1.5,
+                    include_tree_canopy=has_canopy,
+                    canopy_transmittance=diff_tau,
+                    roi_mask=polygon_mask,
+                )
+                if isinstance(res, np.ndarray) and res.shape == (patch_h, patch_w):
+                    return res
+            return np.ones((patch_h, patch_w), dtype=np.float32)
+
+        if has_canopy and request.canopy_mode == "seasonal":
+            svf_summer = _compute_svf(SUMMER_DIFFUSE)
+            svf_winter = _compute_svf(WINTER_DIFFUSE)
+        else:
+            ref_tau = calculate_canopy_transmittance(f"{request.year}-06-15", mode=request.canopy_mode).diffuse
+            svf_summer = _compute_svf(ref_tau)
+            svf_winter = svf_summer
+
+        # Prepare discrete module cell grids (ground-mount with polygons)
+        use_discrete_panels = bool(
+            active_polygons
+            and request.deployment_mode == DeploymentMode.GROUND_MOUNT
+            and layout is not None
+            and layout.total_panels > 0
+        )
+
+        discrete_modules = []
+        module_conv = 0.0
+        tables_by_row = {}
+        distinct_rows = []
+        if use_discrete_panels and layout is not None and layout.tables:
+            module_area_m2 = layout.module_width_m * layout.module_length_m
+            module_conv = module_area_m2 * pv_cfg.module_efficiency * pv_cfg.system_derate / 1000.0
+
+            def _wgs84_to_rc(lon_arr, lat_arr):
+                ux, uy = wgs84_to_utm.transform(lon_arr, lat_arr)
+                col_f = inv_patch_transform.a * ux + inv_patch_transform.b * uy + inv_patch_transform.c
+                row_f = inv_patch_transform.d * ux + inv_patch_transform.e * uy + inv_patch_transform.f
+                cc = np.clip(np.floor(col_f).astype(np.intp), 0, patch_w - 1)
+                rr = np.clip(np.floor(row_f).astype(np.intp), 0, patch_h - 1)
+                return rr, cc
+
+            u_cells_base = (np.arange(CELL_COLS) + 0.5) / float(CELL_COLS)
+            v_cells_b = 0.5 * ((np.arange(CELL_ROWS) + 0.5) / float(CELL_ROWS))
+            v_cells_t = 0.5 + 0.5 * ((np.arange(CELL_ROWS) + 0.5) / float(CELL_ROWS))
+
+            for tbl in layout.tables:
+                tables_by_row.setdefault(tbl.row_index, []).append(tbl)
+            distinct_rows = sorted(tables_by_row.keys())
+            min_row_index = distinct_rows[0] if distinct_rows else 0
+
+            for tbl in layout.tables:
+                corners = tbl.corners_wgs84
+                if not corners or len(corners) < 4:
+                    continue
+                panel_count = tbl.panel_count or 4
+                num_pairs = max(1, panel_count // 2)
+                south_tables = tables_by_row.get(tbl.row_index - 1, [])
+                is_front_row = (tbl.row_index == min_row_index) or not south_tables
+                c0, c1, c2, c3 = corners[0], corners[1], corners[2], corners[3]
+
+                for k in range(num_pairs):
+                    t0 = k / float(num_pairs)
+                    t1 = (k + 1) / float(num_pairs)
+                    t_mid = (k + 0.5) / float(num_pairs)
+                    lon_bot = (1.0 - t_mid) * c0[0] + t_mid * c1[0]
+                    lat_bot = (1.0 - t_mid) * c0[1] + t_mid * c1[1]
+                    lon_top = (1.0 - t_mid) * c3[0] + t_mid * c2[0]
+                    lat_top = (1.0 - t_mid) * c3[1] + t_mid * c2[1]
+
+                    c_lon_b = 0.75 * lon_bot + 0.25 * lon_top
+                    c_lat_b = 0.75 * lat_bot + 0.25 * lat_top
+                    c_lon_t = 0.25 * lon_bot + 0.75 * lon_top
+                    c_lat_t = 0.25 * lat_bot + 0.75 * lat_top
+
+                    u_cells = t0 + u_cells_base * (t1 - t0)
+
+                    def _cell_grid(v_vec):
+                        uu = u_cells[None, :]
+                        vv = v_vec[:, None]
+                        lon_s = (1.0 - uu) * c0[0] + uu * c1[0]
+                        lat_s = (1.0 - uu) * c0[1] + uu * c1[1]
+                        lon_n = (1.0 - uu) * c3[0] + uu * c2[0]
+                        lat_n = (1.0 - uu) * c3[1] + uu * c2[1]
+                        return _wgs84_to_rc((1.0 - vv) * lon_s + vv * lon_n, (1.0 - vv) * lat_s + vv * lat_n)
+
+                    cell_rows_b, cell_cols_b = _cell_grid(v_cells_b)
+                    cell_rows_t, cell_cols_t = _cell_grid(v_cells_t)
+                    row_b, col_b = _wgs84_to_rc(c_lon_b, c_lat_b)
+                    row_t, col_t = _wgs84_to_rc(c_lon_t, c_lat_t)
+
+                    has_south_rack = False
+                    if not is_front_row and south_tables:
+                        for st in south_tables:
+                            sc = st.corners_wgs84
+                            if not sc or len(sc) < 4:
+                                continue
+                            if min(sc[0][0], sc[3][0]) <= c_lon_b <= max(sc[1][0], sc[2][0]):
+                                has_south_rack = True
+                                break
+
+                    discrete_modules.append({
+                        "row_idx": int(row_b),
+                        "col_idx": int(col_b),
+                        "cell_rows": cell_rows_b,
+                        "cell_cols": cell_cols_b,
+                        "is_front_row": is_front_row,
+                        "is_top": False,
+                        "has_south_rack": has_south_rack,
+                        "center_lon": c_lon_b,
+                        "center_lat": c_lat_b,
+                        "south_tables": south_tables,
+                        "slant_height_m": tbl.slant_height_m or 4.56,
+                    })
+                    discrete_modules.append({
+                        "row_idx": int(row_t),
+                        "col_idx": int(col_t),
+                        "cell_rows": cell_rows_t,
+                        "cell_cols": cell_cols_t,
+                        "is_front_row": is_front_row,
+                        "is_top": True,
+                        "has_south_rack": has_south_rack,
+                        "center_lon": c_lon_t,
+                        "center_lat": c_lat_t,
+                        "south_tables": south_tables,
+                        "slant_height_m": tbl.slant_height_m or 4.56,
+                    })
+
+        # Build 12 monthly representative days (15th of each month) and gather all daylight angles
+        step_min = request.time_step_minutes
+        step_hours = step_min / 60.0
+        month_specs = []
+        all_angle_pairs = []
+        tilts_by_month = []
+
+        for m in range(1, 13):
+            rep_date = date(request.year, m, 15)
+            start_dt = datetime.combine(rep_date, time(0, 0), tzinfo=TZ_QUEBEC)
+            end_dt = datetime.combine(rep_date, time(23, 59, 59), tzinfo=TZ_QUEBEC)
+            ts = pd.date_range(start=start_dt, end=end_dt, freq=f"{step_min}min")
+            angles_all = self.solar_engine.calculate_solar_angles_series(ts, center_lat, center_lon)
+
+            dl_indices = [i for i, a in enumerate(angles_all) if a.elevation_deg > 0.0]
+            dl_angles = [angles_all[i] for i in dl_indices]
+            dl_times = ts[dl_indices] if dl_indices else pd.DatetimeIndex([], tz=TZ_QUEBEC)
+
+            if request.tilt_strategy == "seasonal_monthly" and not is_rooftop and dl_angles:
+                m_tilt = round(float(np.clip(dl_angles[0].optimal_tilt_deg, 15.0, 68.0)), 1)
+            else:
+                m_tilt = fixed_tilt_deg
+            tilts_by_month.append(m_tilt)
+
+            offset_start = len(all_angle_pairs)
+            for a in dl_angles:
+                all_angle_pairs.append((a.azimuth_deg, a.elevation_deg))
+            offset_end = len(all_angle_pairs)
+
+            trans = calculate_canopy_transmittance(rep_date, mode=request.canopy_mode)
+            month_specs.append({
+                "month": m,
+                "label": MONTH_LABELS[m - 1],
+                "days": MONTH_DAYS[m - 1],
+                "tilt_deg": m_tilt,
+                "trans": trans,
+                "dl_times": dl_times,
+                "dl_angles": dl_angles,
+                "slice": (offset_start, offset_end),
+            })
+
+        climate_profile, monthly_clouds, monthly_snow = get_monthly_cloud_and_snow(
+            center_lat,
+            center_lon,
+            tilts_by_month,
+            snow_loss_mode=request.snow_loss_mode,
+        )
+
+        # Single batched GPU/CPU ray-march across all 12 months (~400 angles total)
+        all_terrain_masks = []
+        all_canopy_masks = []
+        all_canopy_paths = []
+        if all_angle_pairs:
+            with with_span(
+                "luxterra.annual.raymarch",
+                {"total_frames": len(all_angle_pairs), "grid_rows": patch_h, "grid_cols": patch_w},
+            ):
+                if has_canopy and hasattr(self.occlusion_engine, "compute_dual_shadow_masks_with_path_batch"):
+                    all_terrain_masks, all_canopy_masks, all_canopy_paths = (
+                        self.occlusion_engine.compute_dual_shadow_masks_with_path_batch(
+                            dtm_grid=dtm_grid,
+                            dsm_grid=dsm_grid,
+                            patch_slice_y=patch_slice_y,
+                            patch_slice_x=patch_slice_x,
+                            sun_angles=all_angle_pairs,
+                            resolution_m=request.resolution_m,
+                            max_search_radius_m=request.buffer_meters,
+                            is_rooftop=is_rooftop,
+                            ground_stand_height_m=stand_height,
+                            include_tree_canopy=has_canopy,
+                        )
+                    )
+                else:
+                    all_terrain_masks, all_canopy_masks = (
+                        self.occlusion_engine.compute_dual_shadow_masks_batch(
+                            dtm_grid=dtm_grid,
+                            dsm_grid=dsm_grid,
+                            patch_slice_y=patch_slice_y,
+                            patch_slice_x=patch_slice_x,
+                            sun_angles=all_angle_pairs,
+                            resolution_m=request.resolution_m,
+                            max_search_radius_m=request.buffer_meters,
+                            is_rooftop=is_rooftop,
+                            ground_stand_height_m=stand_height,
+                            include_tree_canopy=has_canopy,
+                        )
+                    )
+
+        # Pre-stack discrete module arrays
+        if use_discrete_panels and discrete_modules:
+            all_cell_rows = np.stack([m["cell_rows"] for m in discrete_modules], axis=0)
+            all_cell_cols = np.stack([m["cell_cols"] for m in discrete_modules], axis=0)
+            mod_is_top_arr = np.array([m["is_top"] for m in discrete_modules], dtype=bool)
+            mod_rows_idx = np.array([m["row_idx"] for m in discrete_modules], dtype=np.intp)
+            mod_cols_idx = np.array([m["col_idx"] for m in discrete_modules], dtype=np.intp)
+            num_mods = len(discrete_modules)
+            ref_slant = layout.tables[0].slant_height_m if layout and layout.tables else 4.56
+            ref_az = layout.tables[0].azimuth_deg if layout and layout.tables else 180.0
+            row_pitch_m = float(layout.row_pitch_m or 10.0)
+        else:
+            all_cell_rows = None
+            all_cell_cols = None
+            mod_is_top_arr = None
+            mod_rows_idx = None
+            mod_cols_idx = None
+            num_mods = 0
+            ref_slant = 4.56
+            ref_az = 180.0
+            row_pitch_m = 10.0
+
+        total_active_cells = (
+            int(np.count_nonzero(polygon_mask))
+            if polygon_mask is not None
+            else (patch_h * patch_w)
+        )
+        grid_conv_factor = (
+            cell_area_m2 * pv_cfg.effective_gcr * pv_cfg.module_efficiency * pv_cfg.system_derate / 1000.0
+        )
+
+        # Evaluate each month
+        monthly_entries: List[MonthlyYieldEntry] = []
+        annual_energy_kwh = 0.0
+        unshaded_annual_kwh = 0.0
+        clear_sky_annual_kwh = 0.0
+        annual_terrain_loss_kwh = 0.0
+        annual_canopy_loss_kwh = 0.0
+        annual_self_loss_kwh = 0.0
+        annual_snow_loss_kwh = 0.0
+
+        for idx, spec in enumerate(month_specs):
+            m_tilt = spec["tilt_deg"]
+            m_tilt_rad = np.radians(m_tilt)
+            trans = spec["trans"]
+            c_frac = monthly_clouds[idx]
+            snow_frac = monthly_snow[idx]
+            s_start, s_end = spec["slice"]
+            dl_angles = spec["dl_angles"]
+            dl_times = spec["dl_times"]
+            n_dl = len(dl_angles)
+
+            # Interpolate monthly SVF between summer (leaf-on) and winter (leaf-off)
+            if has_canopy and request.canopy_mode == "seasonal" and (WINTER_DIFFUSE > SUMMER_DIFFUSE):
+                w_winter = float(np.clip((trans.diffuse - SUMMER_DIFFUSE) / (WINTER_DIFFUSE - SUMMER_DIFFUSE), 0.0, 1.0))
+                svf_month = svf_summer + w_winter * (svf_winter - svf_summer)
+            else:
+                svf_month = svf_summer
+
+            if n_dl == 0:
+                monthly_entries.append(MonthlyYieldEntry(
+                    month=spec["month"],
+                    label=spec["label"],
+                    days=spec["days"],
+                    cloud_cover=c_frac,
+                    snow_loss_pct=round(snow_frac * 100.0, 1),
+                    canopy_transmittance=round(trans.direct, 3),
+                    tilt_deg=m_tilt,
+                    energy_kwh=0.0,
+                    unshaded_kwh=0.0,
+                    clear_sky_kwh=0.0,
+                ))
+                continue
+
+            # Clear-sky irradiance
+            cs_irr = self.solar_engine.calculate_irradiance_series(
+                dl_times, center_lat, center_lon, dl_angles, altitude_m=median_elev
+            )
+            dl_zen = np.array([a.zenith_deg for a in dl_angles], dtype=np.float64)
+            dl_az = np.array([a.azimuth_deg for a in dl_angles], dtype=np.float64)
+            dl_el = np.array([a.elevation_deg for a in dl_angles], dtype=np.float64)
+            dni_cs = np.array([ir.dni_w_m2 for ir in cs_irr], dtype=np.float64)
+            dhi_cs = np.array([ir.dhi_w_m2 for ir in cs_irr], dtype=np.float64)
+
+            # Two-regime Quebec climatology expectation: (1 - c) clear days + c cloudy days (c_cloud=0.72)
+            # Calibrated to match NRCan Quebec PV potential (~1,140-1,200 kWh/kWp/yr unshaded in southern QC)
+            dni_ov, dhi_ov = apply_cloud_cover_to_irradiance(dni_cs, dhi_cs, dl_el, 0.72)
+            dni_cl = (1.0 - c_frac) * dni_cs + c_frac * dni_ov
+            dhi_cl = (1.0 - c_frac) * dhi_cs + c_frac * dhi_ov
+
+            aoi_arr = pvlib.irradiance.aoi(m_tilt, ref_az, dl_zen, dl_az)
+            cos_aoi = np.maximum(0.0, np.cos(np.radians(aoi_arr)))
+            sky_tilt_factor = 0.5 * (1.0 + np.cos(m_tilt_rad))
+
+            poa_dir_cl = dni_cl * cos_aoi
+            poa_dif_cl = dhi_cl * sky_tilt_factor
+            poa_dir_cs = dni_cs * cos_aoi
+            poa_dif_cs = dhi_cs * sky_tilt_factor
+
+            day_net_kwh = 0.0
+            day_unshaded_kwh = 0.0
+            day_clear_sky_kwh = 0.0
+            day_terrain_loss_kwh = 0.0
+            day_canopy_loss_kwh = 0.0
+            day_self_loss_kwh = 0.0
+
+            if use_discrete_panels and num_mods > 0:
+                # Module SVF for this month's tilt & canopy phenology
+                mod_svf_month = np.empty(num_mods, dtype=np.float64)
+                for m_i, mod in enumerate(discrete_modules):
+                    r_svf = calculate_module_rack_sky_view_factor(
+                        row_pitch_m=row_pitch_m,
+                        slant_height_m=mod["slant_height_m"],
+                        tilt_deg=m_tilt,
+                        is_top_module=mod["is_top"],
+                        has_south_obstruction=mod["has_south_rack"],
+                        south_tilt_deg=m_tilt,
+                    )
+                    mod_svf_month[m_i] = float(
+                        np.clip(float(svf_month[mod["row_idx"], mod["col_idx"]]) * r_svf, 0.05, 1.0)
+                    )
+
+                # Row self-shading fraction across daylight steps for this month's tilt
+                dl_cos_az = np.cos(np.radians(dl_az - ref_az))
+                dl_can_shade = (dl_cos_az > 0.001) & (dl_el > 0.0)
+                dl_tan_el = np.tan(np.radians(np.maximum(dl_el, 1e-4)))
+                dl_tan_az = np.where(np.cos(np.radians(dl_az - 180.0)) > 0.001, np.tan(np.radians(dl_az - 180.0)), 0.0)
+                d_gap = row_pitch_m - ref_slant * np.cos(m_tilt_rad)
+                h_rise = ref_slant * np.sin(m_tilt_rad)
+                tan_alpha_p = dl_tan_el / np.maximum(dl_cos_az, 1e-6)
+                s_y = np.where(dl_can_shade & (tan_alpha_p > 1e-5), h_rise / np.maximum(tan_alpha_p, 1e-6), 0.0)
+                denom = np.cos(m_tilt_rad) + np.sin(m_tilt_rad) / np.maximum(tan_alpha_p, 1e-6)
+                rack_self_steps = np.where(
+                    dl_can_shade & (tan_alpha_p > 1e-5) & (s_y > d_gap) & (denom > 1e-5),
+                    np.clip(((s_y - d_gap) / np.maximum(denom, 1e-6)) / ref_slant, 0.0, 1.0),
+                    0.0,
+                )
+
+                pre_has_obs = np.zeros((n_dl, num_mods), dtype=bool)
+                active_self_mask = rack_self_steps > 1e-4
+                if np.any(active_self_mask):
+                    for i_m, mod in enumerate(discrete_modules):
+                        if mod["is_front_row"] or not mod["south_tables"]:
+                            continue
+                        bounds_list = [b for st in mod["south_tables"] if (b := _table_lon_bounds(st.corners_wgs84)) is not None]
+                        if bounds_list:
+                            s_lon_min = np.array([b[0] for b in bounds_list], dtype=np.float64)[None, :]
+                            s_lon_max = np.array([b[1] for b in bounds_list], dtype=np.float64)[None, :]
+                            deg_per_m_lon = 1.0 / (111320.0 * max(0.1, np.cos(np.radians(mod["center_lat"]))))
+                            proj_lon = mod["center_lon"] + (row_pitch_m * dl_tan_az[active_self_mask, None]) * deg_per_m_lon
+                            pre_has_obs[active_self_mask, i_m] = np.any(
+                                (proj_lon >= s_lon_min) & (proj_lon <= s_lon_max), axis=1
+                            )
+
+                for local_k in range(n_dl):
+                    global_k = s_start + local_k
+                    t_mask = all_terrain_masks[global_k]
+                    terrain_lit_cells = t_mask[all_cell_rows, all_cell_cols] > 0
+
+                    if has_canopy and all_canopy_paths and global_k < len(all_canopy_paths):
+                        c_tau_grid = compute_canopy_transmittance_grid(all_canopy_paths[global_k], trans.direct)
+                        canopy_tau_cells = c_tau_grid[all_cell_rows, all_cell_cols]
+                    elif has_canopy and global_k < len(all_canopy_masks):
+                        c_lit = all_canopy_masks[global_k][all_cell_rows, all_cell_cols] > 0
+                        canopy_tau_cells = np.where(c_lit, 1.0, trans.direct)
+                    else:
+                        canopy_tau_cells = np.ones((num_mods, CELL_ROWS, CELL_COLS), dtype=np.float64)
+
+                    rack_self_vec = np.full(num_mods, rack_self_steps[local_k], dtype=np.float64)
+                    geo_frac, self_frac, canopy_frac, direct_frac = compute_split_halfcut_modules_batch(
+                        terrain_lit_cells=terrain_lit_cells,
+                        canopy_tau_cells=canopy_tau_cells,
+                        rack_self_frac=rack_self_vec,
+                        is_top=mod_is_top_arr,
+                        has_obstruction=pre_has_obs[local_k],
+                    )
+
+                    dir_cl_kw = poa_dir_cl[local_k] * module_conv
+                    dif_cl_kw_vec = poa_dif_cl[local_k] * module_conv * mod_svf_month
+                    dir_cs_kw = poa_dir_cs[local_k] * module_conv
+                    dif_cs_kw_vec = poa_dif_cs[local_k] * module_conv * mod_svf_month
+
+                    step_unshaded_kw = float(num_mods * dir_cl_kw + num_mods * poa_dif_cl[local_k] * module_conv)
+                    step_net_kw = float(np.maximum(0.0, dir_cl_kw * direct_frac + dif_cl_kw_vec).sum())
+                    step_cs_kw = float(np.maximum(0.0, dir_cs_kw * direct_frac + dif_cs_kw_vec).sum())
+
+                    day_unshaded_kwh += step_unshaded_kw * step_hours
+                    day_net_kwh += step_net_kw * step_hours
+                    day_clear_sky_kwh += step_cs_kw * step_hours
+                    day_terrain_loss_kwh += float((dir_cl_kw * geo_frac).sum()) * step_hours
+                    day_canopy_loss_kwh += float((dir_cl_kw * canopy_frac).sum()) * step_hours
+                    day_self_loss_kwh += float((dir_cl_kw * self_frac).sum()) * step_hours
+            else:
+                avg_svf = float(np.mean(svf_month[polygon_mask])) if polygon_mask is not None else float(np.mean(svf_month))
+                for local_k in range(n_dl):
+                    global_k = s_start + local_k
+                    t_mask = all_terrain_masks[global_k]
+                    if polygon_mask is not None:
+                        t_unshaded = (t_mask > 0) & polygon_mask
+                    else:
+                        t_unshaded = t_mask > 0
+                    t_unshaded_cells = int(np.count_nonzero(t_unshaded))
+                    t_shaded_cells = max(0, total_active_cells - t_unshaded_cells)
+
+                    if has_canopy and all_canopy_paths and global_k < len(all_canopy_paths):
+                        c_tau_grid = compute_canopy_transmittance_grid(all_canopy_paths[global_k], trans.direct)
+                        eff_lit_cells = float(np.sum(c_tau_grid[t_unshaded])) if t_unshaded_cells > 0 else 0.0
+                    elif has_canopy and global_k < len(all_canopy_masks):
+                        c_unshaded = t_unshaded & (all_canopy_masks[global_k] > 0)
+                        c_lit_cells = int(np.count_nonzero(c_unshaded))
+                        c_shaded_cells = max(0, t_unshaded_cells - c_lit_cells)
+                        eff_lit_cells = c_lit_cells + c_shaded_cells * trans.direct
+                    else:
+                        eff_lit_cells = float(t_unshaded_cells)
+
+                    f_self = 0.0
+                    if request.deployment_mode == DeploymentMode.GROUND_MOUNT and layout is not None:
+                        f_self = calculate_array_self_shading_fraction(
+                            layout, dl_angles[local_k].azimuth_deg, dl_angles[local_k].elevation_deg
+                        )
+
+                    dir_unit_cl = poa_dir_cl[local_k] * grid_conv_factor
+                    dif_unit_cl = poa_dif_cl[local_k] * grid_conv_factor
+                    dir_unit_cs = poa_dir_cs[local_k] * grid_conv_factor
+                    dif_unit_cs = poa_dif_cs[local_k] * grid_conv_factor
+
+                    unshaded_kw = total_active_cells * (dir_unit_cl + dif_unit_cl)
+                    geo_loss_kw = t_shaded_cells * dir_unit_cl
+                    self_loss_kw = f_self * t_unshaded_cells * dir_unit_cl
+                    canopy_loss_kw = max(0.0, (1.0 - f_self) * (t_unshaded_cells - eff_lit_cells) * dir_unit_cl)
+                    net_dir_cl = max(0.0, (1.0 - f_self) * eff_lit_cells * dir_unit_cl)
+                    net_dif_cl = total_active_cells * dif_unit_cl * avg_svf
+                    net_dir_cs = max(0.0, (1.0 - f_self) * eff_lit_cells * dir_unit_cs)
+                    net_dif_cs = total_active_cells * dif_unit_cs * avg_svf
+
+                    day_unshaded_kwh += unshaded_kw * step_hours
+                    day_net_kwh += (net_dir_cl + net_dif_cl) * step_hours
+                    day_clear_sky_kwh += (net_dir_cs + net_dif_cs) * step_hours
+                    day_terrain_loss_kwh += geo_loss_kw * step_hours
+                    day_canopy_loss_kwh += canopy_loss_kw * step_hours
+                    day_self_loss_kwh += self_loss_kw * step_hours
+
+            days = spec["days"]
+            pre_snow_kwh = day_net_kwh * days
+            pre_snow_unshaded_kwh = day_unshaded_kwh * days
+            m_clear_sky_kwh = day_clear_sky_kwh * days
+            m_snow_loss_kwh = pre_snow_kwh * snow_frac
+            m_energy_kwh = pre_snow_kwh * (1.0 - snow_frac)
+            m_unshaded_kwh = pre_snow_unshaded_kwh * (1.0 - snow_frac)
+            m_terrain_loss = day_terrain_loss_kwh * days * (1.0 - snow_frac)
+            m_canopy_loss = day_canopy_loss_kwh * days * (1.0 - snow_frac)
+            m_self_loss = day_self_loss_kwh * days * (1.0 - snow_frac)
+            m_shade_loss_pct = (
+                max(0.0, (1.0 - m_energy_kwh / m_unshaded_kwh) * 100.0)
+                if m_unshaded_kwh > 1e-6 else 0.0
+            )
+
+            annual_energy_kwh += m_energy_kwh
+            unshaded_annual_kwh += m_unshaded_kwh
+            clear_sky_annual_kwh += m_clear_sky_kwh
+            annual_terrain_loss_kwh += m_terrain_loss
+            annual_canopy_loss_kwh += m_canopy_loss
+            annual_self_loss_kwh += m_self_loss
+            annual_snow_loss_kwh += m_snow_loss_kwh
+
+            monthly_entries.append(MonthlyYieldEntry(
+                month=spec["month"],
+                label=spec["label"],
+                days=days,
+                cloud_cover=round(c_frac, 3),
+                snow_loss_pct=round(snow_frac * 100.0, 1),
+                canopy_transmittance=round(trans.direct, 3),
+                tilt_deg=m_tilt,
+                energy_kwh=round(m_energy_kwh, 1),
+                unshaded_kwh=round(m_unshaded_kwh, 1),
+                clear_sky_kwh=round(m_clear_sky_kwh, 1),
+                shade_loss_pct=round(m_shade_loss_pct, 1),
+                terrain_loss_kwh=round(m_terrain_loss, 1),
+                canopy_loss_kwh=round(m_canopy_loss, 1),
+                self_shading_loss_kwh=round(m_self_loss, 1),
+                snow_loss_kwh=round(m_snow_loss_kwh, 1),
+            ))
+
+        effective_area = polygon_area_m2 if polygon_area_m2 is not None else geo_info["patch_area_m2"]
+        total_panels = layout.total_panels if layout else 0
+        installed_dc_kw = (
+            float(layout.installed_dc_kw)
+            if (layout and layout.installed_dc_kw and layout.installed_dc_kw > 0)
+            else round(effective_area * pv_cfg.effective_gcr * pv_cfg.module_efficiency, 2)
+        )
+        specific_yield = (annual_energy_kwh / installed_dc_kw) if installed_dc_kw > 1e-6 else 0.0
+        capacity_factor_pct = (
+            (annual_energy_kwh / (installed_dc_kw * 8760.0)) * 100.0
+            if installed_dc_kw > 1e-6 else 0.0
+        )
+        annual_shade_loss_pct = (
+            max(0.0, (1.0 - annual_energy_kwh / unshaded_annual_kwh) * 100.0)
+            if unshaded_annual_kwh > 1e-6 else 0.0
+        )
+
+        return AnnualSimulateResponse(
+            year=request.year,
+            tilt_strategy=request.tilt_strategy,
+            snow_loss_mode=request.snow_loss_mode,
+            fixed_tilt_deg=fixed_tilt_deg,
+            climate_zone=climate_profile.zone_name,
+            snow_load_kpa=climate_profile.snow_load_kpa,
+            deployment_mode=pv_cfg.deployment_mode.value,
+            total_panels=total_panels,
+            installed_dc_kw=round(installed_dc_kw, 2),
+            annual_energy_kwh=round(annual_energy_kwh, 1),
+            unshaded_annual_kwh=round(unshaded_annual_kwh, 1),
+            clear_sky_annual_kwh=round(clear_sky_annual_kwh, 1),
+            specific_yield_kwh_per_kwp=round(specific_yield, 1),
+            capacity_factor_pct=round(capacity_factor_pct, 1),
+            annual_shade_loss_pct=round(annual_shade_loss_pct, 1),
+            annual_terrain_loss_kwh=round(annual_terrain_loss_kwh, 1),
+            annual_canopy_loss_kwh=round(annual_canopy_loss_kwh, 1),
+            annual_self_shading_loss_kwh=round(annual_self_loss_kwh, 1),
+            annual_snow_loss_kwh=round(annual_snow_loss_kwh, 1),
+            monthly=monthly_entries,
         )

@@ -3543,6 +3543,159 @@ input:focus, select:focus {
   justify-content: center;
 }
 
+/* Stage 3: 12-Month Yield Chart & 25-Year ROI */
+.cost-annual-section {
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  border-radius: 10px;
+  padding: 9px 10px;
+}
+
+.cost-annual-badge {
+  font-size: 0.64rem;
+  font-weight: 600;
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.1);
+  border: 1px solid rgba(2, 132, 199, 0.22);
+  border-radius: 999px;
+  padding: 1px 7px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.cost-retry-btn {
+  border: 1px solid rgba(234, 88, 12, 0.35);
+  background: rgba(234, 88, 12, 0.1);
+  color: #c2410c;
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.cost-annual-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: space-between;
+}
+
+.cost-chart-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cost-monthly-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.cost-chart-axis {
+  stroke: rgba(15, 23, 42, 0.18);
+  stroke-width: 1;
+}
+
+.cost-chart-grid {
+  stroke: rgba(15, 23, 42, 0.08);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.cost-chart-bar {
+  fill: #ea580c;
+  opacity: 0.86;
+  transition: opacity 0.15s ease;
+}
+
+.cost-chart-bar-group:hover .cost-chart-bar {
+  opacity: 1;
+  fill: #c2410c;
+}
+
+.cost-chart-label {
+  fill: var(--text-muted);
+  font-size: 8.5px;
+  font-weight: 600;
+  font-family: var(--font-sans);
+}
+
+.cost-chart-load-line {
+  stroke: #0284c7;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.cost-chart-load-dot {
+  fill: #ffffff;
+  stroke: #0284c7;
+  stroke-width: 1.5;
+}
+
+.cost-chart-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.66rem;
+  color: var(--text-muted);
+}
+
+.cost-chart-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cost-swatch-solar {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  background: #ea580c;
+}
+
+.cost-swatch-load {
+  display: inline-block;
+  width: 10px;
+  height: 2px;
+  background: #0284c7;
+  border-radius: 2px;
+}
+
+.cost-roi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.cost-roi-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cost-roi-cell span {
+  font-size: 0.62rem;
+  color: var(--text-muted);
+}
+
+.cost-roi-cell strong {
+  font-size: 0.76rem;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
+.cost-annual-note {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  padding: 6px 2px 2px;
+}
+
 /* Home Tie-In Map Marker */
 .home-tiein-marker {
   display: inline-flex;

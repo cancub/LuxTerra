@@ -11,6 +11,22 @@ export const LOGISVERT_PER_KW = 1000;   // $1,000 / kW installed DC
 export const LOGISVERT_MAX_PCT = 0.40;  // Capped at 40% of eligible pre-tax cost
 export const HQ_RATE_D_TIER1_KWH_YR = 40 * 365; // 14,600 kWh/yr (40 kWh/day)
 
+// Typical Quebec residential electric-heating monthly demand shares (sum = 1.000)
+export const QUEBEC_MONTHLY_LOAD_SHARES = Object.freeze([
+  0.148, // Jan
+  0.128, // Feb
+  0.108, // Mar
+  0.078, // Apr
+  0.054, // May
+  0.044, // Jun
+  0.044, // Jul
+  0.046, // Aug
+  0.052, // Sep
+  0.072, // Oct
+  0.098, // Nov
+  0.128  // Dec
+]);
+
 export const DEFAULT_COST_CONFIG = Object.freeze({
   systemType: 'grid_tied',         // 'grid_tied' | 'off_grid'
   feederType: 'ac',                // 'ac' | 'dc'
@@ -18,6 +34,8 @@ export const DEFAULT_COST_CONFIG = Object.freeze({
   trenchTopology: 'shared',        // 'shared' | 'separate'
   foundationType: 'auto',          // 'auto' | 'helical_piles' | 'concrete_piers' | 'rock_anchors'
   serviceUpgrade: 'auto',          // 'auto' | 'none' | '200a' | '400a'
+  tiltStrategy: 'fixed_annual',    // 'fixed_annual' | 'seasonal_monthly'
+  snowLossMode: 'natural',         // 'natural' | 'cleared'
   maxVoltageDropPct: 3.0,
   applyLogisVert: true,
   includeTaxes: true,
@@ -34,7 +52,9 @@ export const DEFAULT_COST_CONFIG = Object.freeze({
   batteryCostPerKwh: 850,
   softCostPct: 22,
   rateDTier1: 0.069,
-  rateDTier2: 0.107
+  rateDTier2: 0.107,
+  rateEscalationPct: 3.0,
+  panelDegradationPct: 0.5
 });
 
 // Standard North American conductor sizes (cross-section mm², ampacity at 75°C, base $/m per conductor)
@@ -235,6 +255,92 @@ export function sizeFeederConductor({
 }
 
 /**
+ * Build a 12-month solar vs Quebec residential electric-heating demand profile.
+ */
+export function buildMonthlyNetMeteringProfile(monthlyEntries, annualUsageKwh) {
+  if (!Array.isArray(monthlyEntries) || monthlyEntries.length === 0) {
+    return [];
+  }
+  const usage = Math.max(0, Number(annualUsageKwh) || 0);
+  return monthlyEntries.map((entry, idx) => {
+    const share = QUEBEC_MONTHLY_LOAD_SHARES[idx] ?? (1 / 12);
+    const solarKwh = Math.round(Number(entry.energy_kwh) || 0);
+    const loadKwh = Math.round(usage * share);
+    return {
+      month: entry.month ?? (idx + 1),
+      label: entry.label || '',
+      solarKwh,
+      loadKwh,
+      netKwh: solarKwh - loadKwh,
+      shadeLossPct: Number(entry.shade_loss_pct) || 0,
+      cloudCover: Number(entry.cloud_cover) || 0,
+      snowLossPct: Number(entry.snow_loss_pct) || 0,
+      tiltDeg: Number(entry.tilt_deg) || 0
+    };
+  });
+}
+
+/**
+ * Compute 25-year Hydro-Québec Rate D cumulative savings, escalated payback, and net profit
+ * accounting for annual utility tariff escalation and panel degradation.
+ */
+export function compute25YearProjection({
+  netCost = 0,
+  annualEnergyKwh = 0,
+  annualUsageKwh = 25000,
+  systemType = 'grid_tied',
+  rateDTier1 = 0.069,
+  rateDTier2 = 0.107,
+  rateEscalationPct = 3.0,
+  panelDegradationPct = 0.5,
+  horizonYears = 25
+}) {
+  const usage = Math.max(0, Number(annualUsageKwh) || 0);
+  const baseProd = Math.max(0, Number(annualEnergyKwh) || 0);
+  const cost = Math.max(0, Number(netCost) || 0);
+  const escRate = Math.max(0, Number(rateEscalationPct) || 0) / 100;
+  const degRate = Math.min(0.05, Math.max(0, Number(panelDegradationPct) || 0) / 100);
+  const tier2Usage = Math.max(0, usage - HQ_RATE_D_TIER1_KWH_YR);
+
+  let cumulativeSavings = 0;
+  let lifetimeKwh = 0;
+  let year1Savings = 0;
+  let escalatedPaybackYears = null;
+
+  for (let y = 1; y <= horizonYears; y++) {
+    const prod = baseProd * Math.pow(1 - degRate, y - 1);
+    lifetimeKwh += prod;
+    const offset = systemType === 'grid_tied' ? Math.min(prod, usage) : prod;
+    const offsetT2 = Math.min(offset, tier2Usage);
+    const offsetT1 = Math.max(0, offset - offsetT2);
+    const esc = Math.pow(1 + escRate, y - 1);
+    const yearSav = (offsetT2 * rateDTier2 + offsetT1 * rateDTier1) * esc;
+    if (y === 1) year1Savings = yearSav;
+
+    const prevCum = cumulativeSavings;
+    cumulativeSavings += yearSav;
+    if (escalatedPaybackYears === null && cost > 0 && cumulativeSavings >= cost && yearSav > 0) {
+      const frac = (cost - prevCum) / yearSav;
+      escalatedPaybackYears = Number(((y - 1) + frac).toFixed(1));
+    }
+  }
+
+  const savings25YrCad = Math.round(cumulativeSavings);
+  const netProfit25YrCad = Math.round(cumulativeSavings - cost);
+  const roi25YrPct = cost > 0 ? Math.round(((cumulativeSavings - cost) / cost) * 100) : 0;
+
+  return {
+    years: horizonYears,
+    year1SavingsCad: Math.round(year1Savings),
+    savings25YrCad,
+    netProfit25YrCad,
+    roi25YrPct,
+    escalatedPaybackYears,
+    lifetimeKwh: Math.round(lifetimeKwh)
+  };
+}
+
+/**
  * Compute full Quebec solar installation cost estimate and Hydro-Québec ROI.
  */
 export function estimateSystemCost({
@@ -246,6 +352,7 @@ export function estimateSystemCost({
   homePoint = null,
   shadeOverrides = [],
   siteConstraints = null,
+  annualSimulation = null,
   dailyEnergyKwh = 0,
   config = {}
 }) {
@@ -347,14 +454,39 @@ export function estimateSystemCost({
   const netCost = Math.max(0, grossTotal - logisVertGrant);
   const costPerWattDc = dcWatts > 0 ? Number((netCost / dcWatts).toFixed(2)) : 0;
 
-  // 8. Annual Production & Hydro-Québec Rate D Savings Estimate
-  // Typical Quebec south-facing specific yield ~1,150 kWh/kWp/yr (adjusted slightly for latitude/snow)
-  const specificYield = Math.max(980, 1180 - Math.max(0, snowLoadKpa - 2.6) * 30);
-  const estimatedAnnualKwh = installedDcKw > 0
-    ? Math.round(installedDcKw * specificYield)
-    : (dailyEnergyKwh > 0 ? Math.round(dailyEnergyKwh * 365 * 0.65) : 0);
+  // 8. Annual Production & Hydro-Québec Rate D Savings + 25-Year Projection
+  const hasSimulatedAnnual = Boolean(
+    annualSimulation &&
+    Number(annualSimulation.annual_energy_kwh) > 0 &&
+    Array.isArray(annualSimulation.monthly) &&
+    annualSimulation.monthly.length === 12
+  );
+  const heuristicYield = Math.max(980, 1180 - Math.max(0, snowLoadKpa - 2.6) * 30);
+  const yieldSource = hasSimulatedAnnual ? 'simulated_12mo' : 'estimated';
+  const estimatedAnnualKwh = hasSimulatedAnnual
+    ? Math.round(Number(annualSimulation.annual_energy_kwh))
+    : (installedDcKw > 0
+      ? Math.round(installedDcKw * heuristicYield)
+      : (dailyEnergyKwh > 0 ? Math.round(dailyEnergyKwh * 365 * 0.65) : 0));
+  const specificYield = hasSimulatedAnnual
+    ? Math.round(Number(annualSimulation.specific_yield_kwh_per_kwp) || (installedDcKw > 0 ? estimatedAnnualKwh / installedDcKw : 0))
+    : Math.round(heuristicYield);
+  const annualShadeLossPct = hasSimulatedAnnual ? Number(annualSimulation.annual_shade_loss_pct) || 0 : null;
+  const annualCanopyLossKwh = hasSimulatedAnnual ? Math.round(Number(annualSimulation.annual_canopy_loss_kwh) || 0) : 0;
+  const annualTerrainLossKwh = hasSimulatedAnnual ? Math.round(Number(annualSimulation.annual_terrain_loss_kwh) || 0) : 0;
+  const annualSnowLossKwh = hasSimulatedAnnual ? Math.round(Number(annualSimulation.annual_snow_loss_kwh) || 0) : 0;
 
   const usageKwh = Math.max(0, Number(cfg.annualUsageKwh) || 0);
+  const monthlyProfile = hasSimulatedAnnual
+    ? buildMonthlyNetMeteringProfile(annualSimulation.monthly, usageKwh)
+    : [];
+  const surplusUncreditedKwh = cfg.systemType === 'grid_tied'
+    ? Math.max(0, estimatedAnnualKwh - usageKwh)
+    : 0;
+  const selfSufficiencyPct = usageKwh > 0
+    ? Math.min(100, Math.round((estimatedAnnualKwh / usageKwh) * 100))
+    : 0;
+
   // Hydro-Québec net metering credits offset up to annual household consumption (no cash-out)
   const offsetKwh = cfg.systemType === 'grid_tied' ? Math.min(estimatedAnnualKwh, usageKwh) : estimatedAnnualKwh;
   const tier2Usage = Math.max(0, usageKwh - HQ_RATE_D_TIER1_KWH_YR);
@@ -362,6 +494,17 @@ export function estimateSystemCost({
   const offsetTier1 = Math.max(0, offsetKwh - offsetTier2);
   const annualSavingsCad = Math.round(offsetTier2 * cfg.rateDTier2 + offsetTier1 * cfg.rateDTier1);
   const paybackYears = annualSavingsCad > 0 ? Number((netCost / annualSavingsCad).toFixed(1)) : null;
+
+  const projection25Yr = compute25YearProjection({
+    netCost,
+    annualEnergyKwh: estimatedAnnualKwh,
+    annualUsageKwh: usageKwh,
+    systemType: cfg.systemType,
+    rateDTier1: cfg.rateDTier1,
+    rateDTier2: cfg.rateDTier2,
+    rateEscalationPct: cfg.rateEscalationPct,
+    panelDegradationPct: cfg.panelDegradationPct
+  });
 
   // 9. Site & Regulatory Alerts
   const alerts = [];
@@ -416,6 +559,17 @@ export function estimateSystemCost({
       detail: `LiDAR DTM shows sloped ground under the panels (+${Math.round((slopeFactor - 1) * 100)}% racking/foundation grading adder applied).`
     });
   }
+  if (hasSimulatedAnnual && annualShadeLossPct >= 15) {
+    const treeVal = Math.round(annualCanopyLossKwh * cfg.rateDTier2);
+    const canopyNote = annualCanopyLossKwh > 500
+      ? ` Tree canopy accounts for ${annualCanopyLossKwh.toLocaleString()} kWh/yr (~$${treeVal.toLocaleString()}/yr at Rate D Tier 2) — try Remove Canopy to compare clearing ROI.`
+      : '';
+    alerts.push({
+      level: 'warning',
+      title: `Significant Site Shade Loss (${annualShadeLossPct.toFixed(1)}%/yr)`,
+      detail: `12-month 3D LiDAR simulation measures ${annualTerrainLossKwh.toLocaleString()} kWh/yr terrain shade and ${annualCanopyLossKwh.toLocaleString()} kWh/yr tree canopy shade.${canopyNote}`
+    });
+  }
 
   return {
     resolvedFoundation,
@@ -449,9 +603,19 @@ export function estimateSystemCost({
     logisVertGrant,
     netCost,
     costPerWattDc,
+    yieldSource,
+    specificYield,
+    annualShadeLossPct,
+    annualCanopyLossKwh,
+    annualTerrainLossKwh,
+    annualSnowLossKwh,
     estimatedAnnualKwh,
+    surplusUncreditedKwh,
+    selfSufficiencyPct,
+    monthlyProfile,
     annualSavingsCad,
     paybackYears,
+    projection25Yr,
     alerts
   };
 }

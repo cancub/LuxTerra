@@ -363,3 +363,139 @@ class SimulateResponse(BaseModel):
         default=None,
         description="Spatial daily solar potential heatmap (0..100) across the Shadow Box when context_bbox is active"
     )
+
+
+class AnnualSimulateRequest(BaseModel):
+    """
+    Request payload for POST /api/simulate/annual.
+    Simulates 12 monthly representative days (15th of each month) using actual HRDEM LiDAR
+    terrain, canopy, seasonal phenology, row self-shading, and Quebec climatology cloud + snow derates.
+    """
+    bbox: GeoBoundingBox = Field(..., description="Solar array bounding box in WGS84")
+    polygon: Optional[List[List[float]]] = Field(
+        default=None,
+        max_length=2000,
+        description="Optional closed polygon coordinates [[lon, lat], ...]"
+    )
+    polygons: Optional[List[List[List[float]]]] = Field(
+        default=None,
+        max_length=50,
+        description="Optional list of closed polygon coordinates [[[lon, lat], ...], ...]"
+    )
+    year: int = Field(default=2026, ge=2000, le=2100, description="Reference year for 12-month simulation")
+    time_step_minutes: int = Field(default=20, ge=5, le=60, description="Interval in minutes per representative day")
+    deployment_mode: DeploymentMode = Field(default=DeploymentMode.GROUND_MOUNT)
+    module_efficiency: Optional[float] = Field(default=None, ge=0.05, le=0.40)
+    system_derate: Optional[float] = Field(default=None, ge=0.40, le=1.00)
+    gcr: Optional[float] = Field(default=None, ge=0.10, le=1.00)
+    buffer_meters: float = Field(default=1000.0, ge=100.0, le=2000.0)
+    resolution_m: float = Field(default=1.0, ge=0.5, le=10.0)
+    include_tree_canopy: bool = Field(default=True)
+    canopy_mode: Literal["seasonal", "leaf_on", "leaf_off", "bare_terrain"] = Field(default="seasonal")
+    shade_overrides: List[ShadeOverride] = Field(default_factory=list, max_length=100)
+    tilt_strategy: Literal["fixed_annual", "seasonal_monthly"] = Field(
+        default="fixed_annual",
+        description="'fixed_annual' uses fixed Quebec optimal annual tilt; 'seasonal_monthly' adjusts tilt monthly."
+    )
+    snow_loss_mode: Literal["natural", "cleared"] = Field(
+        default="natural",
+        description="'natural' applies tilt- and latitude-weighted winter snow cover derate; 'cleared' assumes manual clearing."
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def allow_enclosing_bbox_for_polygon(cls, data: Any) -> Any:
+        return SimulateRequest.allow_enclosing_bbox_for_polygon(data)
+
+    @field_validator("polygon")
+    @classmethod
+    def validate_polygon_coords(cls, v: Optional[List[List[float]]]) -> Optional[List[List[float]]]:
+        return SimulateRequest.validate_polygon_coords(v)
+
+    @field_validator("polygons")
+    @classmethod
+    def validate_polygons_coords(cls, v: Optional[List[List[List[float]]]]) -> Optional[List[List[List[float]]]]:
+        return SimulateRequest.validate_polygons_coords(v)
+
+    @model_validator(mode="after")
+    def validate_annual_area(self) -> "AnnualSimulateRequest":
+        max_area = config.max_patch_area_m2
+        max_context_area = config.max_context_area_m2
+        active_polygons = (
+            [p for p in self.polygons if p and len(p) > 0]
+            if self.polygons and len(self.polygons) > 0
+            else ([self.polygon] if self.polygon and len(self.polygon) > 0 else [])
+        )
+        if active_polygons:
+            total_poly_area = 0.0
+            for poly in active_polygons:
+                if len(poly) < 3:
+                    raise ValueError("Selected polygon must have at least 3 vertices.")
+                p_area = calculate_polygon_area_meters(poly)
+                if p_area <= 0.1:
+                    raise ValueError("Selected polygon has zero or degenerate area.")
+                total_poly_area += p_area
+            if total_poly_area > max_area:
+                raise ValueError(
+                    f"Selected polygon area ({total_poly_area:,.1f} m²) exceeds maximum limit of {max_area:,.0f} m²."
+                )
+            bbox_area = calculate_bbox_area_meters(
+                self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat
+            )
+            enclosing_limit = max_context_area * 4.0 if len(active_polygons) > 1 else max_area * 4.0
+            if bbox_area > enclosing_limit:
+                raise ValueError(
+                    f"Enclosing bounding box area ({bbox_area:,.1f} m²) is disproportionately large."
+                )
+        else:
+            area = calculate_bbox_area_meters(
+                self.bbox.min_lon, self.bbox.min_lat, self.bbox.max_lon, self.bbox.max_lat
+            )
+            if area > max_area:
+                raise ValueError(
+                    f"Selected area ({area:,.1f} m²) exceeds maximum limit of {max_area:,.0f} m²."
+                )
+        return self
+
+
+class MonthlyYieldEntry(BaseModel):
+    """Monthly site-specific production breakdown."""
+    month: int = Field(..., ge=1, le=12)
+    label: str
+    days: int
+    cloud_cover: float
+    snow_loss_pct: float
+    canopy_transmittance: float
+    tilt_deg: float
+    energy_kwh: float = Field(..., description="Net monthly AC production after clouds, 3D shade, and snow")
+    unshaded_kwh: float = Field(..., description="Climatology monthly production with zero terrain/canopy/self shade")
+    clear_sky_kwh: float = Field(..., description="0% cloud, 0% snow monthly production with site 3D shade")
+    shade_loss_pct: float = Field(default=0.0)
+    terrain_loss_kwh: float = Field(default=0.0)
+    canopy_loss_kwh: float = Field(default=0.0)
+    self_shading_loss_kwh: float = Field(default=0.0)
+    snow_loss_kwh: float = Field(default=0.0)
+
+
+class AnnualSimulateResponse(BaseModel):
+    """Complete 12-month climatology-weighted site-specific solar production response."""
+    year: int
+    tilt_strategy: str
+    snow_loss_mode: str
+    fixed_tilt_deg: float
+    climate_zone: str
+    snow_load_kpa: float
+    deployment_mode: str
+    total_panels: int = 0
+    installed_dc_kw: float = 0.0
+    annual_energy_kwh: float = 0.0
+    unshaded_annual_kwh: float = 0.0
+    clear_sky_annual_kwh: float = 0.0
+    specific_yield_kwh_per_kwp: float = 0.0
+    capacity_factor_pct: float = 0.0
+    annual_shade_loss_pct: float = 0.0
+    annual_terrain_loss_kwh: float = 0.0
+    annual_canopy_loss_kwh: float = 0.0
+    annual_self_shading_loss_kwh: float = 0.0
+    annual_snow_loss_kwh: float = 0.0
+    monthly: List[MonthlyYieldEntry] = Field(default_factory=list)

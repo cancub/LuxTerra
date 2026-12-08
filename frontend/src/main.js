@@ -801,15 +801,25 @@ if (appContainer) {
     const panelPolygons = Array.isArray(currentPolygons) && currentPolygons.length > 0
       ? currentPolygons
       : (currentPolygon ? [currentPolygon] : []);
+    const pvCfg = pvConfigPanel?.getConfig?.() || {};
     costEstimatorPanel.setSimulationContext({
       panelCount: totalPanels,
       installedDcKw,
       acCapacityKw,
-      deploymentMode: simData?.metadata?.deployment_mode || pvConfigPanel?.getConfig?.()?.deploymentMode || 'ground_mount',
+      deploymentMode: simData?.metadata?.deployment_mode || pvCfg.deploymentMode || 'ground_mount',
       panelPolygons,
+      polygon: currentPolygon || null,
+      solarBbox: currentBbox || null,
       bbox: currentContextBbox || currentBbox || null,
       shadeOverrides: currentOverrides || [],
-      dailyEnergyKwh: summary?.total_energy_kwh || 0
+      dailyEnergyKwh: summary?.total_daily_kwh || summary?.total_energy_kwh || 0,
+      pvConfig: {
+        moduleEfficiency: simData?.metadata?.module_efficiency ?? pvCfg.moduleEfficiency,
+        systemDerate: simData?.metadata?.system_derate ?? pvCfg.systemDerate,
+        gcr: simData?.metadata?.effective_gcr ?? pvCfg.gcr,
+        includeTreeCanopy: simData?.metadata?.include_tree_canopy ?? pvCfg.includeTreeCanopy ?? true,
+        canopyMode: simData?.metadata?.canopy_mode ?? pvCfg.canopyMode ?? 'seasonal'
+      }
     });
   }
 
