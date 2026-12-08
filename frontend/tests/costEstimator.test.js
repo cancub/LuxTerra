@@ -9,6 +9,8 @@ import {
   sizeFeederConductor,
   buildMonthlyNetMeteringProfile,
   compute25YearProjection,
+  computeFrontBufferZone,
+  computePermitReadiness,
   estimateSystemCost
 } from '../src/utils/costEstimator.js';
 
@@ -294,5 +296,70 @@ test('Audit fixes: waypoint trench routing, 3-array MST chaining, DC multi-strin
   assert.equal(wetlandAlert?.level, 'warning');
   assert.equal(streamAlert?.level, 'info');
   assert.ok(est.alerts.some((a) => a.title.includes('LogisVert Eligibility')));
+});
+
+test('Permit Readiness: computes Gore lot ratio, 1ha threshold, front buffer intrusion, and riparian/slope checks', () => {
+  // ~41,800 m2 (200m x 209m) lot polygon
+  const lot = [
+    [-74.2700, 45.7760],
+    [-74.2674, 45.7760],
+    [-74.2674, 45.7779],
+    [-74.2700, 45.7779],
+    [-74.2700, 45.7760]
+  ];
+  // ~1,000 m2 clearing near center (well behind south edge 0)
+  const clearing = [
+    [-74.2690, 45.7768],
+    [-74.2686, 45.7768],
+    [-74.2686, 45.7771],
+    [-74.2690, 45.7771],
+    [-74.2690, 45.7768]
+  ];
+  // Clearing right on south road edge 0 (inside 15m bande boisée avant)
+  const frontClearing = [
+    [-74.2690, 45.77602],
+    [-74.2686, 45.77602],
+    [-74.2686, 45.77612],
+    [-74.2690, 45.77612],
+    [-74.2690, 45.77602]
+  ];
+
+  const zone = computeFrontBufferZone(lot, 0, 15);
+  assert.ok(zone && zone.polygon.length === 5);
+
+  const okPermit = computePermitReadiness({
+    contextPolygon: lot,
+    shadeOverrides: [{ type: 'remove_canopy', polygon: clearing }],
+    frontEdgeIndex: 0,
+    siteConstraints: {
+      terrain: { clearing_avg_height_m: 14.0, clearing_max_slope_pct: 12.0, clearing_steep_area_pct: 0.0 },
+      permit_profile: {
+        lot_area_m2: 41806,
+        clearing_area_m2: 1000,
+        clearing_wetland_conflict: false,
+        clearing_stream_conflict: false,
+        clearing_max_slope_pct: 12.0,
+        clearing_steep_area_pct: 0.0,
+        min_panel_setback_m: 45.0,
+        min_clearing_setback_m: 38.0,
+        likely_mature_dbh: true
+      }
+    }
+  });
+
+  assert.equal(okPermit.readinessStatus, 'straightforward');
+  assert.equal(okPermit.clearingPctOfLot, 2.39);
+  assert.equal(okPermit.exceeds1HaThreshold, false);
+  assert.equal(okPermit.riparianClear, true);
+  assert.equal(okPermit.frontBufferConflict, false);
+  assert.equal(okPermit.likelyMatureDbh, true);
+
+  const frontBlocked = computePermitReadiness({
+    contextPolygon: lot,
+    shadeOverrides: [{ type: 'remove_canopy', polygon: frontClearing }],
+    frontEdgeIndex: 0
+  });
+  assert.equal(frontBlocked.frontBufferConflict, true);
+  assert.equal(frontBlocked.readinessStatus, 'permit_blocker');
 });
 

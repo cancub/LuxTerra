@@ -10,6 +10,9 @@ export const QUEBEC_TAX_RATE = 0.14975; // 5% GST + 9.975% QST
 export const LOGISVERT_PER_KW = 1000;   // $1,000 / kW installed DC
 export const LOGISVERT_MAX_PCT = 0.40;  // Capped at 40% of eligible pre-tax cost
 export const HQ_RATE_D_TIER1_KWH_YR = 40 * 365; // 14,600 kWh/yr (40 kWh/day)
+export const SQ_FT_PER_M2 = 10.7639104;
+export const MRC_FORESTRY_ENGINEER_THRESHOLD_M2 = 10000; // 1 hectare (MRC By-Law 56-06)
+export const FRONT_WOODED_BUFFER_M = 15; // Bande boisée avant (15 m typical rural road buffer)
 
 // Typical Quebec residential electric-heating monthly demand shares (sum = 1.000)
 export const QUEBEC_MONTHLY_LOAD_SHARES = Object.freeze([
@@ -414,6 +417,183 @@ export function compute25YearProjection({
 }
 
 /**
+ * Compute an inward rectangular buffer polygon along a selected lot edge (bande boisée avant)
+ * and test whether any clearing polygon vertex/centroid intrudes into it.
+ * @param {Array<[number, number]>} lotRing
+ * @param {number | null} edgeIndex
+ * @param {number} bufferMeters
+ */
+export function computeFrontBufferZone(lotRing, edgeIndex, bufferMeters = FRONT_WOODED_BUFFER_M) {
+  if (!Array.isArray(lotRing) || lotRing.length < 3 || !Number.isInteger(edgeIndex) || edgeIndex < 0) {
+    return null;
+  }
+  const last = lotRing[lotRing.length - 1];
+  const pts = lotRing.length > 1 && lotRing[0][0] === last[0] && lotRing[0][1] === last[1]
+    ? lotRing.slice(0, -1)
+    : lotRing;
+  if (pts.length < 3 || edgeIndex >= pts.length) return null;
+
+  const p1 = pts[edgeIndex];
+  const p2 = pts[(edgeIndex + 1) % pts.length];
+  const centroid = computePolygonCentroid(pts);
+  if (!centroid) return null;
+
+  const midLat = (p1[1] + p2[1]) / 2;
+  const mPerLon = 111320 * Math.max(0.1, Math.cos((midLat * Math.PI) / 180));
+  const mPerLat = 111132;
+
+  const dx = (p2[0] - p1[0]) * mPerLon;
+  const dy = (p2[1] - p1[1]) * mPerLat;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return null;
+
+  // Candidate inward normal: pick the perpendicular pointing toward the lot centroid
+  let nx = -dy / len;
+  let ny = dx / len;
+  const toCx = (centroid[0] - p1[0]) * mPerLon;
+  const toCy = (centroid[1] - p1[1]) * mPerLat;
+  if (nx * toCx + ny * toCy < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+
+  const dLon = (nx * bufferMeters) / mPerLon;
+  const dLat = (ny * bufferMeters) / mPerLat;
+  const q2 = [p2[0] + dLon, p2[1] + dLat];
+  const q1 = [p1[0] + dLon, p1[1] + dLat];
+
+  return {
+    edge: [p1, p2],
+    polygon: [p1, p2, q2, q1, p1],
+    bufferMeters
+  };
+}
+
+function pointInRing(pt, ring) {
+  const [x, y] = pt;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const intersect = ((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-18) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Evaluate Quebec municipal & regional tree-cutting permit readiness assuming the
+ * Shadow Box is the property lot and Remove Canopy polygons are solar-corridor clearing.
+ */
+export function computePermitReadiness({
+  contextPolygon = null,
+  shadeOverrides = [],
+  siteConstraints = null,
+  annualSimulation = null,
+  frontEdgeIndex = null,
+  frontBufferMeters = FRONT_WOODED_BUFFER_M,
+  rateDTier2 = 0.107
+} = {}) {
+  const backendPermit = siteConstraints?.permit_profile || null;
+  const terrain = siteConstraints?.terrain || null;
+  const wetlands = siteConstraints?.wetlands || null;
+  const hydro = siteConstraints?.hydrography || null;
+
+  const clearingAreaM2 = backendPermit && Number(backendPermit.clearing_area_m2) > 0
+    ? Number(backendPermit.clearing_area_m2)
+    : computeClearingAreaM2(shadeOverrides);
+
+  let lotAreaM2 = backendPermit && Number(backendPermit.lot_area_m2) > 0
+    ? Number(backendPermit.lot_area_m2)
+    : 0;
+  if (lotAreaM2 <= 0 && Array.isArray(contextPolygon) && contextPolygon.length >= 3) {
+    const dims = computePolygonDimensions(contextPolygon);
+    if (dims && Number.isFinite(dims.areaM2)) {
+      lotAreaM2 = dims.areaM2;
+    }
+  }
+
+  const clearingPctOfLot = lotAreaM2 > 1
+    ? Number(((clearingAreaM2 / lotAreaM2) * 100).toFixed(2))
+    : 0;
+  const exceeds1HaThreshold = clearingAreaM2 > MRC_FORESTRY_ENGINEER_THRESHOLD_M2;
+
+  const clearingWetlandConflict = Boolean(
+    backendPermit?.clearing_wetland_conflict ??
+    (wetlands?.conflict_targets || []).includes('clearing')
+  );
+  const clearingStreamConflict = Boolean(
+    backendPermit?.clearing_stream_conflict ??
+    (hydro?.conflict_targets || []).includes('clearing')
+  );
+  const riparianClear = !clearingWetlandConflict && !clearingStreamConflict;
+
+  const maxSlopePct = Number(backendPermit?.clearing_max_slope_pct ?? terrain?.clearing_max_slope_pct ?? 0);
+  const steepAreaPct = Number(backendPermit?.clearing_steep_area_pct ?? terrain?.clearing_steep_area_pct ?? 0);
+  const hasSteepSlopeRisk = steepAreaPct >= 10.0 || maxSlopePct > 30.0;
+
+  const minPanelSetbackM = backendPermit?.min_panel_setback_m ?? null;
+  const minClearingSetbackM = backendPermit?.min_clearing_setback_m ?? null;
+  const likelyMatureDbh = Boolean(
+    backendPermit?.likely_mature_dbh ?? ((Number(terrain?.clearing_avg_height_m) || 0) >= 5.0)
+  );
+
+  const frontBufferZone = computeFrontBufferZone(contextPolygon, frontEdgeIndex, frontBufferMeters);
+  let frontBufferConflict = false;
+  if (frontBufferZone && Array.isArray(shadeOverrides)) {
+    for (const ov of shadeOverrides) {
+      if (ov?.type !== 'remove_canopy') continue;
+      if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+        const centroid = computePolygonCentroid(ov.polygon);
+        if ((centroid && pointInRing(centroid, frontBufferZone.polygon)) || ov.polygon.some((pt) => pointInRing(pt, frontBufferZone.polygon))) {
+          frontBufferConflict = true;
+          break;
+        }
+      } else if (Array.isArray(ov.center) && pointInRing(ov.center, frontBufferZone.polygon)) {
+        frontBufferConflict = true;
+        break;
+      }
+    }
+  }
+
+  const annualCanopyLossKwh = Math.round(Number(annualSimulation?.annual_canopy_loss_kwh) || 0);
+  const remainingShadeValueCad = Math.round(annualCanopyLossKwh * rateDTier2);
+
+  let readinessStatus = 'straightforward';
+  if (clearingAreaM2 <= 0) {
+    readinessStatus = 'no_clearing';
+  } else if (!riparianClear || exceeds1HaThreshold || frontBufferConflict) {
+    readinessStatus = 'permit_blocker';
+  } else if (hasSteepSlopeRisk || (minClearingSetbackM !== null && minClearingSetbackM < 3.0)) {
+    readinessStatus = 'review_needed';
+  }
+
+  return {
+    lotAreaM2: Math.round(lotAreaM2),
+    lotAreaFt2: Math.round(lotAreaM2 * SQ_FT_PER_M2),
+    clearingAreaM2: Math.round(clearingAreaM2),
+    clearingAreaFt2: Math.round(clearingAreaM2 * SQ_FT_PER_M2),
+    clearingPctOfLot,
+    exceeds1HaThreshold,
+    clearingWetlandConflict,
+    clearingStreamConflict,
+    riparianClear,
+    maxSlopePct,
+    steepAreaPct,
+    hasSteepSlopeRisk,
+    minPanelSetbackM,
+    minClearingSetbackM,
+    likelyMatureDbh,
+    frontEdgeIndex,
+    frontBufferZone,
+    frontBufferConflict,
+    annualCanopyLossKwh,
+    remainingShadeValueCad,
+    readinessStatus
+  };
+}
+
+/**
  * Compute full Quebec solar installation cost estimate and Hydro-Québec ROI.
  */
 export function estimateSystemCost({
@@ -422,6 +602,8 @@ export function estimateSystemCost({
   acCapacityKw = 0,
   deploymentMode = 'ground_mount',
   panelPolygons = [],
+  contextPolygon = null,
+  frontEdgeIndex = null,
   homePoint = null,
   trenchWaypoints = [],
   shadeOverrides = [],
@@ -717,6 +899,14 @@ export function estimateSystemCost({
     annualSavingsCad,
     paybackYears,
     projection25Yr,
+    permitReadiness: computePermitReadiness({
+      contextPolygon,
+      shadeOverrides,
+      siteConstraints,
+      annualSimulation,
+      frontEdgeIndex,
+      rateDTier2: cfg.rateDTier2
+    }),
     alerts
   };
 }
