@@ -34,6 +34,16 @@ const STREAMS_LINE_LAYER_ID = 'luxterra-streams-line';
 const FRONT_BUFFER_SOURCE_ID = 'luxterra-front-buffer-source';
 const FRONT_BUFFER_FILL_LAYER_ID = 'luxterra-front-buffer-fill';
 const FRONT_BUFFER_LINE_LAYER_ID = 'luxterra-front-buffer-line';
+const RIPARIAN_CONFLICT_SOURCE_ID = 'luxterra-riparian-conflict-source';
+const RIPARIAN_CONFLICT_FILL_LAYER_ID = 'luxterra-riparian-conflict-fill';
+const RIPARIAN_CONFLICT_LINE_LAYER_ID = 'luxterra-riparian-conflict-line';
+
+function formatExactM2(val) {
+  const n = Number(val) || 0;
+  if (n <= 0) return '0 m²';
+  if (n < 1) return `${n.toFixed(1)} m²`;
+  return `${Math.round(n).toLocaleString()} m²`;
+}
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -645,6 +655,34 @@ export class CostEstimatorPanel {
             }
           });
         }
+        if (!this.map.getSource(RIPARIAN_CONFLICT_SOURCE_ID)) {
+          this.map.addSource(RIPARIAN_CONFLICT_SOURCE_ID, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] }
+          });
+        }
+        if (!this.map.getLayer(RIPARIAN_CONFLICT_FILL_LAYER_ID)) {
+          this.map.addLayer({
+            id: RIPARIAN_CONFLICT_FILL_LAYER_ID,
+            type: 'fill',
+            source: RIPARIAN_CONFLICT_SOURCE_ID,
+            paint: {
+              'fill-color': '#dc2626',
+              'fill-opacity': 0.55
+            }
+          });
+        }
+        if (!this.map.getLayer(RIPARIAN_CONFLICT_LINE_LAYER_ID)) {
+          this.map.addLayer({
+            id: RIPARIAN_CONFLICT_LINE_LAYER_ID,
+            type: 'line',
+            source: RIPARIAN_CONFLICT_SOURCE_ID,
+            paint: {
+              'line-color': '#991b1b',
+              'line-width': 2.5
+            }
+          });
+        }
         this._updateTrenchGeoJSON();
         this._updateConstraintsGeoJSON();
       } catch (_) {}
@@ -714,6 +752,11 @@ export class CostEstimatorPanel {
           geometry: { type: 'Polygon', coordinates: [zone.polygon] }
         }]
       } : empty);
+    }
+    const rSrc = this.map.getSource(RIPARIAN_CONFLICT_SOURCE_ID);
+    if (rSrc) {
+      const conflictGeo = this.isOpen ? this.latestEstimate?.permitReadiness?.riparianConflictGeoJSON : null;
+      rSrc.setData(conflictGeo && Array.isArray(conflictGeo.features) ? conflictGeo : empty);
     }
   }
 
@@ -1546,6 +1589,17 @@ export class CostEstimatorPanel {
       ? `Setbacks: ${pr.minPanelSetbackM !== null ? `${pr.minPanelSetbackM}m panels` : '—'} · ${pr.minClearingSetbackM !== null ? `${pr.minClearingSetbackM}m clearing` : '—'}`
       : null;
 
+    const riparianBreakdownParts = [];
+    if (pr.clearingWetlandOverlapM2 > 0) {
+      riparianBreakdownParts.push(`Wetland buffer: ${formatExactM2(pr.clearingWetlandOverlapM2)}`);
+    }
+    if (pr.clearingStreamOverlapM2 > 0) {
+      riparianBreakdownParts.push(`Stream buffer: ${formatExactM2(pr.clearingStreamOverlapM2)}`);
+    }
+    const riparianDetailTitle = riparianBreakdownParts.length > 0
+      ? `${riparianBreakdownParts.join(' · ')} (highlighted in red on map)`
+      : 'Clearing overlaps 15 m riparian/wetland buffer';
+
     return `
       <div class="cost-section cost-permit-section">
         <div class="cost-section-title">
@@ -1567,9 +1621,16 @@ export class CostEstimatorPanel {
             <span class="cost-data-pill ${pr.exceeds1HaThreshold ? 'is-warn' : 'is-ok'}">
               ${pr.exceeds1HaThreshold ? '⚠ >1 ha: Forestry engineer (Prescription sylvicole) req.' : '✓ Under 1 ha MRC cap (No forestry engineer)'}
             </span>
-            <span class="cost-data-pill ${pr.riparianClear ? 'is-ok' : 'is-warn'}">
-              ${pr.riparianClear ? '✓ Clear of 15 m stream & wetland buffers' : '⚠ Clearing overlaps 15 m riparian/wetland buffer'}
+            <span class="cost-data-pill ${pr.riparianClear ? 'is-ok' : 'is-warn'}" title="${escapeHtml(pr.riparianClear ? 'Clearing is outside 15 m GRHQ watercourse & MELCCFP wetland buffers' : riparianDetailTitle)}">
+              ${pr.riparianClear
+                ? '✓ Clear of 15 m stream & wetland buffers'
+                : `⚠ Clearing overlaps 15 m buffer${pr.clearingRiparianOverlapM2 > 0 ? `: ${formatExactM2(pr.clearingRiparianOverlapM2)}` : ''}`}
             </span>
+            ${pr.panelRiparianOverlapM2 > 0 ? `
+              <span class="cost-data-pill is-warn" title="Solar array footprint intersecting 15 m riparian/wetland buffer (highlighted in red on map)">
+                ⚠ Panels in 15 m buffer: ${formatExactM2(pr.panelRiparianOverlapM2)}
+              </span>
+            ` : ''}
             <span class="cost-data-pill ${pr.hasSteepSlopeRisk ? 'is-warn' : 'is-ok'}">
               ${pr.hasSteepSlopeRisk ? `⚠ Steep clearing slope (${pr.maxSlopePct.toFixed(0)}% max, ${pr.steepAreaPct.toFixed(0)}% >30%)` : `✓ Clearing grade OK (${pr.maxSlopePct.toFixed(0)}% max vs 30% limit)`}
             </span>
@@ -1644,7 +1705,13 @@ export class CostEstimatorPanel {
     <tr><th>Assumed Lot Area (Shadow Box)</th><td>${pr.lotAreaM2 ? `${pr.lotAreaM2.toLocaleString()} m² (${pr.lotAreaFt2.toLocaleString()} ft² / ${(pr.lotAreaM2 / 10000).toFixed(2)} ha)` : 'Not specified'}</td></tr>
     <tr><th>Proposed Clearing (Déboisement)</th><td>${pr.clearingAreaM2.toLocaleString()} m² (${pr.clearingAreaFt2.toLocaleString()} ft²)${pr.lotAreaM2 > 0 ? ` — <strong>${pr.clearingPctOfLot}% of lot</strong>` : ''}</td></tr>
     <tr><th>MRC 1 ha Forestry Engineer Threshold</th><td>${pr.exceeds1HaThreshold ? 'Exceeds 10,000 m² — Licensed forestry engineer (Prescription sylvicole) likely required' : 'Pass — Under 10,000 m² (1 ha); no Prescription sylvicole required'}</td></tr>
-    <tr><th>15 m Riparian &amp; Wetland Buffers</th><td>${pr.riparianClear ? 'Pass — Clearing outside 15 m GRHQ watercourse &amp; MELCCFP wetland buffers' : 'Conflict detected — Relocate clearing outside 15 m bande riveraine / wetland buffer'}</td></tr>
+    <tr><th>15 m Riparian &amp; Wetland Buffers</th><td>${pr.riparianClear
+      ? 'Pass — Clearing outside 15 m GRHQ watercourse &amp; MELCCFP wetland buffers'
+      : `Conflict detected — ${formatExactM2(pr.clearingRiparianOverlapM2)} of clearing overlaps 15 m buffer` +
+        `${pr.clearingWetlandOverlapM2 > 0 ? ` (Wetland: ${formatExactM2(pr.clearingWetlandOverlapM2)})` : ''}` +
+        `${pr.clearingStreamOverlapM2 > 0 ? ` (Stream: ${formatExactM2(pr.clearingStreamOverlapM2)})` : ''}` +
+        `${pr.panelRiparianOverlapM2 > 0 ? ` · Panels in buffer: ${formatExactM2(pr.panelRiparianOverlapM2)}` : ''}`
+    }</td></tr>
     <tr><th>HRDEM LiDAR Clearing Grade (&gt;30% limit)</th><td>${pr.maxSlopePct.toFixed(1)}% max slope (${pr.steepAreaPct.toFixed(1)}% of clearing &gt; 30% grade)</td></tr>
     <tr><th>Front Wooded Buffer (Bande boisée avant)</th><td>${pr.frontEdgeIndex !== null ? (pr.frontBufferConflict ? 'Conflict — Clearing intrudes into 15 m front buffer' : 'Pass — Clearing positioned behind 15 m front buffer') : 'Road frontage not marked'}</td></tr>
     <tr><th>Minimum Lot-Line Setbacks</th><td>Panels: ${pr.minPanelSetbackM !== null ? `${pr.minPanelSetbackM} m` : 'N/A'} · Clearing: ${pr.minClearingSetbackM !== null ? `${pr.minClearingSetbackM} m` : 'N/A'}</td></tr>

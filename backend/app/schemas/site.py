@@ -194,6 +194,11 @@ class ClearingPermitProfile(BaseModel):
     exceeds_1ha_threshold: bool = False
     clearing_wetland_conflict: bool = False
     clearing_stream_conflict: bool = False
+    clearing_buffer_overlap_m2: float = 0.0
+    clearing_wetland_overlap_m2: float = 0.0
+    clearing_stream_overlap_m2: float = 0.0
+    panel_buffer_overlap_m2: float = 0.0
+    riparian_conflict_geojson: Optional[Dict[str, Any]] = None
     clearing_max_slope_pct: float = 0.0
     clearing_steep_area_pct: float = 0.0
     min_panel_setback_m: Optional[float] = None

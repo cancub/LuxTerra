@@ -361,5 +361,28 @@ test('Permit Readiness: computes Gore lot ratio, 1ha threshold, front buffer int
   });
   assert.equal(frontBlocked.frontBufferConflict, true);
   assert.equal(frontBlocked.readinessStatus, 'permit_blocker');
+
+  const riparianBlocked = computePermitReadiness({
+    contextPolygon: lot,
+    shadeOverrides: [{ type: 'remove_canopy', polygon: clearing }],
+    siteConstraints: {
+      permit_profile: {
+        lot_area_m2: 41806,
+        clearing_area_m2: 1000,
+        clearing_wetland_conflict: true,
+        clearing_stream_conflict: false,
+        clearing_buffer_overlap_m2: 142.4,
+        clearing_wetland_overlap_m2: 142.4,
+        clearing_stream_overlap_m2: 0,
+        panel_buffer_overlap_m2: 18.2,
+        riparian_conflict_geojson: { type: 'FeatureCollection', features: [{ type: 'Feature', properties: { target: 'clearing', area_m2: 142.4 } }] }
+      }
+    }
+  });
+  assert.equal(riparianBlocked.riparianClear, false);
+  assert.equal(riparianBlocked.clearingRiparianOverlapM2, 142.4);
+  assert.equal(riparianBlocked.panelRiparianOverlapM2, 18.2);
+  assert.equal(riparianBlocked.riparianConflictGeoJSON.features.length, 1);
+  assert.equal(riparianBlocked.readinessStatus, 'permit_blocker');
 });
 

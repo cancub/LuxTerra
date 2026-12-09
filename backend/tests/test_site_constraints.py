@@ -201,5 +201,12 @@ def test_site_constraints_endpoint_with_spatial_conflict_and_caching():
         assert p3["exceeds_1ha_threshold"] is False
         assert p3["clearing_wetland_conflict"] is True
         assert p3["clearing_stream_conflict"] is False
+        assert p3["clearing_buffer_overlap_m2"] == p3["clearing_area_m2"]
+        assert p3["clearing_wetland_overlap_m2"] == p3["clearing_area_m2"]
+        assert p3["clearing_stream_overlap_m2"] == 0.0
+        assert p3["panel_buffer_overlap_m2"] > 400.0
+        assert p3["riparian_conflict_geojson"]["type"] == "FeatureCollection"
+        targets = {f["properties"]["target"] for f in p3["riparian_conflict_geojson"]["features"]}
+        assert targets == {"clearing", "panels"}
         assert p3["min_panel_setback_m"] > 30.0
         assert p3["min_clearing_setback_m"] > 30.0

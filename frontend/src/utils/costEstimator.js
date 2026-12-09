@@ -527,6 +527,11 @@ export function computePermitReadiness({
     (hydro?.conflict_targets || []).includes('clearing')
   );
   const riparianClear = !clearingWetlandConflict && !clearingStreamConflict;
+  const clearingRiparianOverlapM2 = Number(backendPermit?.clearing_buffer_overlap_m2) || 0;
+  const clearingWetlandOverlapM2 = Number(backendPermit?.clearing_wetland_overlap_m2) || 0;
+  const clearingStreamOverlapM2 = Number(backendPermit?.clearing_stream_overlap_m2) || 0;
+  const panelRiparianOverlapM2 = Number(backendPermit?.panel_buffer_overlap_m2) || 0;
+  const riparianConflictGeoJSON = backendPermit?.riparian_conflict_geojson || null;
 
   const maxSlopePct = Number(backendPermit?.clearing_max_slope_pct ?? terrain?.clearing_max_slope_pct ?? 0);
   const steepAreaPct = Number(backendPermit?.clearing_steep_area_pct ?? terrain?.clearing_steep_area_pct ?? 0);
@@ -578,6 +583,11 @@ export function computePermitReadiness({
     clearingWetlandConflict,
     clearingStreamConflict,
     riparianClear,
+    clearingRiparianOverlapM2,
+    clearingWetlandOverlapM2,
+    clearingStreamOverlapM2,
+    panelRiparianOverlapM2,
+    riparianConflictGeoJSON,
     maxSlopePct,
     steepAreaPct,
     hasSteepSlopeRisk,

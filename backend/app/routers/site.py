@@ -24,7 +24,8 @@ import numpy as np
 from fastapi import APIRouter, Depends
 from pyproj import Transformer
 from rasterio.features import geometry_mask
-from shapely.geometry import LineString, Polygon, shape
+from shapely.geometry import LineString, Polygon, mapping, shape
+from shapely.ops import transform as shapely_transform, unary_union
 
 from ..dependencies import get_elevation_provider
 from ..interfaces.elevation_source import ElevationProvider
@@ -557,6 +558,70 @@ def _to_valid_polygons(rings: Optional[List[List[List[float]]]]) -> List[Polygon
     return shapes
 
 
+def _resolve_utm_transformers(
+    *geom_lists: Optional[List[Any]],
+    fallback: Tuple[float, float] = (-74.0, 45.8),
+) -> Tuple[Transformer, Transformer]:
+    """Return (wgs84_to_utm, utm_to_wgs84) transformers centered on the first available ring/point."""
+    c_lon, c_lat = fallback
+    for items in geom_lists:
+        if not items:
+            continue
+        for item in items:
+            if isinstance(item, (list, tuple)) and item:
+                if isinstance(item[0], (list, tuple)) and len(item[0]) >= 2:
+                    c_lon, c_lat = float(item[0][0]), float(item[0][1])
+                    break
+                if len(item) >= 2 and isinstance(item[0], (int, float)):
+                    c_lon, c_lat = float(item[0]), float(item[1])
+                    break
+        if (c_lon, c_lat) != fallback:
+            break
+    utm_crs = get_utm_crs_for_lon_lat(c_lon, c_lat)
+    return get_transformer("EPSG:4326", utm_crs), get_transformer(utm_crs, "EPSG:4326")
+
+
+def _buffer_features_utm(
+    features: List[Dict[str, Any]],
+    tr_to_utm: Transformer,
+    buffer_meters: float,
+) -> Optional[Any]:
+    """Project GeoJSON features to UTM, buffer by `buffer_meters`, and return their unary_union."""
+    buffered: List[Any] = []
+    for feat in features:
+        geom_raw = feat.get("geometry") if isinstance(feat, dict) else None
+        if not geom_raw:
+            continue
+        try:
+            geom = shape(geom_raw)
+            if geom.is_empty:
+                continue
+            if not geom.is_valid:
+                geom = geom.buffer(0)
+            utm_geom = shapely_transform(tr_to_utm.transform, geom)
+            if buffer_meters > 0.0:
+                utm_geom = utm_geom.buffer(buffer_meters)
+            if not utm_geom.is_empty:
+                buffered.append(utm_geom)
+        except Exception:
+            continue
+    return unary_union(buffered) if buffered else None
+
+
+def _extract_polygon_parts(geom: Any) -> List[Polygon]:
+    """Extract non-empty Polygon parts from any Shapely geometry."""
+    if geom is None or geom.is_empty:
+        return []
+    if geom.geom_type == "Polygon":
+        return [geom] if geom.area > 0.0 else []
+    if geom.geom_type in ("MultiPolygon", "GeometryCollection"):
+        parts: List[Polygon] = []
+        for sub in geom.geoms:
+            parts.extend(_extract_polygon_parts(sub))
+        return parts
+    return []
+
+
 def _check_feature_conflicts(
     features: List[Dict[str, Any]],
     panel_polygons: Optional[List[List[List[float]]]],
@@ -566,7 +631,7 @@ def _check_feature_conflicts(
 ) -> Tuple[bool, List[str]]:
     """
     Check whether GeoJSON features directly intersect panel polygons, clearing polygons,
-    or trench segments (expanding features by `buffer_meters`, e.g. 15 m bande riveraine).
+    or trench segments in local UTM meters (expanding features by `buffer_meters`, e.g. 15 m bande riveraine).
     """
     if not features:
         return (False, [])
@@ -586,33 +651,23 @@ def _check_feature_conflicts(
     if not panel_shapes and not clearing_shapes and not trench_lines:
         return (False, [])
 
-    # Convert meter buffer to approximate WGS84 degrees at Quebec latitude (~46°N)
-    buf_deg = (buffer_meters / 92000.0) if buffer_meters > 0.0 else 0.0
+    tr_to_utm, _ = _resolve_utm_transformers(panel_polygons, clearing_polygons)
+    buffered_union = _buffer_features_utm(features, tr_to_utm, buffer_meters)
+    if buffered_union is None or buffered_union.is_empty:
+        return (False, [])
 
-    hit_panels = False
-    hit_clearing = False
-    hit_trench = False
-    for feat in features:
-        geom_raw = feat.get("geometry") if isinstance(feat, dict) else None
-        if not geom_raw:
-            continue
-        try:
-            geom = shape(geom_raw)
-            if not geom.is_valid:
-                geom = geom.buffer(0)
-            if buf_deg > 0.0:
-                geom = geom.buffer(buf_deg)
-        except Exception:
-            continue
-
-        if not hit_panels and any(geom.intersects(p) for p in panel_shapes):
-            hit_panels = True
-        if not hit_clearing and any(geom.intersects(c) for c in clearing_shapes):
-            hit_clearing = True
-        if not hit_trench and any(geom.intersects(line) for line in trench_lines):
-            hit_trench = True
-        if hit_panels and hit_clearing and hit_trench:
-            break
+    hit_panels = any(
+        buffered_union.intersects(shapely_transform(tr_to_utm.transform, p))
+        for p in panel_shapes
+    )
+    hit_clearing = any(
+        buffered_union.intersects(shapely_transform(tr_to_utm.transform, c))
+        for c in clearing_shapes
+    )
+    hit_trench = any(
+        buffered_union.intersects(shapely_transform(tr_to_utm.transform, line))
+        for line in trench_lines
+    )
 
     targets: List[str] = []
     if hit_panels:
@@ -622,6 +677,102 @@ def _check_feature_conflicts(
     if hit_trench:
         targets.append("trench")
     return (bool(targets), targets)
+
+
+def _compute_riparian_overlaps(
+    request: SiteConstraintsRequest,
+    wetland_features: List[Dict[str, Any]],
+    stream_features: List[Dict[str, Any]],
+    buffer_meters: float = 15.0,
+) -> Dict[str, Any]:
+    """
+    Compute exact UTM-projected intersections (in m² and WGS84 GeoJSON polygons)
+    between clearing/panel polygons and the 15 m riparian/wetland buffers.
+    """
+    empty_result: Dict[str, Any] = {
+        "clearing_buffer_overlap_m2": 0.0,
+        "clearing_wetland_overlap_m2": 0.0,
+        "clearing_stream_overlap_m2": 0.0,
+        "panel_buffer_overlap_m2": 0.0,
+        "riparian_conflict_geojson": None,
+    }
+    if not wetland_features and not stream_features:
+        return empty_result
+
+    clearing_shapes = _to_valid_polygons(request.clearing_polygons)
+    panel_shapes = _to_valid_polygons(request.panel_polygons)
+    if not clearing_shapes and not panel_shapes:
+        return empty_result
+
+    fallback = (
+        (float(request.home_point[0]), float(request.home_point[1]))
+        if request.home_point and len(request.home_point) >= 2
+        else (-74.0, 45.8)
+    )
+    tr_to_utm, tr_to_wgs = _resolve_utm_transformers(
+        request.clearing_polygons, request.panel_polygons, request.context_polygon, fallback=fallback
+    )
+
+    wetland_buf = _buffer_features_utm(wetland_features, tr_to_utm, buffer_meters) if wetland_features else None
+    stream_buf = _buffer_features_utm(stream_features, tr_to_utm, buffer_meters) if stream_features else None
+    combined_parts = [g for g in (wetland_buf, stream_buf) if g is not None and not g.is_empty]
+    if not combined_parts:
+        return empty_result
+    combined_buf = unary_union(combined_parts)
+
+    clearing_utm = unary_union([shapely_transform(tr_to_utm.transform, c) for c in clearing_shapes]) if clearing_shapes else None
+    panel_utm = unary_union([shapely_transform(tr_to_utm.transform, p) for p in panel_shapes]) if panel_shapes else None
+
+    clearing_wetland_m2 = 0.0
+    clearing_stream_m2 = 0.0
+    clearing_total_m2 = 0.0
+    panel_total_m2 = 0.0
+    conflict_features: List[Dict[str, Any]] = []
+
+    def _emit_overlap_features(overlap_geom: Any, target: str) -> None:
+        for part in _extract_polygon_parts(overlap_geom):
+            area_m2 = float(part.area)
+            if area_m2 < 0.05:
+                continue
+            sources: List[str] = []
+            if wetland_buf is not None and wetland_buf.intersects(part):
+                sources.append("wetland")
+            if stream_buf is not None and stream_buf.intersects(part):
+                sources.append("stream")
+            wgs_poly = shapely_transform(tr_to_wgs.transform, part)
+            conflict_features.append({
+                "type": "Feature",
+                "properties": {
+                    "target": target,
+                    "sources": sources,
+                    "area_m2": round(area_m2, 1),
+                },
+                "geometry": mapping(wgs_poly),
+            })
+
+    if clearing_utm is not None and not clearing_utm.is_empty:
+        if wetland_buf is not None:
+            clearing_wetland_m2 = float(clearing_utm.intersection(wetland_buf).area)
+        if stream_buf is not None:
+            clearing_stream_m2 = float(clearing_utm.intersection(stream_buf).area)
+        clearing_total_geom = clearing_utm.intersection(combined_buf)
+        clearing_total_m2 = float(clearing_total_geom.area)
+        _emit_overlap_features(clearing_total_geom, "clearing")
+
+    if panel_utm is not None and not panel_utm.is_empty:
+        panel_total_geom = panel_utm.intersection(combined_buf)
+        panel_total_m2 = float(panel_total_geom.area)
+        _emit_overlap_features(panel_total_geom, "panels")
+
+    return {
+        "clearing_buffer_overlap_m2": round(clearing_total_m2, 1),
+        "clearing_wetland_overlap_m2": round(clearing_wetland_m2, 1),
+        "clearing_stream_overlap_m2": round(clearing_stream_m2, 1),
+        "panel_buffer_overlap_m2": round(panel_total_m2, 1),
+        "riparian_conflict_geojson": (
+            {"type": "FeatureCollection", "features": conflict_features} if conflict_features else None
+        ),
+    }
 
 
 def _compute_min_lot_setback_m(
@@ -676,6 +827,9 @@ def _build_permit_profile(
         if ring and len(ring) >= 3
     )
     clearing_pct = (clearing_area_m2 / lot_area_m2 * 100.0) if lot_area_m2 > 1.0 else 0.0
+    wetland_features = (wetlands.geojson or {}).get("features") or []
+    stream_features = (hydrography.geojson or {}).get("features") or []
+    overlaps = _compute_riparian_overlaps(request, wetland_features, stream_features, buffer_meters=15.0)
     return ClearingPermitProfile(
         lot_area_m2=round(lot_area_m2, 1),
         clearing_area_m2=round(clearing_area_m2, 1),
@@ -683,6 +837,11 @@ def _build_permit_profile(
         exceeds_1ha_threshold=clearing_area_m2 > 10000.0,
         clearing_wetland_conflict="clearing" in (wetlands.conflict_targets or []),
         clearing_stream_conflict="clearing" in (hydrography.conflict_targets or []),
+        clearing_buffer_overlap_m2=overlaps["clearing_buffer_overlap_m2"],
+        clearing_wetland_overlap_m2=overlaps["clearing_wetland_overlap_m2"],
+        clearing_stream_overlap_m2=overlaps["clearing_stream_overlap_m2"],
+        panel_buffer_overlap_m2=overlaps["panel_buffer_overlap_m2"],
+        riparian_conflict_geojson=overlaps["riparian_conflict_geojson"],
         clearing_max_slope_pct=terrain.clearing_max_slope_pct,
         clearing_steep_area_pct=terrain.clearing_steep_area_pct,
         min_panel_setback_m=_compute_min_lot_setback_m(request.context_polygon, request.panel_polygons),
