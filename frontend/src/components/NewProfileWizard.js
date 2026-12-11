@@ -49,6 +49,8 @@ export class NewProfileWizard {
     this.onStartOverrideDraw = options.onStartOverrideDraw || (() => {});
     this.onStartOverrideWand = options.onStartOverrideWand || (() => {});
     this.onCloseWandAdjuster = options.onCloseWandAdjuster || (() => {});
+    this.onStartPanelDraw = options.onStartPanelDraw || (() => {});
+    this.onGetPanelCount = options.onGetPanelCount || (() => 0);
     this.onSetOverlays = options.onSetOverlays || (() => {});
     this.onRunSimulationAndWait = options.onRunSimulationAndWait || (async () => {});
     this.onSetHomePoint = options.onSetHomePoint || (() => {});
@@ -60,7 +62,7 @@ export class NewProfileWizard {
     this.showToast = options.showToast || (() => {});
 
     this.isActive = false;
-    this.step = 1; // 1..7
+    this.step = 1; // 1..8
     this.subMode = 'cadastre_prompt'; // for step 2: 'cadastre_prompt' | 'manual_draw'
     this.isCheckingCadastre = false;
     this.isBuildingSim = false;
@@ -68,6 +70,7 @@ export class NewProfileWizard {
     this.cadastreData = null;
     this.step4ViewMode = 'potential'; // 'potential' | 'canopy'
     this.step4ShowSwitcher = false;
+    this.step5ViewMode = 'potential'; // 'potential' | 'shadows'
     this.homePinPlaced = false;
     this._pauseOverlayEl = null;
 
@@ -192,7 +195,7 @@ export class NewProfileWizard {
       return;
     }
 
-    if (this.step === 5) {
+    if (this.step === 6) {
       this._spawnSunnyClickWave(e.point);
       const pt = [Number(e.lngLat.lng.toFixed(6)), Number(e.lngLat.lat.toFixed(6))];
       this.onSetHomePoint(pt);
@@ -330,12 +333,33 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep5HomePin() {
+  _enterStep5AddPanels() {
     this.onCloseWandAdjuster();
     if (this.boxDrawer?.isDrawingActive) {
       this.boxDrawer.cancelDrawing({ preserveHistory: false });
     }
     this.step = 5;
+    this.step5ViewMode = 'potential';
+    this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
+    this.render();
+  }
+
+  _setStep5ViewMode(mode) {
+    this.step5ViewMode = mode;
+    if (mode === 'shadows') {
+      this.onSetOverlays({ shadows: true, potential: false, canopy: false, geology: false });
+    } else {
+      this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
+    }
+    this.render();
+  }
+
+  _enterStep6HomePin() {
+    this.onCloseWandAdjuster();
+    if (this.boxDrawer?.isDrawingActive) {
+      this.boxDrawer.cancelDrawing({ preserveHistory: false });
+    }
+    this.step = 6;
     this.homePinPlaced = Boolean(this.onGetHomePoint());
     this.onSetOverlays({ shadows: true, potential: false, canopy: false, geology: false });
     if (!this.homePinPlaced) {
@@ -345,15 +369,15 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep6ZoomView() {
+  _enterStep7ZoomView() {
     this._detachMapClick();
     this._setMapCursor('');
-    this.step = 6;
+    this.step = 7;
     this.render();
   }
 
-  _enterStep7NameSave() {
-    this.step = 7;
+  _enterStep8NameSave() {
+    this.step = 8;
     this.render();
     const input = this.container?.querySelector('.wizard-name-input');
     if (input) {
@@ -444,6 +468,23 @@ export class NewProfileWizard {
         </div>
       `;
     } else if (this.step === 5) {
+      const panelCount = this.onGetPanelCount();
+      bodyHtml = `
+        <div class="wizard-title">Add Solar Panels</div>
+        <div class="wizard-desc">Draw one or more solar panel areas in a sunny spot.${panelCount > 0 ? ` <strong>(${panelCount} placed)</strong>` : ''}</div>
+        <div class="wizard-gif-frame">
+          <img src="/wizard/step5-add-panels.gif" alt="Draw a solar panel area in a sunny spot" />
+        </div>
+        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
+          <button type="button" class="wizard-switch-btn ${this.step5ViewMode === 'potential' ? 'active' : ''}" data-step5-view="potential">Solar Potential</button>
+          <button type="button" class="wizard-switch-btn ${this.step5ViewMode === 'shadows' ? 'active' : ''}" data-step5-view="shadows">Shadows</button>
+        </div>
+        <div class="wizard-actions-col">
+          <button type="button" class="btn btn-sm wizard-btn-draw-panels">${panelCount > 0 ? 'Add Another Panel Area' : 'Draw Panel Area'}</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step5-done">Done →</button>
+        </div>
+      `;
+    } else if (this.step === 6) {
       bodyHtml = `
         <div class="wizard-title">Pin Your House</div>
         <div class="wizard-desc">
@@ -456,10 +497,10 @@ export class NewProfileWizard {
         </div>
         <div class="wizard-actions-row">
           ${this.homePinPlaced ? '<button type="button" class="btn btn-sm wizard-btn-repick-pin">Move Pin</button>' : ''}
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step5-next" ${this.homePinPlaced ? '' : 'disabled'}>Next →</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step6-next" ${this.homePinPlaced ? '' : 'disabled'}>Next →</button>
         </div>
       `;
-    } else if (this.step === 6) {
+    } else if (this.step === 7) {
       bodyHtml = `
         <div class="wizard-title">Frame Your View</div>
         <div class="wizard-desc">Pan and zoom the map to a view that fits this location.</div>
@@ -467,10 +508,10 @@ export class NewProfileWizard {
           <img src="/wizard/step6-zoom-view.gif" alt="Zoom and frame your site view" />
         </div>
         <div class="wizard-actions-row">
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step6-next">Next →</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step7-next">Next →</button>
         </div>
       `;
-    } else if (this.step === 7) {
+    } else if (this.step === 8) {
       const suggested = this.onGetSuggestedName() || '';
       bodyHtml = `
         <div class="wizard-title">Name This Location</div>
@@ -485,7 +526,7 @@ export class NewProfileWizard {
     this.container.innerHTML = `
       <div class="wizard-card-body">
         <div class="wizard-header">
-          <span class="wizard-step-pill">Step ${this.step} of 7</span>
+          <span class="wizard-step-pill">Step ${this.step} of 8</span>
           <button type="button" class="wizard-cancel-btn" title="Cancel new profile">Cancel</button>
         </div>
         ${bodyHtml}
@@ -590,7 +631,34 @@ export class NewProfileWizard {
     if (step4Done) {
       step4Done.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._enterStep5HomePin();
+        this._enterStep5AddPanels();
+      });
+    }
+
+    this.container.querySelectorAll('[data-step5-view]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = btn.getAttribute('data-step5-view');
+        if (mode === 'potential' || mode === 'shadows') {
+          this._setStep5ViewMode(mode);
+        }
+      });
+    });
+
+    const drawPanelsBtn = this.container.querySelector('.wizard-btn-draw-panels');
+    if (drawPanelsBtn) {
+      drawPanelsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const panelCount = this.onGetPanelCount();
+        this.onStartPanelDraw(panelCount > 0);
+      });
+    }
+
+    const step5Done = this.container.querySelector('.wizard-btn-step5-done');
+    if (step5Done) {
+      step5Done.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._enterStep6HomePin();
       });
     }
 
@@ -605,19 +673,19 @@ export class NewProfileWizard {
       });
     }
 
-    const step5Next = this.container.querySelector('.wizard-btn-step5-next');
-    if (step5Next) {
-      step5Next.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._enterStep6ZoomView();
-      });
-    }
-
     const step6Next = this.container.querySelector('.wizard-btn-step6-next');
     if (step6Next) {
       step6Next.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._enterStep7NameSave();
+        this._enterStep7ZoomView();
+      });
+    }
+
+    const step7Next = this.container.querySelector('.wizard-btn-step7-next');
+    if (step7Next) {
+      step7Next.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._enterStep8NameSave();
       });
     }
 

@@ -596,19 +596,32 @@ if (appContainer) {
     );
   }
 
+  function syncPowerCurveVisibility() {
+    const showCurve = hasUserPanelArea();
+    const curveMount = timeScrubber?.getPowerCurveMount?.();
+    if (curveMount) {
+      curveMount.style.display = showCurve ? '' : 'none';
+    }
+    if (energyMetricsMount) {
+      energyMetricsMount.style.display = showCurve ? '' : 'none';
+    }
+  }
+
   const applyCloudCoverUpdate = (cloudCover) => {
     currentCloudCover = cloudCover;
     if (!rawSimulationData) return;
     const effectiveData = applyCloudCoverToSimulation(rawSimulationData, currentCloudCover);
     currentSimulationData = effectiveData;
-    if (effectiveData.layout && hasUserPanelArea()) {
+    const hasPanels = hasUserPanelArea();
+    if (effectiveData.layout && hasPanels) {
       solarPanel3DLayer.setLayout(effectiveData.layout);
     } else {
       solarPanel3DLayer.clear();
     }
+    syncPowerCurveVisibility();
     const scaleFactor = solarDashboard ? (solarDashboard.currentScaleFactor || 1.0) : 1.0;
     if (solarDashboard) {
-      solarDashboard.setSimulationData(effectiveData, scaleFactor);
+      solarDashboard.setSimulationData(hasPanels ? effectiveData : null, scaleFactor);
     }
     timeScrubber.updateTimeseriesInPlace(effectiveData.timeseries, effectiveData.daily_summary);
     const stepIdx = timeScrubber.currentIndex;
@@ -667,6 +680,7 @@ if (appContainer) {
     chartContainer: timeScrubber.getPowerCurveMount(),
     dailyEnergyContainer: dailyEnergyMount
   });
+  syncPowerCurveVisibility();
 
   solarPanel3DLayer.setOnPanelHover((panel, breakdown) => {
     if (panel && breakdown) {
@@ -867,17 +881,19 @@ if (appContainer) {
     };
 
     shadowCanvasLayer.setPatchBounds(data.metadata.patch_bounds_wgs84);
-    if (hasUserPanelArea()) {
+    const hasPanels = hasUserPanelArea();
+    if (hasPanels) {
       solarPanel3DLayer.setLayout(effectiveData.layout);
     } else {
       solarPanel3DLayer.clear();
     }
+    syncPowerCurveVisibility();
     syncLayerAvailability();
     void refreshLayerPreviewThumbnails();
     if (!isSolarPotentialMode) {
       shadowCanvasLayer.setVisible(Boolean(layerOverlays.shadows || layerOverlays.geology || layerOverlays.canopy));
     }
-    solarDashboard.setSimulationData(effectiveData, 1.0);
+    solarDashboard.setSimulationData(hasPanels ? effectiveData : null, 1.0);
     syncMobileKpis();
     syncCostEstimatorContext(effectiveData);
     timeScrubber.setTimeseries(effectiveData.timeseries, effectiveData.daily_summary);
@@ -1249,6 +1265,7 @@ if (appContainer) {
         timeScrubber.setTimeseries([]);
       }
       solarDashboard.setSimulationData(null);
+      syncPowerCurveVisibility();
       syncMobileKpis();
       syncCostEstimatorContext(null);
     }

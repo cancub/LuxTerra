@@ -372,6 +372,49 @@ def make_step4_canopy_loop():
     save_gif(frames, "step4-canopy-loop.gif", duration_ms=95)
 
 
+def make_step5_add_panels():
+    frames = []
+    panel_poly = [(118, 92), (168, 92), (168, 114), (118, 114)]
+    BLUE_PANEL = (56, 189, 248)
+
+    # Draw 4 vertices of panel area over warm solar potential
+    for idx in range(len(panel_poly)):
+        p_prev = panel_poly[idx - 1] if idx > 0 else (92, 74)
+        p_curr = panel_poly[idx]
+        for s in range(4):
+            t = ease(s / 3.0)
+            cx, cy = lerp(p_prev[0], p_curr[0], t), lerp(p_prev[1], p_curr[1], t)
+            img = draw_base_map(zoom=1.08)
+            draw = ImageDraw.Draw(img, "RGBA")
+            draw.polygon(GORE_POLY, fill=(245, 158, 11, 88))
+            draw_dashed_poly(draw, GORE_POLY, AMBER + (200,), width=1, close=True)
+            draw_badge(draw, "Draw Panel Area", accent=BLUE_PANEL)
+            placed = panel_poly[:idx]
+            if placed:
+                if len(placed) >= 2:
+                    draw.line(placed, fill=BLUE_PANEL + (255,), width=2)
+                draw.line([placed[-1], (cx, cy)], fill=WHITE + (220,), width=2)
+                for vx, vy in placed:
+                    draw.ellipse([vx - 3, vy - 3, vx + 3, vy + 3], fill=WHITE + (255,), outline=BLUE_PANEL + (255,), width=2)
+            draw_cursor(draw, cx, cy, clicking=(s == 3))
+            frames.append(img)
+
+    # Render crisp panel rows inside polygon
+    for _ in range(10):
+        img = draw_base_map(zoom=1.08)
+        draw = ImageDraw.Draw(img, "RGBA")
+        draw.polygon(GORE_POLY, fill=(245, 158, 11, 88))
+        draw_dashed_poly(draw, GORE_POLY, AMBER + (200,), width=1, close=True)
+        draw.polygon(panel_poly, fill=(15, 23, 42, 175), outline=BLUE_PANEL + (255,), width=2)
+        for row_y in (97, 105):
+            for col_x in range(122, 162, 10):
+                draw.rectangle([col_x, row_y, col_x + 8, row_y + 5], fill=(226, 232, 240, 235), outline=(51, 65, 85, 220))
+        draw_badge(draw, "Panels Placed", accent=BLUE_PANEL)
+        frames.append(img)
+
+    save_gif(frames, "step5-add-panels.gif", duration_ms=95)
+
+
 def make_step5_home_pin():
     frames = []
     for i in range(24):
@@ -425,5 +468,6 @@ if __name__ == "__main__":
     make_step2_shadow_draw()
     make_step3_geology_loop()
     make_step4_canopy_loop()
+    make_step5_add_panels()
     make_step5_home_pin()
     make_step6_zoom_view()

@@ -581,6 +581,11 @@ export class ShapeToolbar {
       onStartOverrideDraw: (type) => this.startOverrideDrawing(type),
       onStartOverrideWand: (type) => this.startOverrideObjectPick(type),
       onCloseWandAdjuster: () => this.closeWandPreviewAdjuster(),
+      onStartPanelDraw: (append) => this.boxDrawer?.startDrawing?.('polygon', { append: Boolean(append) }),
+      onGetPanelCount: () => {
+        const sel = this.boxDrawer?.getSelection?.();
+        return sel?.polygons?.length || (sel?.polygon ? 1 : 0);
+      },
       onSetOverlays: (overlays) => this.onSetOverlays(overlays),
       onRunSimulationAndWait: () => this.onRunSimulationAndWait(),
       onSetHomePoint: (pt) => this.onSetHomePoint(pt),
@@ -1217,6 +1222,9 @@ export class ShapeToolbar {
         if (this.cardMode !== 'wizard') {
           this.setCardMode('edit');
         }
+      }
+      if (this.cardMode === 'wizard') {
+        this.newProfileWizard?.refresh?.();
       }
     } else {
       this.btnContextToggle.classList.remove('active', 'btn-accent');
