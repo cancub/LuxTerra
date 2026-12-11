@@ -91,6 +91,9 @@ export class NewProfileWizard {
     this.homePinPlaced = false;
 
     this.onSetHomePoint(null);
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.add('wizard-active');
+    }
     this._clearCadastrePreview();
     this._attachMapClick();
     this._setMapCursor('crosshair');
@@ -104,6 +107,9 @@ export class NewProfileWizard {
 
   cleanup() {
     this.isActive = false;
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.remove('wizard-active');
+    }
     this._detachMapClick();
     this._setMapCursor('');
     this._clearCadastrePreview();

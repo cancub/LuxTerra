@@ -3824,6 +3824,12 @@ input:focus, select:focus {
 /* ============================================================
    New Profile Wizard
    ============================================================ */
+body.wizard-active #bottom-dock,
+body.wizard-active #top-right-controls,
+body.wizard-active .cost-estimator-panel {
+  display: none !important;
+}
+
 .shape-wizard-pane {
   display: flex;
   flex-direction: column;
