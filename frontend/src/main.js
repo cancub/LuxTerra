@@ -424,7 +424,7 @@ if (appContainer) {
           || (currentSimulationData.canopy_shade_levels ? currentSimulationData.canopy_shade_levels[metric.mask_index] : null));
 
       let panelShadowBytes = null;
-      if (!showPotential && showShadows && solarPanel3DLayer.isVisible() && currentSimulationData.layout) {
+      if (!showPotential && showShadows && hasUserPanelArea() && solarPanel3DLayer.isVisible() && currentSimulationData.layout) {
         const needed = meta.grid_rows * meta.grid_cols;
         if (!scratchPanelShadowBytes || scratchPanelShadowBytes.length !== needed) {
           scratchPanelShadowBytes = new Uint8Array(needed);
@@ -590,13 +590,21 @@ if (appContainer) {
     });
   }
 
+  function hasUserPanelArea() {
+    return Boolean(
+      currentBbox || currentPolygon || (Array.isArray(currentPolygons) && currentPolygons.length > 0)
+    );
+  }
+
   const applyCloudCoverUpdate = (cloudCover) => {
     currentCloudCover = cloudCover;
     if (!rawSimulationData) return;
     const effectiveData = applyCloudCoverToSimulation(rawSimulationData, currentCloudCover);
     currentSimulationData = effectiveData;
-    if (effectiveData.layout) {
+    if (effectiveData.layout && hasUserPanelArea()) {
       solarPanel3DLayer.setLayout(effectiveData.layout);
+    } else {
+      solarPanel3DLayer.clear();
     }
     const scaleFactor = solarDashboard ? (solarDashboard.currentScaleFactor || 1.0) : 1.0;
     if (solarDashboard) {
@@ -859,7 +867,11 @@ if (appContainer) {
     };
 
     shadowCanvasLayer.setPatchBounds(data.metadata.patch_bounds_wgs84);
-    solarPanel3DLayer.setLayout(effectiveData.layout);
+    if (hasUserPanelArea()) {
+      solarPanel3DLayer.setLayout(effectiveData.layout);
+    } else {
+      solarPanel3DLayer.clear();
+    }
     syncLayerAvailability();
     void refreshLayerPreviewThumbnails();
     if (!isSolarPotentialMode) {
