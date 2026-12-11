@@ -37,6 +37,9 @@ const FRONT_BUFFER_LINE_LAYER_ID = 'luxterra-front-buffer-line';
 const RIPARIAN_CONFLICT_SOURCE_ID = 'luxterra-riparian-conflict-source';
 const RIPARIAN_CONFLICT_FILL_LAYER_ID = 'luxterra-riparian-conflict-fill';
 const RIPARIAN_CONFLICT_LINE_LAYER_ID = 'luxterra-riparian-conflict-line';
+const CADASTRE_LOT_SOURCE_ID = 'luxterra-cadastre-lot-source';
+const CADASTRE_LOT_FILL_LAYER_ID = 'luxterra-cadastre-lot-fill';
+const CADASTRE_LOT_LINE_LAYER_ID = 'luxterra-cadastre-lot-line';
 
 function formatExactM2(val) {
   const n = Number(val) || 0;
@@ -93,6 +96,7 @@ function hashPointsSignature(points) {
 export class CostEstimatorPanel {
   constructor(map, options = {}) {
     this.map = map;
+    this.selectedLocation = null;
     this.showToast = options.showToast || (() => {});
     this.onCostUpdated = options.onCostUpdated || (() => {});
     this.onSiteLayoutChanged = options.onSiteLayoutChanged || (() => {});
@@ -352,6 +356,17 @@ export class CostEstimatorPanel {
       this._lastConstraintsKey = null;
       this._syncHomeMarkerAndTrench();
       this.showToast('Cleared previous Home pin (>2 km from current site). Place a new pin for this lot.', 'info', 4000);
+    }
+  }
+
+  setSelectedLocation(place = null) {
+    this.selectedLocation = place && place.name ? {
+      name: place.name,
+      region: place.region || 'Québec',
+      typeLabel: place.typeLabel || 'Location'
+    } : null;
+    if (this.isOpen) {
+      this.render();
     }
   }
 
@@ -655,6 +670,35 @@ export class CostEstimatorPanel {
             }
           });
         }
+        if (!this.map.getSource(CADASTRE_LOT_SOURCE_ID)) {
+          this.map.addSource(CADASTRE_LOT_SOURCE_ID, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] }
+          });
+        }
+        if (!this.map.getLayer(CADASTRE_LOT_FILL_LAYER_ID)) {
+          this.map.addLayer({
+            id: CADASTRE_LOT_FILL_LAYER_ID,
+            type: 'fill',
+            source: CADASTRE_LOT_SOURCE_ID,
+            paint: {
+              'fill-color': '#d97706',
+              'fill-opacity': 0.06
+            }
+          });
+        }
+        if (!this.map.getLayer(CADASTRE_LOT_LINE_LAYER_ID)) {
+          this.map.addLayer({
+            id: CADASTRE_LOT_LINE_LAYER_ID,
+            type: 'line',
+            source: CADASTRE_LOT_SOURCE_ID,
+            paint: {
+              'line-color': '#d97706',
+              'line-width': 2,
+              'line-dasharray': [4, 2]
+            }
+          });
+        }
         if (!this.map.getSource(RIPARIAN_CONFLICT_SOURCE_ID)) {
           this.map.addSource(RIPARIAN_CONFLICT_SOURCE_ID, {
             type: 'geojson',
@@ -757,6 +801,11 @@ export class CostEstimatorPanel {
     if (rSrc) {
       const conflictGeo = this.isOpen ? this.latestEstimate?.permitReadiness?.riparianConflictGeoJSON : null;
       rSrc.setData(conflictGeo && Array.isArray(conflictGeo.features) ? conflictGeo : empty);
+    }
+    const cSrc = this.map.getSource(CADASTRE_LOT_SOURCE_ID);
+    if (cSrc) {
+      const cadGeo = this.isOpen ? this.siteConstraints?.cadastre?.geojson : null;
+      cSrc.setData(cadGeo && Array.isArray(cadGeo.features) ? cadGeo : empty);
     }
   }
 
@@ -1292,6 +1341,11 @@ export class CostEstimatorPanel {
           <span class="cost-data-pill ${hydro?.direct_conflict ? 'is-warn' : (hydro?.stream_detected ? '' : 'is-ok')}">
             💧 ${escapeHtml(hydroPillText)}
           </span>
+          ${this.siteConstraints?.cadastre?.detected ? `
+            <span class="cost-data-pill is-ok" title="Official MRNF Cadastre du Québec (allégé) parcel detected at site">
+              🏷️ Lot ${escapeHtml(this.siteConstraints.cadastre.lot_number || 'Detected')} · ${Math.round(this.siteConstraints.cadastre.area_m2 || 0).toLocaleString()} m²
+            </span>
+          ` : ''}
           <a class="cost-data-pill cost-infolot-link" href="https://appli.foncier.gouv.qc.ca/Infolot/" target="_blank" rel="noopener noreferrer" title="Verify official Cadastre du Québec lot boundaries & municipal setbacks on MRNF Infolot">
             📐 Cadastre (Infolot ↗)
           </a>
@@ -1600,6 +1654,10 @@ export class CostEstimatorPanel {
       ? `${riparianBreakdownParts.join(' · ')} (highlighted in red on map)`
       : 'Clearing overlaps 15 m riparian/wetland buffer';
 
+    const lotLabel = pr.lotSource === 'cadastre' && pr.lotNumber
+      ? `Cadastre Lot (${pr.lotNumber})`
+      : 'Assumed Lot (Shadow Box)';
+
     return `
       <div class="cost-section cost-permit-section">
         <div class="cost-section-title">
@@ -1608,7 +1666,7 @@ export class CostEstimatorPanel {
         </div>
         <div class="cost-permit-grid">
           <div class="cost-permit-stat">
-            <span>Assumed Lot (Shadow Box)</span>
+            <span>${escapeHtml(lotLabel)}</span>
             <strong>${escapeHtml(lotText)}</strong>
           </div>
           <div class="cost-permit-stat">
@@ -1700,9 +1758,11 @@ export class CostEstimatorPanel {
   <div class="sub">Generated by LuxTerra · ${escapeHtml(today)} · Intended for joint municipal <em>Certificat d'autorisation</em> &amp; solar equipment submission</div>
 
   <table>
+    ${this.selectedLocation ? `<tr><th>Property Address / Location</th><td>${escapeHtml(this.selectedLocation.name)}${this.selectedLocation.region && this.selectedLocation.region !== 'Québec' ? `, ${escapeHtml(this.selectedLocation.region)}` : ''}</td></tr>` : ''}
+    ${pr.lotNumber ? `<tr><th>Official Cadastre Lot (NO_LOT)</th><td><strong>${escapeHtml(pr.lotNumber)}</strong> (MRNF Cadastre du Québec allégé)</td></tr>` : ''}
     <tr><th>System Capacity</th><td>${this.context.panelCount} modules · ${this.context.installedDcKw.toFixed(1)} kWp DC / ${this.context.acCapacityKw.toFixed(1)} kW AC (${escapeHtml(this.context.deploymentMode)})</td></tr>
     <tr><th>Simulated Annual Production</th><td>${est.estimatedAnnualKwh.toLocaleString()} kWh/yr (${est.specificYield.toLocaleString()} kWh/kWp · ${est.yieldSource === 'simulated_12mo' ? '12-Month 3D HRDEM LiDAR' : 'Regional Estimate'})</td></tr>
-    <tr><th>Assumed Lot Area (Shadow Box)</th><td>${pr.lotAreaM2 ? `${pr.lotAreaM2.toLocaleString()} m² (${pr.lotAreaFt2.toLocaleString()} ft² / ${(pr.lotAreaM2 / 10000).toFixed(2)} ha)` : 'Not specified'}</td></tr>
+    <tr><th>${pr.lotSource === 'cadastre' ? 'Cadastral Lot Area' : 'Assumed Lot Area (Shadow Box)'}</th><td>${pr.lotAreaM2 ? `${pr.lotAreaM2.toLocaleString()} m² (${pr.lotAreaFt2.toLocaleString()} ft² / ${(pr.lotAreaM2 / 10000).toFixed(2)} ha)` : 'Not specified'}</td></tr>
     <tr><th>Proposed Clearing (Déboisement)</th><td>${pr.clearingAreaM2.toLocaleString()} m² (${pr.clearingAreaFt2.toLocaleString()} ft²)${pr.lotAreaM2 > 0 ? ` — <strong>${pr.clearingPctOfLot}% of lot</strong>` : ''}</td></tr>
     <tr><th>MRC 1 ha Forestry Engineer Threshold</th><td>${pr.exceeds1HaThreshold ? 'Exceeds 10,000 m² — Licensed forestry engineer (Prescription sylvicole) likely required' : 'Pass — Under 10,000 m² (1 ha); no Prescription sylvicole required'}</td></tr>
     <tr><th>15 m Riparian &amp; Wetland Buffers</th><td>${pr.riparianClear

@@ -512,6 +512,8 @@ export function computePermitReadiness({
       lotAreaM2 = dims.areaM2;
     }
   }
+  const lotNumber = backendPermit?.lot_number || siteConstraints?.cadastre?.lot_number || null;
+  const lotSource = backendPermit?.lot_source || (siteConstraints?.cadastre?.detected ? 'cadastre' : 'shadow_box');
 
   const clearingPctOfLot = lotAreaM2 > 1
     ? Number(((clearingAreaM2 / lotAreaM2) * 100).toFixed(2))
@@ -576,6 +578,8 @@ export function computePermitReadiness({
   return {
     lotAreaM2: Math.round(lotAreaM2),
     lotAreaFt2: Math.round(lotAreaM2 * SQ_FT_PER_M2),
+    lotNumber,
+    lotSource,
     clearingAreaM2: Math.round(clearingAreaM2),
     clearingAreaFt2: Math.round(clearingAreaM2 * SQ_FT_PER_M2),
     clearingPctOfLot,

@@ -187,8 +187,20 @@ class TerrainProfile(BaseModel):
     clearing_steep_area_pct: float = 0.0  # % of clearing pixels exceeding 30% grade (16.7 deg)
 
 
+class CadastreResult(BaseModel):
+    detected: bool = False
+    available: bool = False
+    lot_number: Optional[str] = None
+    area_m2: float = 0.0
+    perimeter_m: float = 0.0
+    geojson: Optional[Dict[str, Any]] = None
+    source: str = "MRNF Cadastre du Québec (allégé)"
+
+
 class ClearingPermitProfile(BaseModel):
     lot_area_m2: float = 0.0
+    lot_number: Optional[str] = None
+    lot_source: str = "shadow_box"
     clearing_area_m2: float = 0.0
     clearing_pct_of_lot: float = 0.0
     exceeds_1ha_threshold: bool = False
@@ -233,4 +245,5 @@ class SiteConstraintsResponse(BaseModel):
     geology_estimate: GeologyZoneEstimate
     terrain: TerrainProfile
     trench: TrenchSummary
+    cadastre: Optional[CadastreResult] = None
     permit_profile: Optional[ClearingPermitProfile] = None

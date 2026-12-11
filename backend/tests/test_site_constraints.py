@@ -139,6 +139,24 @@ def test_site_constraints_endpoint_with_spatial_conflict_and_caching():
                     "properties": {"TYPECE": "Cours d'eau", "PERENNITE": "Permanent"},
                 }],
             }
+        if "cadastre_bd_allegee" in url:
+            return {
+                "type": "FeatureCollection",
+                "features": [{
+                    "type": "Feature",
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[
+                            [-74.2700, 45.7760],
+                            [-74.2660, 45.7760],
+                            [-74.2660, 45.7790],
+                            [-74.2700, 45.7790],
+                            [-74.2700, 45.7760],
+                        ]],
+                    },
+                    "properties": {"NO_LOT": "5 080 051"},
+                }],
+            }
         return {}
 
     wms_mock = AsyncMock(
@@ -195,6 +213,12 @@ def test_site_constraints_endpoint_with_spatial_conflict_and_caching():
         resp3 = client.post("/api/site/constraints", json=permit_payload)
         assert resp3.status_code == 200
         p3 = resp3.json()["permit_profile"]
+        cad3 = resp3.json()["cadastre"]
+        assert cad3["detected"] is True
+        assert cad3["lot_number"] == "5 080 051"
+        assert cad3["area_m2"] > 80000
+        assert p3["lot_number"] == "5 080 051"
+        assert p3["lot_source"] == "cadastre"
         assert p3["lot_area_m2"] > 80000
         assert 400 < p3["clearing_area_m2"] < 900
         assert p3["clearing_pct_of_lot"] < 2.0

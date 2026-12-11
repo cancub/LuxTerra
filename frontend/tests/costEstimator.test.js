@@ -333,8 +333,11 @@ test('Permit Readiness: computes Gore lot ratio, 1ha threshold, front buffer int
     frontEdgeIndex: 0,
     siteConstraints: {
       terrain: { clearing_avg_height_m: 14.0, clearing_max_slope_pct: 12.0, clearing_steep_area_pct: 0.0 },
+      cadastre: { detected: true, available: true, lot_number: '5 080 051', area_m2: 41806 },
       permit_profile: {
         lot_area_m2: 41806,
+        lot_number: '5 080 051',
+        lot_source: 'cadastre',
         clearing_area_m2: 1000,
         clearing_wetland_conflict: false,
         clearing_stream_conflict: false,
@@ -348,6 +351,8 @@ test('Permit Readiness: computes Gore lot ratio, 1ha threshold, front buffer int
   });
 
   assert.equal(okPermit.readinessStatus, 'straightforward');
+  assert.equal(okPermit.lotNumber, '5 080 051');
+  assert.equal(okPermit.lotSource, 'cadastre');
   assert.equal(okPermit.clearingPctOfLot, 2.39);
   assert.equal(okPermit.exceeds1HaThreshold, false);
   assert.equal(okPermit.riparianClear, true);

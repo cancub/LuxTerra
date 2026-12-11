@@ -33,6 +33,7 @@ from ..services.elevation.geo_utils import get_transformer
 
 logger = logging.getLogger(__name__)
 from ..schemas.site import (
+    CadastreResult,
     ClearingPermitProfile,
     EcoforestryResult,
     GeologyZoneEstimate,
@@ -58,6 +59,10 @@ MRNF_GRHQ_URL = (
     "Territoire/GRHQ_HR_REST/MapServer/0/query"
 )
 MRNF_ECOFOR_WMS_URL = "https://geoegl.msp.gouv.qc.ca/ws/mffpecofor.fcgi"
+MRNF_CADASTRE_URL = (
+    "https://services3.arcgis.com/0lL78GhXbg1Po7WO/arcgis/rest/services/"
+    "cadastre_bd_allegee/FeatureServer/0/query"
+)
 
 HTTP_TIMEOUT_SECONDS = 5.0
 GIS_CACHE_TTL_SECONDS = 900.0  # 15 minutes
@@ -810,17 +815,47 @@ def _compute_min_lot_setback_m(
     return round(min_dist, 1) if math.isfinite(min_dist) else None
 
 
+def _extract_cadastre_ring(cadastre: Optional[CadastreResult]) -> Optional[List[List[float]]]:
+    """Extract the primary exterior ring from a CadastreResult GeoJSON FeatureCollection."""
+    if not cadastre or not cadastre.detected or not cadastre.geojson:
+        return None
+    features = cadastre.geojson.get("features") or []
+    for feat in features:
+        geom = feat.get("geometry") if isinstance(feat, dict) else None
+        if not isinstance(geom, dict):
+            continue
+        gtype = geom.get("type")
+        coords = geom.get("coordinates")
+        if gtype == "Polygon" and isinstance(coords, list) and coords and len(coords[0]) >= 3:
+            return coords[0]
+        if gtype == "MultiPolygon" and isinstance(coords, list) and coords and coords[0] and len(coords[0][0]) >= 3:
+            return coords[0][0]
+    return None
+
+
 def _build_permit_profile(
     request: SiteConstraintsRequest,
     wetlands: WetlandCheckResult,
     hydrography: HydrographyCheckResult,
     terrain: TerrainProfile,
+    cadastre: Optional[CadastreResult] = None,
 ) -> ClearingPermitProfile:
-    lot_area_m2 = (
-        calculate_polygon_area_meters(request.context_polygon)
-        if request.context_polygon and len(request.context_polygon) >= 3
-        else 0.0
-    )
+    cadastre_ring = _extract_cadastre_ring(cadastre)
+    if cadastre and cadastre.detected and cadastre.area_m2 > 0:
+        lot_area_m2 = cadastre.area_m2
+        lot_number = cadastre.lot_number
+        lot_source = "cadastre"
+        setback_lot_ring = cadastre_ring or request.context_polygon
+    else:
+        lot_area_m2 = (
+            calculate_polygon_area_meters(request.context_polygon)
+            if request.context_polygon and len(request.context_polygon) >= 3
+            else 0.0
+        )
+        lot_number = None
+        lot_source = "shadow_box"
+        setback_lot_ring = request.context_polygon
+
     clearing_area_m2 = sum(
         calculate_polygon_area_meters(ring)
         for ring in (request.clearing_polygons or [])
@@ -832,6 +867,8 @@ def _build_permit_profile(
     overlaps = _compute_riparian_overlaps(request, wetland_features, stream_features, buffer_meters=15.0)
     return ClearingPermitProfile(
         lot_area_m2=round(lot_area_m2, 1),
+        lot_number=lot_number,
+        lot_source=lot_source,
         clearing_area_m2=round(clearing_area_m2, 1),
         clearing_pct_of_lot=round(clearing_pct, 2),
         exceeds_1ha_threshold=clearing_area_m2 > 10000.0,
@@ -844,8 +881,8 @@ def _build_permit_profile(
         riparian_conflict_geojson=overlaps["riparian_conflict_geojson"],
         clearing_max_slope_pct=terrain.clearing_max_slope_pct,
         clearing_steep_area_pct=terrain.clearing_steep_area_pct,
-        min_panel_setback_m=_compute_min_lot_setback_m(request.context_polygon, request.panel_polygons),
-        min_clearing_setback_m=_compute_min_lot_setback_m(request.context_polygon, request.clearing_polygons),
+        min_panel_setback_m=_compute_min_lot_setback_m(setback_lot_ring, request.panel_polygons),
+        min_clearing_setback_m=_compute_min_lot_setback_m(setback_lot_ring, request.clearing_polygons),
         likely_mature_dbh=terrain.clearing_avg_height_m >= 5.0,
     )
 
@@ -1071,6 +1108,68 @@ async def _query_mrnf_ecoforestry(
         return EcoforestryResult(available=False)
 
 
+async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
+    """Query public MRNF Cadastre du Québec (allégé) FeatureServer for the lot polygon & NO_LOT at (lon, lat)."""
+    try:
+        qlon = round(lon / 0.0002) * 0.0002
+        qlat = round(lat / 0.0002) * 0.0002
+        cache_key = f"cadastre:{qlon:.4f},{qlat:.4f}"
+        hit, data = _cache_get(cache_key)
+        if not hit:
+            data = await _fetch_json_async(
+                MRNF_CADASTRE_URL,
+                {
+                    "geometry": f"{lon},{lat}",
+                    "geometryType": "esriGeometryPoint",
+                    "inSR": "4326",
+                    "spatialRel": "esriSpatialRelIntersects",
+                    "outFields": "NO_LOT",
+                    "outSR": "4326",
+                    "returnGeometry": "true",
+                    "geometryPrecision": "6",
+                    "resultRecordCount": "3",
+                    "f": "geojson",
+                },
+            )
+            _cache_set(cache_key, data)
+
+        features = data.get("features") or []
+        if not features:
+            return CadastreResult(detected=False, available=True)
+
+        first = features[0] if isinstance(features[0], dict) else {}
+        props = first.get("properties") or first.get("attributes") or {}
+        lot_number = str(props.get("NO_LOT") or "").strip() or None
+
+        area_m2 = 0.0
+        perimeter_m = 0.0
+        geom_raw = first.get("geometry")
+        if geom_raw:
+            try:
+                geom = shape(geom_raw)
+                if not geom.is_valid:
+                    geom = geom.buffer(0)
+                tr_to_utm, _ = _resolve_utm_transformers(fallback=(lon, lat))
+                utm_geom = shapely_transform(tr_to_utm.transform, geom)
+                area_m2 = float(utm_geom.area)
+                perimeter_m = float(utm_geom.length)
+            except Exception:
+                area_m2 = 0.0
+                perimeter_m = 0.0
+
+        geojson = {"type": "FeatureCollection", "features": features}
+        return CadastreResult(
+            detected=True,
+            available=True,
+            lot_number=lot_number,
+            area_m2=round(area_m2, 1),
+            perimeter_m=round(perimeter_m, 1),
+            geojson=geojson,
+        )
+    except Exception:
+        return CadastreResult(detected=False, available=False)
+
+
 @router.post("/constraints", response_model=SiteConstraintsResponse)
 async def get_site_constraints(
     request: SiteConstraintsRequest,
@@ -1152,14 +1251,15 @@ async def get_site_constraints(
             )
             return (TerrainProfile(dem_available=False), tr_summary)
 
-    wetlands, hydrography, ecoforestry, (terrain_profile, trench) = await asyncio.gather(
+    wetlands, hydrography, ecoforestry, cadastre, (terrain_profile, trench) = await asyncio.gather(
         _query_wetlands(query_bbox, request.panel_polygons, shared_segs, clearing_polygons=request.clearing_polygons),
         _query_hydrography(query_bbox, request.panel_polygons, shared_segs, clearing_polygons=request.clearing_polygons),
         _query_mrnf_ecoforestry(sample_lon, sample_lat, trench_midpoint=trench_midpoint),
+        _query_cadastre(sample_lon, sample_lat),
         _load_dem_and_trench(),
     )
     geology_estimate = estimate_quebec_geology_and_snow(sample_lon, sample_lat, ecoforestry)
-    permit_profile = _build_permit_profile(request, wetlands, hydrography, terrain_profile)
+    permit_profile = _build_permit_profile(request, wetlands, hydrography, terrain_profile, cadastre=cadastre)
 
     return SiteConstraintsResponse(
         wetlands=wetlands,
@@ -1168,5 +1268,6 @@ async def get_site_constraints(
         geology_estimate=geology_estimate,
         terrain=terrain_profile,
         trench=trench,
+        cadastre=cadastre,
         permit_profile=permit_profile,
     )

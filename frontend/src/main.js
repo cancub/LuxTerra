@@ -1414,6 +1414,7 @@ if (appContainer) {
           duration: 1400,
           essential: true
         });
+        costEstimatorPanel?.setSelectedLocation?.(place);
         recordClientAction('town_search.select', { town: place.name, region: place.region });
       },
       onLocateMe: () => {
