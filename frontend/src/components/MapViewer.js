@@ -35,7 +35,9 @@ export function initMap(containerId = 'map', options = {}) {
           'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
         ],
         tileSize: 256,
-        maxzoom: 19,
+        // Cap source tiles at z=18 so MapLibre overzooms consistent summer Maxar imagery
+        // instead of switching to Esri's shifted z=19 leaf-off ortho layer in Quebec.
+        maxzoom: 18,
         attribution: '&copy; <a href="https://www.esri.com" target="_blank">Esri</a>, Maxar, Earthstar Geographics'
       },
       'esri-labels-roads': {
