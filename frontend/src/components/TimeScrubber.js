@@ -40,9 +40,16 @@ export class TimeScrubber {
     this.element.innerHTML = `
       <div class="scrubber-power-curve-mount" id="scrubber-power-curve-mount" style="width: 100%;"></div>
 
-      <div class="timeline-header" style="display: flex; align-items: center; justify-content: center; gap: 16px; font-size: 0.85rem;">
+      <div class="timeline-header" style="display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px 14px; font-size: 0.85rem;">
         <span class="time-readout" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; color: var(--accent-sun);">12:00</span>
         <div class="playback-inline-mount" id="playback-controls-mount" style="display: inline-flex; align-items: center;"></div>
+        <div class="cloud-indicators cloud-indicators-inline" role="group" aria-label="Cloud cover presets">
+          ${CLOUD_LEVELS.map((lvl) => `
+            <button type="button" class="cloud-indicator-btn" data-cloud-pct="${lvl.pct}" title="${lvl.label} (${lvl.pct}%)" aria-label="${lvl.label} (${lvl.pct}%)">
+              ${lvl.icon}
+            </button>
+          `).join('')}
+        </div>
       </div>
 
       <div class="slider-container" style="position: relative; width: 100%; height: 16px; display: flex; align-items: center;">
@@ -59,27 +66,6 @@ export class TimeScrubber {
         <span>20:00</span>
         <span>24:00</span>
       </div>
-
-      <div class="cloud-cover-control">
-        <div class="cloud-cover-header">
-          <span class="cloud-cover-title">
-            <span class="cloud-active-icon"></span>
-            <span class="cloud-active-label">Clear Sky</span>
-            <span class="cloud-active-pct">0%</span>
-          </span>
-        </div>
-        <div class="cloud-slider-wrap">
-          <div class="cloud-slider-track"></div>
-          <input type="range" class="cloud-slider" min="0" max="100" step="1" value="${Math.round(this.cloudCover * 100)}" aria-label="Cloud cover percentage" />
-        </div>
-        <div class="cloud-indicators" role="group" aria-label="Cloud cover presets">
-          ${CLOUD_LEVELS.map((lvl) => `
-            <button type="button" class="cloud-indicator-btn" data-cloud-pct="${lvl.pct}" title="${lvl.label} (${lvl.pct}%)" aria-label="${lvl.label} (${lvl.pct}%)">
-              ${lvl.icon}
-            </button>
-          `).join('')}
-        </div>
-      </div>
     `;
 
     this.powerCurveMount = this.element.querySelector('.scrubber-power-curve-mount');
@@ -87,20 +73,8 @@ export class TimeScrubber {
     this.timeReadout = this.element.querySelector('.time-readout');
     this.slider = this.element.querySelector('.timeline-slider');
     this.skyTrack = this.element.querySelector('.sky-gradient-track');
-    this.cloudSlider = this.element.querySelector('.cloud-slider');
-    this.cloudActiveIcon = this.element.querySelector('.cloud-active-icon');
-    this.cloudActiveLabel = this.element.querySelector('.cloud-active-label');
-    this.cloudActivePct = this.element.querySelector('.cloud-active-pct');
     this.cloudIndicatorBtns = Array.from(this.element.querySelectorAll('.cloud-indicator-btn'));
 
-    this.cloudSlider.addEventListener('input', (e) => {
-      const pct = parseInt(e.target.value, 10);
-      this.setCloudCover(pct / 100, true, false);
-    });
-    this.cloudSlider.addEventListener('change', (e) => {
-      const pct = parseInt(e.target.value, 10);
-      this.setCloudCover(pct / 100, false, true);
-    });
     this.cloudIndicatorBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         const pct = parseInt(btn.dataset.cloudPct, 10);
