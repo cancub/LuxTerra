@@ -578,7 +578,7 @@ export class ShapeToolbar {
       map: this.map,
       container: this.wizardPane,
       boxDrawer: this.boxDrawer,
-      onStartOverrideDraw: (type) => this.startOverrideDrawing(type),
+      onStartOverrideDraw: (type) => this.startOverrideDraw(type),
       onStartOverrideWand: (type) => this.startOverrideObjectPick(type),
       onCloseWandAdjuster: () => this.closeWandPreviewAdjuster(),
       onStartPanelDraw: (append) => this.boxDrawer?.startDrawing?.('polygon', { append: Boolean(append) }),
