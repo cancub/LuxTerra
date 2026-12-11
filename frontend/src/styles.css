@@ -1877,7 +1877,7 @@ input:focus, select:focus {
 
 .override-view-toggle {
   position: fixed;
-  top: 16px;
+  top: 66px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 1200;
@@ -3826,8 +3826,18 @@ input:focus, select:focus {
    ============================================================ */
 body.wizard-active #bottom-dock,
 body.wizard-active #top-right-controls,
-body.wizard-active .cost-estimator-panel {
+body.wizard-active .cost-estimator-panel,
+body.wizard-active #override-view-toggle {
   display: none !important;
+}
+
+body.wizard-active .draw-tooltip,
+body.wizard-active .wand-preview-bar {
+  top: auto !important;
+  bottom: 24px !important;
+  left: 50% !important;
+  right: auto !important;
+  transform: translateX(-50%) !important;
 }
 
 .shape-wizard-pane {
