@@ -17,14 +17,18 @@ const NOMINATIM_ENDPOINT = 'https://nominatim.openstreetmap.org/search';
 const GEONAMES_CONCISE_CODES = 'CITY,TOWN,VILL,MUN,UNP';
 
 const TYPE_PRIORITY = Object.freeze({
-  CITY: 1,
-  TOWN: 2,
-  MUN: 3,
-  VILL: 4,
-  UNP: 5
+  ADDR: 1,
+  CITY: 2,
+  TOWN: 3,
+  MUN: 4,
+  VILL: 5,
+  ROAD: 6,
+  UNP: 7
 });
 
 const TYPE_LABELS = Object.freeze({
+  ADDR: 'Address',
+  ROAD: 'Street',
   CITY: 'City',
   TOWN: 'Town',
   MUN: 'Municipality',
@@ -33,12 +37,29 @@ const TYPE_LABELS = Object.freeze({
 });
 
 const TYPE_ZOOM = Object.freeze({
+  ADDR: 17,
+  ROAD: 15,
   CITY: 12,
   TOWN: 13,
   MUN: 13,
   VILL: 13.5,
   UNP: 14
 });
+
+const ADDRESS_ROAD_KEYWORDS = /\b(rue|chemin|ch\.?|avenue|ave?\.?|boulevard|boul\.?|rang|route|rte\.?|montee|allee|place|impasse|cote|croissant|terrasse|drive|dr\.?|road|rd\.?|street|st\.?|lane|way)\b/i;
+
+/**
+ * Heuristic to detect whether a query looks like a street address rather than a bare town/city name.
+ * @param {string} query
+ * @returns {boolean}
+ */
+export function isAddressLikeQuery(query) {
+  const norm = normalizeSearchText(query);
+  if (!norm) return false;
+  if (/^\d+\s+\S/.test(norm) || /\b\d+[a-z]?\b/.test(norm)) return true;
+  if (norm.includes(',')) return true;
+  return ADDRESS_ROAD_KEYWORDS.test(norm);
+}
 
 const NOMINATIM_PLACE_TYPES = new Set([
   'city',
@@ -131,7 +152,7 @@ export function parseGeogratisItems(items) {
 }
 
 /**
- * Convert raw Nominatim items into normalized place records, strictly restricted to Quebec.
+ * Convert raw Nominatim items into normalized address or place records, strictly restricted to Quebec.
  * @param {Array} items
  * @returns {Array}
  */
@@ -145,18 +166,53 @@ export function parseNominatimItems(items) {
     if (countryCode && countryCode !== 'ca') continue;
     if (state !== 'quebec') continue;
 
-    const addrestype = String(item?.addresstype || item?.type || '').toLowerCase();
-    if (addrestype && !NOMINATIM_PLACE_TYPES.has(addrestype)) continue;
-
     const lat = Number(item?.lat);
     const lon = Number(item?.lon);
     if (!isQuebecCoordinate(lon, lat)) continue;
 
-    const name = String(item?.name || addr.city || addr.town || addr.village || addr.municipality || '').trim();
+    const addrestype = String(item?.addresstype || item?.type || '').toLowerCase();
+    const locality = addr.city || addr.town || addr.village || addr.municipality || addr.hamlet || '';
+    const county = addr.county || addr.state_district || '';
+
+    // 1) Street address / road match
+    if (addr.road) {
+      const name = addr.house_number ? `${addr.house_number} ${addr.road}`.trim() : String(addr.road).trim();
+      const code = addr.house_number ? 'ADDR' : 'ROAD';
+      const regionParts = [];
+      if (locality) regionParts.push(locality);
+      if (county && normalizeSearchText(county) !== normalizeSearchText(locality)) {
+        regionParts.push(county);
+      }
+      const region = regionParts.length > 0 ? `${regionParts.join(', ')}, QC` : 'Québec';
+      parsed.push({
+        id: `nom:${item.place_id || `${name}:${lat.toFixed(5)},${lon.toFixed(5)}`}`,
+        name,
+        region,
+        code,
+        typeLabel: TYPE_LABELS[code],
+        lat,
+        lon,
+        zoom: TYPE_ZOOM[code]
+      });
+      continue;
+    }
+
+    // 2) City / town / village / municipality
+    if (addrestype && !NOMINATIM_PLACE_TYPES.has(addrestype) && !addr.house_number) continue;
+
+    const fallbackName = String(item?.display_name || '').split(',')[0].trim();
+    const name = String(item?.name || locality || fallbackName || '').trim();
     if (!name) continue;
 
-    const code = addrestype === 'city' ? 'CITY' : addrestype === 'village' ? 'VILL' : addrestype === 'municipality' ? 'MUN' : 'TOWN';
-    const county = addr.county || addr.state_district || '';
+    const code = addr.house_number
+      ? 'ADDR'
+      : addrestype === 'city'
+        ? 'CITY'
+        : addrestype === 'village'
+          ? 'VILL'
+          : addrestype === 'municipality'
+            ? 'MUN'
+            : 'TOWN';
     const region = county ? `${county}, QC` : 'Québec';
 
     parsed.push({
@@ -174,7 +230,7 @@ export function parseNominatimItems(items) {
 }
 
 /**
- * Deduplicate and rank Quebec places against a user query.
+ * Deduplicate and rank Quebec addresses and places against a user query.
  * @param {Array} places
  * @param {string} query
  * @param {number} limit
@@ -183,11 +239,15 @@ export function parseNominatimItems(items) {
 export function rankAndDedupeQuebecPlaces(places, query, limit = 8) {
   const normQuery = normalizeSearchText(query);
   if (!normQuery) return [];
+  const addressMode = isAddressLikeQuery(query);
+  const queryTokens = normQuery.split(/[\s,]+/).filter(Boolean);
 
   const deduped = new Map();
   for (const place of places) {
     if (!place || !place.name || !isQuebecCoordinate(place.lon, place.lat)) continue;
-    const key = `${normalizeSearchText(place.name)}|${place.lat.toFixed(2)}|${place.lon.toFixed(2)}`;
+    const isAddr = place.code === 'ADDR' || place.code === 'ROAD';
+    const coordPrecision = isAddr ? 4 : 2;
+    const key = `${normalizeSearchText(place.name)}|${place.lat.toFixed(coordPrecision)}|${place.lon.toFixed(coordPrecision)}`;
     const existing = deduped.get(key);
     if (!existing) {
       deduped.set(key, place);
@@ -202,13 +262,19 @@ export function rankAndDedupeQuebecPlaces(places, query, limit = 8) {
 
   const scorePlace = (place) => {
     const normName = normalizeSearchText(place.name);
-    let matchScore = 4;
+    const normFull = normalizeSearchText(`${place.name} ${place.region || ''}`);
+    let matchScore = 5;
     if (normName === normQuery) matchScore = 0;
     else if (normName.startsWith(normQuery)) matchScore = 1;
     else if (normName.includes(`-${normQuery}`) || normName.includes(` ${normQuery}`)) matchScore = 2;
     else if (normName.includes(normQuery)) matchScore = 3;
+    else if (queryTokens.length > 1 && queryTokens.every((t) => normFull.includes(t))) matchScore = 4;
 
-    const typeScore = TYPE_PRIORITY[place.code] ?? 99;
+    const basePrio = TYPE_PRIORITY[place.code] ?? 99;
+    // In bare town queries, keep CITY/TOWN ahead of incidental ADDR/ROAD hits
+    const typeScore = !addressMode && (place.code === 'ADDR' || place.code === 'ROAD')
+      ? basePrio + 10
+      : basePrio;
     return [matchScore, typeScore, normName.length, normName];
   };
 
@@ -226,7 +292,7 @@ export function rankAndDedupeQuebecPlaces(places, query, limit = 8) {
 }
 
 /**
- * Search for towns/cities/municipalities in Quebec.
+ * Search for addresses, streets, towns, cities, and municipalities in Quebec.
  * @param {string} query
  * @param {{ signal?: AbortSignal, fetchImpl?: typeof fetch, limit?: number }} options
  * @returns {Promise<Array>}
@@ -240,27 +306,32 @@ export async function searchQuebecTowns(query, options = {}) {
 
   const limit = options.limit ?? 8;
   const signal = options.signal;
+  const addressMode = isAddressLikeQuery(trimmed);
   let results = [];
 
-  try {
-    const geoParams = new URLSearchParams({
-      q: `${trimmed}*`,
-      province: '24',
-      concise: GEONAMES_CONCISE_CODES,
-      num: '25'
-    });
-    const res = await fetchImpl(`${GEONAMES_ENDPOINT}?${geoParams.toString()}`, { signal });
-    if (res.ok) {
-      const data = await res.json();
-      results = parseGeogratisItems(data?.items);
+  if (!addressMode) {
+    try {
+      const geoParams = new URLSearchParams({
+        q: `${trimmed}*`,
+        province: '24',
+        concise: GEONAMES_CONCISE_CODES,
+        num: '25'
+      });
+      const res = await fetchImpl(`${GEONAMES_ENDPOINT}?${geoParams.toString()}`, { signal });
+      if (res.ok) {
+        const data = await res.json();
+        results = parseGeogratisItems(data?.items);
+      }
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
     }
-  } catch (err) {
-    if (err?.name === 'AbortError') throw err;
   }
 
-  // Fallback / supplement via Nominatim strictly bounded & filtered to Quebec when Geogratis has few hits
-  if (results.length < 3) {
+  // Query Nominatim for address/street queries, or when Geogratis has fewer than 3 hits
+  if (addressMode || results.length < 3) {
     try {
+      const hasQuebec = /\b(quebec|qc)\b/i.test(normalizeSearchText(trimmed));
+      const nomQuery = hasQuebec ? trimmed : `${trimmed}, Quebec`;
       const nomParams = new URLSearchParams({
         format: 'jsonv2',
         addressdetails: '1',
@@ -268,7 +339,7 @@ export async function searchQuebecTowns(query, options = {}) {
         viewbox: `${QUEBEC_BOUNDS.minLon},${QUEBEC_BOUNDS.minLat},${QUEBEC_BOUNDS.maxLon},${QUEBEC_BOUNDS.maxLat}`,
         bounded: '1',
         limit: '10',
-        q: `${trimmed}, Quebec`
+        q: nomQuery
       });
       const res = await fetchImpl(`${NOMINATIM_ENDPOINT}?${nomParams.toString()}`, {
         signal,

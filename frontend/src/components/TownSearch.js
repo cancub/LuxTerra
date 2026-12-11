@@ -41,10 +41,10 @@ export class TownSearch {
             type="text"
             id="town-search-input"
             class="town-search-input"
-            placeholder="Search Quebec town..."
+            placeholder="Search Quebec address or town..."
             autocomplete="off"
             spellcheck="false"
-            aria-label="Search for a town in Quebec"
+            aria-label="Search for an address or town in Quebec"
             aria-autocomplete="list"
             aria-controls="town-search-results"
             aria-expanded="false"
@@ -80,7 +80,7 @@ export class TownSearch {
           id="town-search-results"
           class="glass-panel town-search-results hidden"
           role="listbox"
-          aria-label="Quebec town search results"
+          aria-label="Quebec address and town search results"
         ></div>
       </div>
     `;
@@ -313,7 +313,7 @@ export class TownSearch {
     if (hadError) {
       const empty = document.createElement('div');
       empty.className = 'town-search-empty';
-      empty.textContent = 'Unable to search Quebec towns right now.';
+      empty.textContent = 'Unable to search Quebec locations right now.';
       this.resultsEl.appendChild(empty);
       return;
     }
@@ -321,7 +321,7 @@ export class TownSearch {
     if (this.results.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'town-search-empty';
-      empty.textContent = `No Quebec towns found for "${query}"`;
+      empty.textContent = `No Quebec addresses or towns found for "${query}"`;
       this.resultsEl.appendChild(empty);
       return;
     }
@@ -368,7 +368,10 @@ export class TownSearch {
 
   selectResult(place) {
     if (!place) return;
-    this.inputEl.value = place.name;
+    const isStreet = place.code === 'ADDR' || place.code === 'ROAD';
+    this.inputEl.value = isStreet && place.region && place.region !== 'Québec'
+      ? `${place.name}, ${place.region}`
+      : place.name;
     this.clearBtn.classList.remove('hidden');
     this.closeDropdown();
     this.onSelectTown(place);

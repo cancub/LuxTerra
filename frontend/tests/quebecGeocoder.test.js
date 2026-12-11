@@ -5,6 +5,7 @@ import {
   QUEBEC_BOUNDS,
   normalizeSearchText,
   isQuebecCoordinate,
+  isAddressLikeQuery,
   parseGeogratisItems,
   parseNominatimItems,
   rankAndDedupeQuebecPlaces,
@@ -154,4 +155,59 @@ test('searchQuebecTowns enforces province=24 and falls back to Quebec-filtered N
   assert.equal(results.length, 1);
   assert.equal(results[0].name, 'Saint-Sauveur');
   assert.equal(results[0].region, "Les Pays-d'en-Haut, QC");
+});
+
+test('isAddressLikeQuery and searchQuebecTowns support exact street addresses with city', async () => {
+  assert.equal(isAddressLikeQuery('45 Chemin Cambria, Gore'), true);
+  assert.equal(isAddressLikeQuery('1234 Rue Sainte-Catherine Ouest'), true);
+  assert.equal(isAddressLikeQuery('Gore'), false);
+
+  const calls = [];
+  const mockFetch = async (url) => {
+    calls.push(url);
+    return {
+      ok: true,
+      json: async () => [
+        {
+          place_id: 301,
+          lat: '45.7771',
+          lon: '-74.2682',
+          addresstype: 'house',
+          address: {
+            house_number: '45',
+            road: 'Chemin Cambria',
+            municipality: 'Gore',
+            county: 'Argenteuil',
+            state: 'Québec',
+            country_code: 'ca'
+          }
+        },
+        {
+          place_id: 302,
+          lat: '45.7810',
+          lon: '-74.2650',
+          addresstype: 'residential',
+          address: {
+            road: 'Chemin Cambria',
+            municipality: 'Gore',
+            county: 'Argenteuil',
+            state: 'Québec',
+            country_code: 'ca'
+          }
+        }
+      ]
+    };
+  };
+
+  const results = await searchQuebecTowns('45 Chemin Cambria, Gore', { fetchImpl: mockFetch });
+  // Address queries go straight to Nominatim (skip Geogratis)
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].includes('nominatim.openstreetmap.org'));
+  assert.equal(results.length, 2);
+  assert.equal(results[0].name, '45 Chemin Cambria');
+  assert.equal(results[0].typeLabel, 'Address');
+  assert.equal(results[0].region, 'Gore, Argenteuil, QC');
+  assert.equal(results[0].zoom, 17);
+  assert.equal(results[1].name, 'Chemin Cambria');
+  assert.equal(results[1].typeLabel, 'Street');
 });
