@@ -1276,6 +1276,10 @@ if (appContainer) {
   };
 
   boxDrawer.onOverrideModeChange = (active, type) => {
+    if (typeof document !== 'undefined' && document.body?.classList?.contains('wizard-active')) {
+      setOverrideToggleVisible(false, null);
+      return;
+    }
     if (active) {
       overrideSaved3DVisible = solarPanel3DLayer.isVisible();
       overrideSavedShadowsVisible = shadowCanvasLayer.isVisible();
