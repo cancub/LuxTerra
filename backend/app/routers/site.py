@@ -1126,8 +1126,6 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
                     "outFields": "NO_LOT",
                     "outSR": "4326",
                     "returnGeometry": "true",
-                    "geometryPrecision": "6",
-                    "resultRecordCount": "3",
                     "f": "geojson",
                 },
             )
