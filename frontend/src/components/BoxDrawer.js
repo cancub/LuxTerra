@@ -740,7 +740,11 @@ export class BoxDrawer {
     this.map.dragPan.disable();
     this.map.doubleClickZoom.disable();
     this.clearMidpoint();
-    const label = type === 'to_geology' ? 'Mark Geology' : 'Remove Canopy';
+    const label = type === 'to_geology'
+      ? 'Mark Geology'
+      : type === 'shadow_region'
+        ? 'Shadow Region'
+        : 'Remove Canopy';
     const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
     const wandBtn = onSwitchToWand
       ? '<button type="button" class="draw-tooltip-wand" title="Switch to Magic Wand 1-click object select">Wand</button>'
@@ -752,7 +756,7 @@ export class BoxDrawer {
         ? `<span>${label}: tap to place 1st point</span>${wandBtn}<button type="button" class="draw-tooltip-cancel">Cancel</button>`
         : `<span>${label}: click map to place 1st point • Esc to cancel</span>${wandBtn}`
     );
-    if (typeof this.onOverrideModeChange === 'function') {
+    if (typeof this.onOverrideModeChange === 'function' && type !== 'shadow_region') {
       this.onOverrideModeChange(true, type);
     }
     this._pushDrawHistory();

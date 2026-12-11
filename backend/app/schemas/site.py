@@ -194,6 +194,7 @@ class CadastreResult(BaseModel):
     area_m2: float = 0.0
     perimeter_m: float = 0.0
     geojson: Optional[Dict[str, Any]] = None
+    simplified_polygon: Optional[List[List[float]]] = None
     source: str = "MRNF Cadastre du Québec (allégé)"
 
 

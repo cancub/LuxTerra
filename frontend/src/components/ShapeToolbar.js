@@ -18,6 +18,7 @@ import {
   normalizePolygonCoords as normalizePolygon,
 } from '../utils/geometry.js';
 import { captureShapeThumbnail, lookupShapeLocation } from '../utils/shapePreview.js';
+import { NewProfileWizard } from './NewProfileWizard.js';
 import { selectCanopyObject } from '../services/api.js';
 import { logTelemetryEvent, recordClientAction } from '../utils/telemetry.js';
 
@@ -177,6 +178,11 @@ export class ShapeToolbar {
     onRestoreView,
     onOverridesChange,
     getSiteLayoutExtras,
+    onSetOverlays,
+    onRunSimulationAndWait,
+    onSetHomePoint,
+    onGetHomePoint,
+    onGetSuggestedName,
     initialOverrides,
     showToast
   }) {
@@ -191,6 +197,11 @@ export class ShapeToolbar {
     this.onRestoreView = onRestoreView || (() => {});
     this.onOverridesChange = onOverridesChange || (() => {});
     this.getSiteLayoutExtras = getSiteLayoutExtras || (() => null);
+    this.onSetOverlays = onSetOverlays || (() => {});
+    this.onRunSimulationAndWait = onRunSimulationAndWait || (async () => {});
+    this.onSetHomePoint = onSetHomePoint || (() => {});
+    this.onGetHomePoint = onGetHomePoint || (() => null);
+    this.onGetSuggestedName = onGetSuggestedName || (() => '');
     this.showToast = showToast || console.log;
 
     this.savedViews = this.loadSavedViews();
@@ -356,6 +367,9 @@ export class ShapeToolbar {
           <div class="shape-card-pane shape-load-pane" style="display: none;">
             <div class="load-shape-list"></div>
           </div>
+
+          <!-- New Profile Wizard Mode -->
+          <div class="shape-card-pane shape-wizard-pane" style="display: none;"></div>
 
           <!-- New Mode -->
           <div class="shape-card-pane shape-new-pane" style="display: none;">
@@ -555,9 +569,39 @@ export class ShapeToolbar {
     this.shapeCard = this.element.querySelector('.shape-card');
     this.shapeCardContent = this.element.querySelector('.shape-card-content');
     this.loadPane = this.element.querySelector('.shape-load-pane');
+    this.wizardPane = this.element.querySelector('.shape-wizard-pane');
     this.newPane = this.element.querySelector('.shape-new-pane');
     this.settingsPane = this.element.querySelector('.shape-settings-pane');
     this.editPane = this.element.querySelector('.shape-edit-pane');
+
+    this.newProfileWizard = new NewProfileWizard({
+      map: this.map,
+      container: this.wizardPane,
+      boxDrawer: this.boxDrawer,
+      onStartOverrideDraw: (type) => this.startOverrideDrawing(type),
+      onStartOverrideWand: (type) => this.startOverrideObjectPick(type),
+      onCloseWandAdjuster: () => this.closeWandPreviewAdjuster(),
+      onSetOverlays: (overlays) => this.onSetOverlays(overlays),
+      onRunSimulationAndWait: () => this.onRunSimulationAndWait(),
+      onSetHomePoint: (pt) => this.onSetHomePoint(pt),
+      onGetHomePoint: () => this.onGetHomePoint(),
+      onGetOverrideCounts: () => ({
+        geology: this.currentOverrides.filter((o) => o?.type === 'to_geology').length,
+        canopy: this.currentOverrides.filter((o) => o?.type === 'remove_canopy').length
+      }),
+      onGetSuggestedName: () => this.onGetSuggestedName(),
+      onSaveProfile: (name) => {
+        this.isBlankEditSession = false;
+        this.commitNewShapeSave(name || null);
+        this.setCardMode('edit');
+      },
+      onCancel: () => {
+        this.isBlankEditSession = false;
+        this.boxDrawer?.clearSelection?.();
+        this.setCardMode(null);
+      },
+      showToast: this.showToast
+    });
     this.settingsHost = this.element.querySelector('.shape-settings-mount');
     if (this.settingsMount) {
       this.settingsHost.appendChild(this.settingsMount);
@@ -993,6 +1037,9 @@ export class ShapeToolbar {
     if (mode !== 'edit' && this.boxDrawer?.isMoveMode) {
       this.boxDrawer.stopMoveMode();
     }
+    if (mode !== 'wizard' && this.newProfileWizard?.isActive) {
+      this.newProfileWizard.cleanup();
+    }
     if (this.cardMode === mode) return;
 
     if (this.cardTransitionTimer) {
@@ -1005,7 +1052,7 @@ export class ShapeToolbar {
       this.btnLoadShape.classList.toggle('active', mode === 'load');
     }
     if (this.btnNewShape) {
-      this.btnNewShape.classList.toggle('active', mode === 'new');
+      this.btnNewShape.classList.toggle('active', mode === 'new' || mode === 'wizard');
     }
     if (this.settingsBtn) {
       this.settingsBtn.classList.toggle('active', mode === 'settings');
@@ -1013,10 +1060,13 @@ export class ShapeToolbar {
 
     const applyPane = (targetMode) => {
       this.loadPane.style.display = targetMode === 'load' ? 'flex' : 'none';
+      if (this.wizardPane) {
+        this.wizardPane.style.display = targetMode === 'wizard' ? 'flex' : 'none';
+      }
       this.newPane.style.display = targetMode === 'new' ? 'flex' : 'none';
       this.settingsPane.style.display = targetMode === 'settings' ? 'flex' : 'none';
       this.editPane.style.display = targetMode === 'edit' ? 'flex' : 'none';
-      this.shapeCard.classList.remove('mode-load', 'mode-new', 'mode-settings', 'mode-edit');
+      this.shapeCard.classList.remove('mode-load', 'mode-new', 'mode-wizard', 'mode-settings', 'mode-edit');
       if (targetMode) {
         this.shapeCard.classList.add(`mode-${targetMode}`);
       }
@@ -1094,7 +1144,8 @@ export class ShapeToolbar {
     this.onOverridesChange([]);
     this.shapeHistory.reset();
     this.hideSaveNamePopover();
-    this.setCardMode('edit');
+    this.setCardMode('wizard');
+    this.newProfileWizard?.start();
     this.refreshModificationState();
   }
 
@@ -1162,14 +1213,18 @@ export class ShapeToolbar {
         this.btnContextToggle.classList.remove('active', 'btn-accent');
         this.contextLabel.textContent = 'Shadow Box';
       }
-      if (!hadShape || (this.cardMode !== 'load' && this.cardMode !== 'new' && this.cardMode !== 'settings')) {
-        this.setCardMode('edit');
+      if (!hadShape || (this.cardMode !== 'load' && this.cardMode !== 'new' && this.cardMode !== 'settings' && this.cardMode !== 'wizard')) {
+        if (this.cardMode !== 'wizard') {
+          this.setCardMode('edit');
+        }
       }
     } else {
       this.btnContextToggle.classList.remove('active', 'btn-accent');
       this.contextLabel.textContent = 'Shadow Box';
       this.hideSaveNamePopover();
-      if (state.isDrawingActive || this.isBlankEditSession) {
+      if (this.cardMode === 'wizard') {
+        // Stay in wizard mode while user is progressing through steps
+      } else if (state.isDrawingActive || this.isBlankEditSession) {
         this.setCardMode('edit');
       } else if (this.cardMode === 'edit') {
         this.setCardMode(null);
@@ -1277,12 +1332,14 @@ export class ShapeToolbar {
 
   commitNewShapeSave(overrideName = null) {
     const selection = this.boxDrawer.getSelection();
-    if (!selection || (!selection.polygon && !selection.bbox)) return;
+    if (!selection || (!selection.polygon && !selection.bbox && !selection.contextPolygon && !selection.contextBbox)) return;
 
     const camera = this.getCurrentCameraSnapshot();
     const rawName = overrideName !== null ? overrideName : this.saveNameInput.value.trim();
     const name = rawName || `Area at ${camera.center[1].toFixed(3)}°N, ${Math.abs(camera.center[0]).toFixed(3)}°W`;
-    const dims = selection.dimensions || (selection.polygon ? computePolygonDimensions(selection.polygon) : null);
+    const primaryPoly = selection.polygon || selection.contextPolygon || null;
+    const primaryBbox = selection.bbox || selection.contextBbox || null;
+    const dims = selection.dimensions || (primaryPoly ? computePolygonDimensions(primaryPoly) : null);
     const area = dims ? Math.round(dims.areaM2).toLocaleString('en-US') : '0';
     const date = this.dateSelector ? this.dateSelector.getDate() : '2026-06-21';
 
@@ -1321,8 +1378,10 @@ export class ShapeToolbar {
     this.hideSaveNamePopover();
     this.renderSavedList();
     this.refreshModificationState();
-    this.showToast(`Saved shape "${name}"!`, 'info');
-    this.captureAndAttachPreview(newView.id, newView.bbox, newView.polygon);
+    this.showToast(`Saved profile "${name}"!`, 'info');
+    if (primaryBbox) {
+      this.captureAndAttachPreview(newView.id, primaryBbox, primaryPoly);
+    }
   }
 
   saveChangesToActiveShape() {
@@ -1608,6 +1667,7 @@ export class ShapeToolbar {
     this.renderOverrideList();
     this.refreshModificationState();
     this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
+    this.newProfileWizard?.refresh?.();
 
     const thumb = await captureShapeThumbnail(ov.bbox, ov.polygon, 100);
     if (thumb) {
@@ -1835,6 +1895,7 @@ export class ShapeToolbar {
     this.renderOverrideList();
     this.refreshModificationState();
     this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
+    this.newProfileWizard?.refresh?.();
   }
 
   deletePanelArea(index) {

@@ -352,6 +352,15 @@ export class LayerToggle {
     }
   }
 
+  setOverlays(next = {}) {
+    this.overlays = {
+      ...this.overlays,
+      ...next
+    };
+    this.syncOverlayButtonsUI();
+    this.onOverlaysChange({ ...this.overlays });
+  }
+
   toggleOverlay(key) {
     if (!this._isOverlayAvailable(key)) return;
     if (key === 'potential') {

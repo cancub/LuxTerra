@@ -873,14 +873,26 @@ if (appContainer) {
     lastSimulationKey = simKey;
   }
 
+  function getEffectiveSimulationBbox() {
+    if (currentBbox) return currentBbox;
+    if (!currentContextBbox) return null;
+    const [w, s, e, n] = currentContextBbox;
+    const cLon = (w + e) / 2;
+    const cLat = (s + n) / 2;
+    const dLon = Math.min(0.00006, Math.max(0.00001, (e - w) * 0.08));
+    const dLat = Math.min(0.000045, Math.max(0.00001, (n - s) * 0.08));
+    return [cLon - dLon, cLat - dLat, cLon + dLon, cLat + dLat];
+  }
+
   async function triggerSimulation() {
-    if (!currentBbox) return;
+    const effectiveBbox = getEffectiveSimulationBbox();
+    if (!effectiveBbox) return;
 
     const pvConfig = pvConfigPanel.getConfig();
     const date = dateSelector.getDate();
 
     const simKey = JSON.stringify({
-      bbox: normalizeBboxKey(currentBbox),
+      bbox: normalizeBboxKey(effectiveBbox),
       polygon: normalizePolygonKey(currentPolygon),
       polygons: Array.isArray(currentPolygons) ? currentPolygons.map((p) => normalizePolygonKey(p)) : null,
       contextBbox: normalizeBboxKey(currentContextBbox),
@@ -944,10 +956,10 @@ if (appContainer) {
     try {
       const payload = {
         bbox: {
-          min_lon: currentBbox[0],
-          min_lat: currentBbox[1],
-          max_lon: currentBbox[2],
-          max_lat: currentBbox[3]
+          min_lon: effectiveBbox[0],
+          min_lat: effectiveBbox[1],
+          max_lon: effectiveBbox[2],
+          max_lat: effectiveBbox[3]
         },
         context_bbox: currentContextBbox ? {
           min_lon: currentContextBbox[0],
@@ -1174,8 +1186,8 @@ if (appContainer) {
   }
 
   const boxDrawer = new BoxDrawer(map, null, (selection) => {
-    if (selection && selection.bbox) {
-      currentBbox = selection.bbox;
+    if (selection && (selection.bbox || selection.contextBbox)) {
+      currentBbox = selection.bbox || null;
       currentPolygon = selection.polygon || null;
       currentPolygons = selection.polygons || (selection.polygon ? [selection.polygon] : null);
       currentContextBbox = selection.contextBbox || null;
@@ -1185,11 +1197,11 @@ if (appContainer) {
         syncLayerAvailability();
       }
       updateSelectionState({
-        bbox: selection.bbox,
-        polygon: selection.polygon,
+        bbox: selection.bbox || null,
+        polygon: selection.polygon || null,
         polygons: currentPolygons,
-        contextBbox: selection.contextBbox,
-        contextPolygon: selection.contextPolygon,
+        contextBbox: selection.contextBbox || null,
+        contextPolygon: selection.contextPolygon || null,
         shapeType: 'polygon'
       });
       triggerSimulation();
@@ -1267,11 +1279,24 @@ if (appContainer) {
     onOverridesChange: (overrides) => {
       currentOverrides = Array.isArray(overrides) ? overrides : [];
       updateShadeOverridesState(currentOverrides);
-      if (currentBbox) {
+      if (currentBbox || currentContextBbox) {
         triggerSimulation();
       }
     },
     getSiteLayoutExtras: () => costEstimatorPanel?.getPerViewState?.() || null,
+    onSetOverlays: (overlays) => {
+      if (layerToggle && typeof layerToggle.setOverlays === 'function') {
+        layerToggle.setOverlays(overlays);
+      }
+    },
+    onRunSimulationAndWait: async () => {
+      await triggerSimulation();
+    },
+    onSetHomePoint: (pt) => {
+      costEstimatorPanel?.setHomePoint?.(pt);
+    },
+    onGetHomePoint: () => costEstimatorPanel?.homePoint || null,
+    onGetSuggestedName: () => costEstimatorPanel?.selectedLocation?.name || '',
     onRestoreView: (view) => {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];
       updateShadeOverridesState(currentOverrides);
@@ -1297,10 +1322,10 @@ if (appContainer) {
         updateDateState(view.date);
       }
 
-      if (view.polygons || view.polygon || view.bbox) {
+      if (view.polygons || view.polygon || view.bbox || view.contextPolygon || view.contextBbox) {
         boxDrawer.setSelection({
-          bbox: view.bbox,
-          polygon: view.polygon,
+          bbox: view.bbox || null,
+          polygon: view.polygon || null,
           polygons: view.polygons || null,
           contextBbox: view.contextBbox || null,
           contextPolygon: view.contextPolygon || null,

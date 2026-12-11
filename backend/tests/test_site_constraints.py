@@ -217,6 +217,13 @@ def test_site_constraints_endpoint_with_spatial_conflict_and_caching():
         assert cad3["detected"] is True
         assert cad3["lot_number"] == "5 080 051"
         assert cad3["area_m2"] > 80000
+        assert len(cad3["simplified_polygon"]) >= 4
+
+        # Direct point cadastre lookup endpoint for New Profile Wizard
+        cad_resp = client.get("/api/site/cadastre", params={"lon": -74.268, "lat": 45.777})
+        assert cad_resp.status_code == 200
+        assert cad_resp.json()["lot_number"] == "5 080 051"
+        assert len(cad_resp.json()["simplified_polygon"]) >= 4
         assert p3["lot_number"] == "5 080 051"
         assert p3["lot_source"] == "cadastre"
         assert p3["lot_area_m2"] > 80000

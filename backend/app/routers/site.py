@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 import numpy as np
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from pyproj import Transformer
 from rasterio.features import geometry_mask
 from shapely.geometry import LineString, Polygon, mapping, shape
@@ -1143,16 +1143,28 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
 
         area_m2 = 0.0
         perimeter_m = 0.0
+        simplified_polygon: Optional[List[List[float]]] = None
         geom_raw = first.get("geometry")
         if geom_raw:
             try:
                 geom = shape(geom_raw)
                 if not geom.is_valid:
                     geom = geom.buffer(0)
-                tr_to_utm, _ = _resolve_utm_transformers(fallback=(lon, lat))
+                tr_to_utm, tr_to_wgs = _resolve_utm_transformers(fallback=(lon, lat))
                 utm_geom = shapely_transform(tr_to_utm.transform, geom)
                 area_m2 = float(utm_geom.area)
                 perimeter_m = float(utm_geom.length)
+                # Simplify in UTM meters so curved/dense cadastre parcels stay editable as a Shadow Region
+                parts = _extract_polygon_parts(utm_geom)
+                if parts:
+                    largest = max(parts, key=lambda p: p.area)
+                    simp = largest.simplify(1.5, preserve_topology=True)
+                    if len(simp.exterior.coords) > 65:
+                        simp = largest.simplify(4.0, preserve_topology=True)
+                    wgs_simp = shapely_transform(tr_to_wgs.transform, simp)
+                    coords = [[round(float(x), 6), round(float(y), 6)] for x, y in wgs_simp.exterior.coords]
+                    if len(coords) >= 4:
+                        simplified_polygon = coords
             except Exception:
                 area_m2 = 0.0
                 perimeter_m = 0.0
@@ -1165,9 +1177,19 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
             area_m2=round(area_m2, 1),
             perimeter_m=round(perimeter_m, 1),
             geojson=geojson,
+            simplified_polygon=simplified_polygon,
         )
     except Exception:
         return CadastreResult(detected=False, available=False)
+
+
+@router.get("/cadastre", response_model=CadastreResult)
+async def get_site_cadastre(
+    lon: float = Query(..., ge=-80.0, le=-57.0),
+    lat: float = Query(..., ge=44.9, le=63.0),
+) -> CadastreResult:
+    """Look up the official MRNF Cadastre du Québec (allégé) parcel at a single (lon, lat) point."""
+    return await _query_cadastre(lon, lat)
 
 
 @router.post("/constraints", response_model=SiteConstraintsResponse)
