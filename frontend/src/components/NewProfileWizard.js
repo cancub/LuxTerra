@@ -70,6 +70,7 @@ export class NewProfileWizard {
     this.cadastreData = null;
     this.step4ViewMode = 'potential'; // 'potential' | 'canopy'
     this.step4ShowSwitcher = false;
+    this.step3ViewMode = 'canopy'; // 'canopy' | 'satellite'
     this.step5ViewMode = 'potential'; // 'potential' | 'shadows'
     this.homePinPlaced = false;
     this._pauseOverlayEl = null;
@@ -88,6 +89,7 @@ export class NewProfileWizard {
     this.cadastreData = null;
     this.step4ViewMode = 'potential';
     this.step4ShowSwitcher = false;
+    this.step3ViewMode = 'canopy';
     this.homePinPlaced = false;
 
     this.onSetHomePoint(null);
@@ -313,7 +315,18 @@ export class NewProfileWizard {
 
   _enterStep3Geology() {
     this.step = 3;
+    this.step3ViewMode = 'canopy';
     this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
+    this.render();
+  }
+
+  _setStep3ViewMode(mode) {
+    this.step3ViewMode = mode;
+    if (mode === 'satellite') {
+      this.onSetOverlays({ canopy: false, geology: false, shadows: false, potential: false });
+    } else {
+      this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
+    }
     this.render();
   }
 
@@ -443,6 +456,10 @@ export class NewProfileWizard {
         <div class="wizard-desc">Select any canopy that is actually a building or roof.${counts.geology > 0 ? ` <strong>(${counts.geology} marked)</strong>` : ''}</div>
         <div class="wizard-gif-frame">
           <img src="/wizard/step3-geology-loop.gif" alt="Mark buildings with Magic Wand or Shape Builder" />
+        </div>
+        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
+          <button type="button" class="wizard-switch-btn ${this.step3ViewMode === 'canopy' ? 'active' : ''}" data-step3-view="canopy">Canopy</button>
+          <button type="button" class="wizard-switch-btn ${this.step3ViewMode === 'satellite' ? 'active' : ''}" data-step3-view="satellite">Satellite</button>
         </div>
         <div class="wizard-tool-row">
           <button type="button" class="btn btn-sm wizard-btn-geo-wand">Magic Wand</button>
@@ -578,6 +595,16 @@ export class NewProfileWizard {
         this._beginManualShadowDraw();
       });
     }
+
+    this.container.querySelectorAll('[data-step3-view]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = btn.getAttribute('data-step3-view');
+        if (mode === 'canopy' || mode === 'satellite') {
+          this._setStep3ViewMode(mode);
+        }
+      });
+    });
 
     const geoWandBtn = this.container.querySelector('.wizard-btn-geo-wand');
     if (geoWandBtn) {
