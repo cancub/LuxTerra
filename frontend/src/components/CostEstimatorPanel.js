@@ -1292,7 +1292,7 @@ export class CostEstimatorPanel {
           <span class="cost-data-pill ${hydro?.direct_conflict ? 'is-warn' : (hydro?.stream_detected ? '' : 'is-ok')}">
             💧 ${escapeHtml(hydroPillText)}
           </span>
-          <a class="cost-data-pill cost-infolot-link" href="https://appli.mern.gouv.qc.ca/infolot/" target="_blank" rel="noopener noreferrer" title="Verify official Cadastre du Québec lot boundaries & municipal setbacks on MRNF Infolot">
+          <a class="cost-data-pill cost-infolot-link" href="https://appli.foncier.gouv.qc.ca/Infolot/" target="_blank" rel="noopener noreferrer" title="Verify official Cadastre du Québec lot boundaries & municipal setbacks on MRNF Infolot">
             📐 Cadastre (Infolot ↗)
           </a>
         </div>
