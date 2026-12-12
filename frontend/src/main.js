@@ -1325,6 +1325,22 @@ if (appContainer) {
     onRunSimulationAndWait: async () => {
       await triggerSimulation();
     },
+    onSetDate: async (dateStr) => {
+      if (dateSelector && dateStr) {
+        dateSelector.setDate(dateStr, false);
+        updateDateState(dateStr);
+        shapeToolbar?.refreshModificationState();
+        await triggerSimulation();
+      }
+    },
+    onGetCloudCover: () => currentCloudCover,
+    onSetCloudCover: (fraction) => {
+      if (timeScrubber && typeof timeScrubber.setCloudCover === 'function') {
+        timeScrubber.setCloudCover(fraction, true, true);
+      } else {
+        applyCloudCoverUpdate(fraction);
+      }
+    },
     onSetHomePoint: (pt) => {
       costEstimatorPanel?.setHomePoint?.(pt);
     },

@@ -1,14 +1,17 @@
 /**
  * NewProfileWizard Component
- * Enforces a guided, bare-minimum 7-step sequence for creating a new site profile:
+ * Enforces a guided, bare-minimum 8-step sequence for creating a new site profile:
  *   1. Pick a spot on the map (with 40px sunny wave ripple)
  *   2. Shadow region (Cadastre lot dull preview Yes/No, or manual draw) + pause while building shadows & solar potential
- *   3. Mark buildings (geology override via Shape Builder or Magic Wand + slider)
- *   4. Clear canopy (solar potential view + Canopy/Solar Potential switcher)
- *   5. Pin house receiving power
- *   6. Frame camera view
- *   7. Name & save location
+ *   3. Mark buildings (geology override via Shape Builder or Magic Wand + slider, Canopy/Satellite toggle)
+ *   4. Clear canopy (solar potential view + Solstice/Sunny controls + Canopy/Solar Potential switcher)
+ *   5. Add solar panels (draw panel area + Solar Potential/Shadows toggle)
+ *   6. Pin house receiving power
+ *   7. Frame camera view
+ *   8. Name & save location
  */
+
+import { CLOUD_LEVELS, getCloudLevelInfo } from '../utils/cloudModel.js';
 
 const WIZARD_CADASTRE_SOURCE_ID = 'luxterra-wizard-cadastre-preview';
 const WIZARD_CADASTRE_FILL_ID = 'luxterra-wizard-cadastre-preview-fill';
@@ -53,6 +56,10 @@ export class NewProfileWizard {
     this.onGetPanelCount = options.onGetPanelCount || (() => 0);
     this.onSetOverlays = options.onSetOverlays || (() => {});
     this.onRunSimulationAndWait = options.onRunSimulationAndWait || (async () => {});
+    this.onGetDate = options.onGetDate || (() => '2026-06-21');
+    this.onSetDate = options.onSetDate || (async () => {});
+    this.onGetCloudCover = options.onGetCloudCover || (() => 0);
+    this.onSetCloudCover = options.onSetCloudCover || (() => {});
     this.onSetHomePoint = options.onSetHomePoint || (() => {});
     this.onGetHomePoint = options.onGetHomePoint || (() => null);
     this.onGetOverrideCounts = options.onGetOverrideCounts || (() => ({ geology: 0, canopy: 0 }));
@@ -470,11 +477,27 @@ export class NewProfileWizard {
         </div>
       `;
     } else if (this.step === 4) {
+      const activeDate = this.onGetDate();
+      const activeCloud = this.onGetCloudCover();
+      const activeCloudInfo = getCloudLevelInfo(activeCloud);
       bodyHtml = `
         <div class="wizard-title">Clear Canopy</div>
         <div class="wizard-desc">Remove trees to see how clearing boosts solar potential.${counts.canopy > 0 ? ` <strong>(${counts.canopy} cleared)</strong>` : ''}</div>
         <div class="wizard-gif-frame">
           <img src="/wizard/step4-canopy-loop.gif" alt="Remove canopy with Magic Wand or Shape Builder" />
+        </div>
+        <div class="wizard-env-row">
+          <div class="wizard-view-switcher wizard-solstice-switcher" role="group" aria-label="Solstice date">
+            <button type="button" class="wizard-switch-btn ${activeDate === '2026-06-21' ? 'active' : ''}" data-wizard-date="2026-06-21" title="Summer Solstice (Jun 21)">☀ Summer</button>
+            <button type="button" class="wizard-switch-btn ${activeDate === '2026-12-21' ? 'active' : ''}" data-wizard-date="2026-12-21" title="Winter Solstice (Dec 21)">❄ Winter</button>
+          </div>
+          <div class="cloud-indicators wizard-cloud-switcher" role="group" aria-label="Sunny / cloud cover level">
+            ${CLOUD_LEVELS.map((lvl) => `
+              <button type="button" class="cloud-indicator-btn ${lvl.pct === activeCloudInfo.pct ? 'active' : ''}" data-wizard-cloud="${lvl.pct}" title="${lvl.label} (${lvl.pct}%)" aria-label="${lvl.label} (${lvl.pct}%)">
+                ${lvl.icon}
+              </button>
+            `).join('')}
+          </div>
         </div>
         ${this.step4ShowSwitcher ? `
           <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
@@ -650,7 +673,29 @@ export class NewProfileWizard {
       });
     }
 
-    this.container.querySelectorAll('.wizard-switch-btn').forEach((btn) => {
+    this.container.querySelectorAll('[data-wizard-date]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const dateStr = btn.getAttribute('data-wizard-date');
+        if (!dateStr) return;
+        this.render();
+        await this.onSetDate(dateStr);
+        if (this.isActive) this.render();
+      });
+    });
+
+    this.container.querySelectorAll('[data-wizard-cloud]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const pct = parseInt(btn.getAttribute('data-wizard-cloud'), 10);
+        if (Number.isFinite(pct)) {
+          this.onSetCloudCover(pct / 100);
+          this.render();
+        }
+      });
+    });
+
+    this.container.querySelectorAll('.wizard-switch-btn[data-view]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const mode = btn.getAttribute('data-view');

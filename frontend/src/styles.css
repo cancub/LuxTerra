@@ -3961,6 +3961,23 @@ body.wizard-active .wand-preview-bar {
   gap: 2px;
 }
 
+.wizard-env-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wizard-cloud-switcher {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.wizard-cloud-switcher .cloud-indicator-btn {
+  flex: 1;
+}
+
 .wizard-switch-btn {
   flex: 1;
   border: none;

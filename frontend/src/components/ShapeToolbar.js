@@ -180,6 +180,9 @@ export class ShapeToolbar {
     getSiteLayoutExtras,
     onSetOverlays,
     onRunSimulationAndWait,
+    onSetDate,
+    onGetCloudCover,
+    onSetCloudCover,
     onSetHomePoint,
     onGetHomePoint,
     onGetSuggestedName,
@@ -199,6 +202,9 @@ export class ShapeToolbar {
     this.getSiteLayoutExtras = getSiteLayoutExtras || (() => null);
     this.onSetOverlays = onSetOverlays || (() => {});
     this.onRunSimulationAndWait = onRunSimulationAndWait || (async () => {});
+    this.onSetDate = onSetDate || (async () => {});
+    this.onGetCloudCover = onGetCloudCover || (() => 0);
+    this.onSetCloudCover = onSetCloudCover || (() => {});
     this.onSetHomePoint = onSetHomePoint || (() => {});
     this.onGetHomePoint = onGetHomePoint || (() => null);
     this.onGetSuggestedName = onGetSuggestedName || (() => '');
@@ -588,6 +594,10 @@ export class ShapeToolbar {
       },
       onSetOverlays: (overlays) => this.onSetOverlays(overlays),
       onRunSimulationAndWait: () => this.onRunSimulationAndWait(),
+      onGetDate: () => this.dateSelector?.getDate?.() || '2026-06-21',
+      onSetDate: (dateStr) => this.onSetDate(dateStr),
+      onGetCloudCover: () => this.onGetCloudCover(),
+      onSetCloudCover: (fraction) => this.onSetCloudCover(fraction),
       onSetHomePoint: (pt) => this.onSetHomePoint(pt),
       onGetHomePoint: () => this.onGetHomePoint(),
       onGetOverrideCounts: () => ({
