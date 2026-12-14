@@ -1322,6 +1322,11 @@ if (appContainer) {
         layerToggle.setOverlays(overlays);
       }
     },
+    onEnsureSatelliteBase: () => {
+      if (layerToggle && typeof layerToggle.setLayer === 'function') {
+        layerToggle.setLayer('esri');
+      }
+    },
     onRunSimulationAndWait: async () => {
       await triggerSimulation();
     },

@@ -179,6 +179,7 @@ export class ShapeToolbar {
     onOverridesChange,
     getSiteLayoutExtras,
     onSetOverlays,
+    onEnsureSatelliteBase,
     onRunSimulationAndWait,
     onSetDate,
     onGetCloudCover,
@@ -201,6 +202,7 @@ export class ShapeToolbar {
     this.onOverridesChange = onOverridesChange || (() => {});
     this.getSiteLayoutExtras = getSiteLayoutExtras || (() => null);
     this.onSetOverlays = onSetOverlays || (() => {});
+    this.onEnsureSatelliteBase = onEnsureSatelliteBase || (() => {});
     this.onRunSimulationAndWait = onRunSimulationAndWait || (async () => {});
     this.onSetDate = onSetDate || (async () => {});
     this.onGetCloudCover = onGetCloudCover || (() => 0);
@@ -593,6 +595,7 @@ export class ShapeToolbar {
         return sel?.polygons?.length || (sel?.polygon ? 1 : 0);
       },
       onSetOverlays: (overlays) => this.onSetOverlays(overlays),
+      onEnsureSatelliteBase: () => this.onEnsureSatelliteBase(),
       onRunSimulationAndWait: () => this.onRunSimulationAndWait(),
       onGetDate: () => this.dateSelector?.getDate?.() || '2026-06-21',
       onSetDate: (dateStr) => this.onSetDate(dateStr),

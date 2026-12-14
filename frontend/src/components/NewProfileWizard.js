@@ -55,6 +55,7 @@ export class NewProfileWizard {
     this.onStartPanelDraw = options.onStartPanelDraw || (() => {});
     this.onGetPanelCount = options.onGetPanelCount || (() => 0);
     this.onSetOverlays = options.onSetOverlays || (() => {});
+    this.onEnsureSatelliteBase = options.onEnsureSatelliteBase || (() => {});
     this.onRunSimulationAndWait = options.onRunSimulationAndWait || (async () => {});
     this.onGetDate = options.onGetDate || (() => '2026-06-21');
     this.onSetDate = options.onSetDate || (async () => {});
@@ -100,6 +101,7 @@ export class NewProfileWizard {
     this.homePinPlaced = false;
 
     this.onSetHomePoint(null);
+    this.onEnsureSatelliteBase();
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList.add('wizard-active');
     }
