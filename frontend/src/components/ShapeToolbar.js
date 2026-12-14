@@ -587,7 +587,7 @@ export class ShapeToolbar {
       onStartOverrideDraw: (type) => this.startOverrideDraw(type),
       onStartOverrideWand: (type) => this.startOverrideObjectPick(type),
       onCloseWandAdjuster: () => this.closeWandPreviewAdjuster(),
-      onStartPanelDraw: (append) => this.boxDrawer?.startDrawing?.('polygon', { append: Boolean(append) }),
+      onStartPanelDraw: (append) => this.boxDrawer?.startDrawing?.('polygon', { append: Boolean(append), preserveContext: true }),
       onGetPanelCount: () => {
         const sel = this.boxDrawer?.getSelection?.();
         return sel?.polygons?.length || (sel?.polygon ? 1 : 0);

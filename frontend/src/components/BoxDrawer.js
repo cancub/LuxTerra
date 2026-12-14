@@ -593,7 +593,7 @@ export class BoxDrawer {
   }
 
   startDrawing(mode = 'polygon', options = {}) {
-    const { append = false } = options;
+    const { append = false, preserveContext = false } = options;
     if (this.isDrawingActive) {
       const wasSameMode = this.drawMode === mode && this.appendOnDrawFinish === Boolean(append);
       this.stopDrawing({ preserveHistory: !wasSameMode });
@@ -606,6 +606,7 @@ export class BoxDrawer {
     }
 
     this.appendOnDrawFinish = Boolean(append);
+    this.preserveContextOnDrawFinish = Boolean(preserveContext);
 
     this.drawMode = mode;
     this.shapeType = mode;
@@ -1009,11 +1010,14 @@ export class BoxDrawer {
       this.currentPolygons = [...this.currentPolygons, rectData.coordinates];
       this.activePolygonIndex = this.currentPolygons.length - 1;
     } else {
-      this.clearContext(false);
+      if (!this.preserveContextOnDrawFinish) {
+        this.clearContext(false);
+      }
       this.currentPolygons = [rectData.coordinates];
       this.activePolygonIndex = 0;
     }
     this.appendOnDrawFinish = false;
+    this.preserveContextOnDrawFinish = false;
     this.currentPolygon = rectData.coordinates;
     const summaryDims = this._computePolygonsSummary(this.currentPolygons);
     this.currentBbox = summaryDims ? summaryDims.bbox : rectData.bbox;
@@ -1901,11 +1905,14 @@ export class BoxDrawer {
       this.currentPolygons = [...this.currentPolygons, finalPoints];
       this.activePolygonIndex = this.currentPolygons.length - 1;
     } else {
-      this.clearContext(false);
+      if (!this.preserveContextOnDrawFinish) {
+        this.clearContext(false);
+      }
       this.currentPolygons = [finalPoints];
       this.activePolygonIndex = 0;
     }
     this.appendOnDrawFinish = false;
+    this.preserveContextOnDrawFinish = false;
     this.currentPolygon = finalPoints;
     const summaryDims = this._computePolygonsSummary(this.currentPolygons);
     this.currentBbox = summaryDims ? summaryDims.bbox : dims.bbox;
