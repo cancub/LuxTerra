@@ -1696,6 +1696,7 @@ input:focus, select:focus {
 }
 
 .shape-override-row .btn-override-geology,
+.shape-override-row .btn-override-cleared,
 .shape-override-row .btn-override-canopy {
   flex: 1 1 auto;
   min-width: 0;
