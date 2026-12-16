@@ -1904,6 +1904,10 @@ input:focus, select:focus {
   color: #fbbf24;
 }
 
+.override-view-badge.is-cleared {
+  color: #2dd4bf;
+}
+
 .override-view-badge.is-canopy {
   color: #f87171;
 }

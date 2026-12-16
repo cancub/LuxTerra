@@ -70,16 +70,17 @@ export class NewProfileWizard {
     this.showToast = options.showToast || (() => {});
 
     this.isActive = false;
-    this.step = 1; // 1..8
+    this.step = 1; // 1..9
     this.subMode = 'cadastre_prompt'; // for step 2: 'cadastre_prompt' | 'manual_draw'
     this.isCheckingCadastre = false;
     this.isBuildingSim = false;
     this.pickedPoint = null;
     this.cadastreData = null;
-    this.step4ViewMode = 'potential'; // 'potential' | 'canopy'
-    this.step4ShowSwitcher = false;
     this.step3ViewMode = 'canopy'; // 'canopy' | 'satellite'
-    this.step5ViewMode = 'potential'; // 'potential' | 'shadows'
+    this.step4ClearedViewMode = 'canopy'; // 'canopy' | 'satellite'
+    this.step5CanopyViewMode = 'potential'; // 'potential' | 'canopy'
+    this.step5ShowSwitcher = false;
+    this.step6PanelsViewMode = 'potential'; // 'potential' | 'shadows'
     this.homePinPlaced = false;
     this._pauseOverlayEl = null;
 
@@ -95,9 +96,11 @@ export class NewProfileWizard {
     this.isBuildingSim = false;
     this.pickedPoint = null;
     this.cadastreData = null;
-    this.step4ViewMode = 'potential';
-    this.step4ShowSwitcher = false;
     this.step3ViewMode = 'canopy';
+    this.step4ClearedViewMode = 'canopy';
+    this.step5CanopyViewMode = 'potential';
+    this.step5ShowSwitcher = false;
+    this.step6PanelsViewMode = 'potential';
     this.homePinPlaced = false;
 
     this.onSetHomePoint(null);
@@ -212,7 +215,7 @@ export class NewProfileWizard {
       return;
     }
 
-    if (this.step === 6) {
+    if (this.step === 7) {
       this._spawnSunnyClickWave(e.point);
       const pt = [Number(e.lngLat.lng.toFixed(6)), Number(e.lngLat.lat.toFixed(6))];
       this.onSetHomePoint(pt);
@@ -339,20 +342,41 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep4Canopy() {
+  _enterStep4AlreadyCleared() {
     this.onCloseWandAdjuster();
     if (this.boxDrawer?.isDrawingActive) {
       this.boxDrawer.cancelDrawing({ preserveHistory: false });
     }
     this.step = 4;
-    this.step4ViewMode = 'potential';
-    this.step4ShowSwitcher = false;
+    this.step4ClearedViewMode = 'canopy';
+    this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
+    this.render();
+  }
+
+  _setStep4ClearedViewMode(mode) {
+    this.step4ClearedViewMode = mode;
+    if (mode === 'satellite') {
+      this.onSetOverlays({ canopy: false, geology: false, shadows: false, potential: false });
+    } else {
+      this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
+    }
+    this.render();
+  }
+
+  _enterStep5Canopy() {
+    this.onCloseWandAdjuster();
+    if (this.boxDrawer?.isDrawingActive) {
+      this.boxDrawer.cancelDrawing({ preserveHistory: false });
+    }
+    this.step = 5;
+    this.step5CanopyViewMode = 'potential';
+    this.step5ShowSwitcher = false;
     this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
     this.render();
   }
 
-  _setStep4ViewMode(mode) {
-    this.step4ViewMode = mode;
+  _setStep5CanopyViewMode(mode) {
+    this.step5CanopyViewMode = mode;
     if (mode === 'canopy') {
       this.onSetOverlays({ canopy: true, potential: false, shadows: false, geology: false });
     } else {
@@ -361,19 +385,19 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep5AddPanels() {
+  _enterStep6AddPanels() {
     this.onCloseWandAdjuster();
     if (this.boxDrawer?.isDrawingActive) {
       this.boxDrawer.cancelDrawing({ preserveHistory: false });
     }
-    this.step = 5;
-    this.step5ViewMode = 'potential';
+    this.step = 6;
+    this.step6PanelsViewMode = 'potential';
     this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
     this.render();
   }
 
-  _setStep5ViewMode(mode) {
-    this.step5ViewMode = mode;
+  _setStep6PanelsViewMode(mode) {
+    this.step6PanelsViewMode = mode;
     if (mode === 'shadows') {
       this.onSetOverlays({ shadows: true, potential: false, canopy: false, geology: false });
     } else {
@@ -382,12 +406,12 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep6HomePin() {
+  _enterStep7HomePin() {
     this.onCloseWandAdjuster();
     if (this.boxDrawer?.isDrawingActive) {
       this.boxDrawer.cancelDrawing({ preserveHistory: false });
     }
-    this.step = 6;
+    this.step = 7;
     this.homePinPlaced = Boolean(this.onGetHomePoint());
     this.onSetOverlays({ shadows: true, potential: false, canopy: false, geology: false });
     if (!this.homePinPlaced) {
@@ -397,15 +421,15 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep7ZoomView() {
+  _enterStep8ZoomView() {
     this._detachMapClick();
     this._setMapCursor('');
-    this.step = 7;
+    this.step = 8;
     this.render();
   }
 
-  _enterStep8NameSave() {
-    this.step = 8;
+  _enterStep9NameSave() {
+    this.step = 9;
     this.render();
     const input = this.container?.querySelector('.wizard-name-input');
     if (input) {
@@ -479,6 +503,25 @@ export class NewProfileWizard {
         </div>
       `;
     } else if (this.step === 4) {
+      bodyHtml = `
+        <div class="wizard-title">Already Cleared</div>
+        <div class="wizard-desc">Mark trees already cut since the LiDAR scan (excluded from clearing costs &amp; permits).${counts.alreadyCleared > 0 ? ` <strong>(${counts.alreadyCleared} marked)</strong>` : ''}</div>
+        <div class="wizard-gif-frame">
+          <img src="/wizard/step4-already-cleared-loop.gif" alt="Mark already-cleared areas with Magic Wand or Shape Builder" />
+        </div>
+        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
+          <button type="button" class="wizard-switch-btn ${this.step4ClearedViewMode === 'canopy' ? 'active' : ''}" data-step4-cleared-view="canopy">Canopy</button>
+          <button type="button" class="wizard-switch-btn ${this.step4ClearedViewMode === 'satellite' ? 'active' : ''}" data-step4-cleared-view="satellite">Satellite</button>
+        </div>
+        <div class="wizard-tool-row">
+          <button type="button" class="btn btn-sm wizard-btn-cleared-wand">Magic Wand</button>
+          <button type="button" class="btn btn-sm wizard-btn-cleared-shape">Shape Builder</button>
+        </div>
+        <div class="wizard-actions-row">
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step4-cleared-done">Done →</button>
+        </div>
+      `;
+    } else if (this.step === 5) {
       const activeDate = this.onGetDate();
       const activeCloud = this.onGetCloudCover();
       const activeCloudInfo = getCloudLevelInfo(activeCloud);
@@ -501,10 +544,10 @@ export class NewProfileWizard {
             `).join('')}
           </div>
         </div>
-        ${this.step4ShowSwitcher ? `
+        ${this.step5ShowSwitcher ? `
           <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
-            <button type="button" class="wizard-switch-btn ${this.step4ViewMode === 'canopy' ? 'active' : ''}" data-view="canopy">Canopy</button>
-            <button type="button" class="wizard-switch-btn ${this.step4ViewMode === 'potential' ? 'active' : ''}" data-view="potential">Solar Potential</button>
+            <button type="button" class="wizard-switch-btn ${this.step5CanopyViewMode === 'canopy' ? 'active' : ''}" data-view="canopy">Canopy</button>
+            <button type="button" class="wizard-switch-btn ${this.step5CanopyViewMode === 'potential' ? 'active' : ''}" data-view="potential">Solar Potential</button>
           </div>
         ` : ''}
         <div class="wizard-tool-row">
@@ -512,10 +555,10 @@ export class NewProfileWizard {
           <button type="button" class="btn btn-sm wizard-btn-can-shape">Shape Builder</button>
         </div>
         <div class="wizard-actions-row">
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step4-done">Done →</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step5-canopy-done">Done →</button>
         </div>
       `;
-    } else if (this.step === 5) {
+    } else if (this.step === 6) {
       const panelCount = this.onGetPanelCount();
       bodyHtml = `
         <div class="wizard-title">Add Solar Panels</div>
@@ -524,15 +567,15 @@ export class NewProfileWizard {
           <img src="/wizard/step5-add-panels.gif" alt="Draw a solar panel area in a sunny spot" />
         </div>
         <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
-          <button type="button" class="wizard-switch-btn ${this.step5ViewMode === 'potential' ? 'active' : ''}" data-step5-view="potential">Solar Potential</button>
-          <button type="button" class="wizard-switch-btn ${this.step5ViewMode === 'shadows' ? 'active' : ''}" data-step5-view="shadows">Shadows</button>
+          <button type="button" class="wizard-switch-btn ${this.step6PanelsViewMode === 'potential' ? 'active' : ''}" data-step6-view="potential">Solar Potential</button>
+          <button type="button" class="wizard-switch-btn ${this.step6PanelsViewMode === 'shadows' ? 'active' : ''}" data-step6-view="shadows">Shadows</button>
         </div>
         <div class="wizard-actions-col">
           <button type="button" class="btn btn-sm wizard-btn-draw-panels">${panelCount > 0 ? 'Add Another Panel Area' : 'Draw Panel Area'}</button>
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step5-done">Done →</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step6-panels-done">Done →</button>
         </div>
       `;
-    } else if (this.step === 6) {
+    } else if (this.step === 7) {
       bodyHtml = `
         <div class="wizard-title">Pin Your House</div>
         <div class="wizard-desc">
@@ -545,10 +588,10 @@ export class NewProfileWizard {
         </div>
         <div class="wizard-actions-row">
           ${this.homePinPlaced ? '<button type="button" class="btn btn-sm wizard-btn-repick-pin">Move Pin</button>' : ''}
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step6-next" ${this.homePinPlaced ? '' : 'disabled'}>Next →</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step7-next" ${this.homePinPlaced ? '' : 'disabled'}>Next →</button>
         </div>
       `;
-    } else if (this.step === 7) {
+    } else if (this.step === 8) {
       bodyHtml = `
         <div class="wizard-title">Frame Your View</div>
         <div class="wizard-desc">Pan and zoom the map to a view that fits this location.</div>
@@ -556,10 +599,10 @@ export class NewProfileWizard {
           <img src="/wizard/step6-zoom-view.gif" alt="Zoom and frame your site view" />
         </div>
         <div class="wizard-actions-row">
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step7-next">Next →</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step8-next">Next →</button>
         </div>
       `;
-    } else if (this.step === 8) {
+    } else if (this.step === 9) {
       const suggested = this.onGetSuggestedName() || '';
       bodyHtml = `
         <div class="wizard-title">Name This Location</div>
@@ -574,7 +617,7 @@ export class NewProfileWizard {
     this.container.innerHTML = `
       <div class="wizard-card-body">
         <div class="wizard-header">
-          <span class="wizard-step-pill">Step ${this.step} of 8</span>
+          <span class="wizard-step-pill">Step ${this.step} of 9</span>
           <button type="button" class="wizard-cancel-btn" title="Cancel new profile">Cancel</button>
         </div>
         ${bodyHtml}
@@ -651,7 +694,41 @@ export class NewProfileWizard {
     if (step3Done) {
       step3Done.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._enterStep4Canopy();
+        this._enterStep4AlreadyCleared();
+      });
+    }
+
+    this.container.querySelectorAll('[data-step4-cleared-view]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = btn.getAttribute('data-step4-cleared-view');
+        if (mode === 'canopy' || mode === 'satellite') {
+          this._setStep4ClearedViewMode(mode);
+        }
+      });
+    });
+
+    const clearedWandBtn = this.container.querySelector('.wizard-btn-cleared-wand');
+    if (clearedWandBtn) {
+      clearedWandBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onStartOverrideWand('already_cleared');
+      });
+    }
+
+    const clearedShapeBtn = this.container.querySelector('.wizard-btn-cleared-shape');
+    if (clearedShapeBtn) {
+      clearedShapeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.onStartOverrideDraw('already_cleared');
+      });
+    }
+
+    const step4ClearedDone = this.container.querySelector('.wizard-btn-step4-cleared-done');
+    if (step4ClearedDone) {
+      step4ClearedDone.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._enterStep5Canopy();
       });
     }
 
@@ -659,8 +736,8 @@ export class NewProfileWizard {
     if (canWandBtn) {
       canWandBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.step4ShowSwitcher = true;
-        this._setStep4ViewMode('canopy');
+        this.step5ShowSwitcher = true;
+        this._setStep5CanopyViewMode('canopy');
         this.onStartOverrideWand('remove_canopy');
       });
     }
@@ -669,8 +746,8 @@ export class NewProfileWizard {
     if (canShapeBtn) {
       canShapeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.step4ShowSwitcher = true;
-        this._setStep4ViewMode('canopy');
+        this.step5ShowSwitcher = true;
+        this._setStep5CanopyViewMode('canopy');
         this.onStartOverrideDraw('remove_canopy');
       });
     }
@@ -702,25 +779,25 @@ export class NewProfileWizard {
         e.stopPropagation();
         const mode = btn.getAttribute('data-view');
         if (mode === 'canopy' || mode === 'potential') {
-          this._setStep4ViewMode(mode);
+          this._setStep5CanopyViewMode(mode);
         }
       });
     });
 
-    const step4Done = this.container.querySelector('.wizard-btn-step4-done');
-    if (step4Done) {
-      step4Done.addEventListener('click', (e) => {
+    const step5CanopyDone = this.container.querySelector('.wizard-btn-step5-canopy-done');
+    if (step5CanopyDone) {
+      step5CanopyDone.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._enterStep5AddPanels();
+        this._enterStep6AddPanels();
       });
     }
 
-    this.container.querySelectorAll('[data-step5-view]').forEach((btn) => {
+    this.container.querySelectorAll('[data-step6-view]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const mode = btn.getAttribute('data-step5-view');
+        const mode = btn.getAttribute('data-step6-view');
         if (mode === 'potential' || mode === 'shadows') {
-          this._setStep5ViewMode(mode);
+          this._setStep6PanelsViewMode(mode);
         }
       });
     });
@@ -734,11 +811,11 @@ export class NewProfileWizard {
       });
     }
 
-    const step5Done = this.container.querySelector('.wizard-btn-step5-done');
-    if (step5Done) {
-      step5Done.addEventListener('click', (e) => {
+    const step6PanelsDone = this.container.querySelector('.wizard-btn-step6-panels-done');
+    if (step6PanelsDone) {
+      step6PanelsDone.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._enterStep6HomePin();
+        this._enterStep7HomePin();
       });
     }
 
@@ -753,19 +830,19 @@ export class NewProfileWizard {
       });
     }
 
-    const step6Next = this.container.querySelector('.wizard-btn-step6-next');
-    if (step6Next) {
-      step6Next.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._enterStep7ZoomView();
-      });
-    }
-
     const step7Next = this.container.querySelector('.wizard-btn-step7-next');
     if (step7Next) {
       step7Next.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._enterStep8NameSave();
+        this._enterStep8ZoomView();
+      });
+    }
+
+    const step8Next = this.container.querySelector('.wizard-btn-step8-next');
+    if (step8Next) {
+      step8Next.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._enterStep9NameSave();
       });
     }
 

@@ -538,6 +538,22 @@ export class ShapeToolbar {
               </button>
             </div>
             <div class="shape-override-row">
+              <button class="btn btn-sm btn-override-cleared" title="Draw a polygon for trees already cut since the LiDAR scan (removes outdated canopy without adding clearing cost or permits)">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
+                  <polyline points="8.5 12.5 11 15 16 9.5"></polyline>
+                </svg>
+                <span>Already Cleared</span>
+              </button>
+              <button class="btn btn-sm btn-override-wand btn-override-cleared-wand" type="button" title="Magic Wand: click/tap outdated canopy that was already cut since the LiDAR scan">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
+                  <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
+                  <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
+                </svg>
+              </button>
+            </div>
+            <div class="shape-override-row">
               <button class="btn btn-sm btn-override-canopy" title="Draw a polygon to remove canopy elements that are no longer present">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
@@ -605,6 +621,7 @@ export class ShapeToolbar {
       onGetHomePoint: () => this.onGetHomePoint(),
       onGetOverrideCounts: () => ({
         geology: this.currentOverrides.filter((o) => o?.type === 'to_geology').length,
+        alreadyCleared: this.currentOverrides.filter((o) => o?.type === 'already_cleared').length,
         canopy: this.currentOverrides.filter((o) => o?.type === 'remove_canopy').length
       }),
       onGetSuggestedName: () => this.onGetSuggestedName(),
@@ -635,8 +652,10 @@ export class ShapeToolbar {
     this.btnContextToggle = this.element.querySelector('.btn-context-toggle');
     this.contextLabel = this.element.querySelector('.context-label');
     this.btnOverrideGeology = this.element.querySelector('.btn-override-geology');
+    this.btnOverrideCleared = this.element.querySelector('.btn-override-cleared');
     this.btnOverrideCanopy = this.element.querySelector('.btn-override-canopy');
     this.btnOverrideGeologyWand = this.element.querySelector('.btn-override-geology-wand');
+    this.btnOverrideClearedWand = this.element.querySelector('.btn-override-cleared-wand');
     this.btnOverrideCanopyWand = this.element.querySelector('.btn-override-canopy-wand');
     this.overrideList = this.element.querySelector('.override-list');
     this.btnHistoryBack = this.element.querySelector('.btn-history-back');
@@ -959,6 +978,13 @@ export class ShapeToolbar {
         this.startOverrideDraw('to_geology');
       });
     }
+    if (this.btnOverrideCleared) {
+      this.btnOverrideCleared.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.collapseMobileEdit();
+        this.startOverrideDraw('already_cleared');
+      });
+    }
     if (this.btnOverrideCanopy) {
       this.btnOverrideCanopy.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -971,6 +997,13 @@ export class ShapeToolbar {
         e.stopPropagation();
         this.collapseMobileEdit();
         this.startOverrideObjectPick('to_geology');
+      });
+    }
+    if (this.btnOverrideClearedWand) {
+      this.btnOverrideClearedWand.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.collapseMobileEdit();
+        this.startOverrideObjectPick('already_cleared');
       });
     }
     if (this.btnOverrideCanopyWand) {
@@ -1671,13 +1704,19 @@ export class ShapeToolbar {
 
   _clearOverrideButtonStates() {
     this.btnOverrideGeology?.classList.remove('active', 'btn-accent');
+    this.btnOverrideCleared?.classList.remove('active', 'btn-accent');
     this.btnOverrideCanopy?.classList.remove('active', 'btn-accent');
     this.btnOverrideGeologyWand?.classList.remove('active', 'btn-accent');
+    this.btnOverrideClearedWand?.classList.remove('active', 'btn-accent');
     this.btnOverrideCanopyWand?.classList.remove('active', 'btn-accent');
   }
 
   async _appendOverrideAndCaptureThumb(ov) {
-    const actionLabel = ov.type === 'to_geology' ? 'Geology' : 'Removed';
+    const actionLabel = ov.type === 'to_geology'
+      ? 'Geology'
+      : ov.type === 'already_cleared'
+        ? 'Already Cleared'
+        : 'Removed';
     const newOverride = {
       ...ov,
       label: actionLabel,
@@ -1716,6 +1755,8 @@ export class ShapeToolbar {
     this._clearOverrideButtonStates();
     if (started && type === 'to_geology') {
       this.btnOverrideGeology?.classList.add('active', 'btn-accent');
+    } else if (started && type === 'already_cleared') {
+      this.btnOverrideCleared?.classList.add('active', 'btn-accent');
     } else if (started && type === 'remove_canopy') {
       this.btnOverrideCanopy?.classList.add('active', 'btn-accent');
     }
@@ -1752,6 +1793,8 @@ export class ShapeToolbar {
     this._clearOverrideButtonStates();
     if (started && type === 'to_geology') {
       this.btnOverrideGeologyWand?.classList.add('active', 'btn-accent');
+    } else if (started && type === 'already_cleared') {
+      this.btnOverrideClearedWand?.classList.add('active', 'btn-accent');
     } else if (started && type === 'remove_canopy') {
       this.btnOverrideCanopyWand?.classList.add('active', 'btn-accent');
     }
@@ -1780,7 +1823,11 @@ export class ShapeToolbar {
 
     const bar = document.createElement('div');
     bar.className = 'glass-panel wand-preview-bar';
-    const typeLabel = type === 'to_geology' ? 'Geology' : 'Remove Canopy';
+    const typeLabel = type === 'to_geology'
+      ? 'Geology'
+      : type === 'already_cleared'
+        ? 'Already Cleared'
+        : 'Remove Canopy';
     bar.innerHTML = `
       <div class="wand-preview-header">
         <span class="wand-preview-title">${typeLabel} Preview</span>
@@ -2016,7 +2063,11 @@ export class ShapeToolbar {
       const item = document.createElement('div');
       item.className = 'override-item';
 
-      const title = ov.type === 'to_geology' ? 'Geology' : 'Removed';
+      const title = ov.type === 'to_geology'
+        ? 'Geology'
+        : ov.type === 'already_cleared'
+          ? 'Already Cleared'
+          : 'Removed';
 
       item.innerHTML = `
         <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove modification">

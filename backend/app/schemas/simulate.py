@@ -13,9 +13,9 @@ from ..services.elevation.geo_utils import calculate_bbox_area_meters, calculate
 
 
 class ShadeOverride(BaseModel):
-    """Spatial override (polygon or legacy circle) to reclassify canopy as opaque geology or clear canopy."""
-    type: Literal["to_geology", "remove_canopy"] = Field(
-        ..., description="Override action: 'to_geology' or 'remove_canopy'"
+    """Spatial override (polygon or legacy circle) to reclassify canopy as opaque geology, pre-cleared land, or new tree clearing."""
+    type: Literal["to_geology", "already_cleared", "remove_canopy"] = Field(
+        ..., description="Override action: 'to_geology', 'already_cleared', or 'remove_canopy'"
     )
     polygon: Optional[List[List[float]]] = Field(
         default=None, description="Override polygon vertices [[lon, lat], ...] in WGS84"

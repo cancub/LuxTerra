@@ -207,7 +207,7 @@ function validateShadeOverrides(list) {
   return list
     .filter((item) => {
       if (!item || typeof item !== 'object') return false;
-      if (item.type !== 'to_geology' && item.type !== 'remove_canopy') return false;
+      if (item.type !== 'to_geology' && item.type !== 'already_cleared' && item.type !== 'remove_canopy') return false;
       if (Array.isArray(item.polygon) && item.polygon.length >= 3) {
         return item.polygon.every(
           (pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]))

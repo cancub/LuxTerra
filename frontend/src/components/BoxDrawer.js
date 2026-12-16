@@ -339,6 +339,7 @@ export class BoxDrawer {
               'match',
               ['get', 'overrideType'],
               'to_geology', 'rgba(245, 158, 11, 0.22)',
+              'already_cleared', 'rgba(20, 184, 166, 0.20)',
               'remove_canopy', 'rgba(239, 68, 68, 0.20)',
               'rgba(56, 189, 248, 0.2)'
             ]
@@ -356,6 +357,7 @@ export class BoxDrawer {
               'match',
               ['get', 'overrideType'],
               'to_geology', '#f59e0b',
+              'already_cleared', '#14b8a6',
               'remove_canopy', '#ef4444',
               '#38bdf8'
             ]
@@ -378,7 +380,8 @@ export class BoxDrawer {
             'fill-color': [
               'match',
               ['get', 'overrideType'],
-              'to_geology', 'rgba(239, 68, 68, 0.12)',
+              'to_geology', 'rgba(245, 158, 11, 0.14)',
+              'already_cleared', 'rgba(20, 184, 166, 0.16)',
               'remove_canopy', 'rgba(239, 68, 68, 0.12)',
               'rgba(56, 189, 248, 0.18)'
             ]
@@ -395,7 +398,8 @@ export class BoxDrawer {
             'line-color': [
               'match',
               ['get', 'overrideType'],
-              'to_geology', '#ef4444',
+              'to_geology', '#f59e0b',
+              'already_cleared', '#14b8a6',
               'remove_canopy', '#ef4444',
               '#38bdf8'
             ]
@@ -420,6 +424,7 @@ export class BoxDrawer {
               'match',
               ['get', 'overrideType'],
               'to_geology', '#f59e0b',
+              'already_cleared', '#14b8a6',
               'remove_canopy', '#ef4444',
               '#38bdf8'
             ]
@@ -743,9 +748,11 @@ export class BoxDrawer {
     this.clearMidpoint();
     const label = type === 'to_geology'
       ? 'Mark Geology'
-      : type === 'shadow_region'
-        ? 'Shadow Region'
-        : 'Remove Canopy';
+      : type === 'already_cleared'
+        ? 'Already Cleared'
+        : type === 'shadow_region'
+          ? 'Shadow Region'
+          : 'Remove Canopy';
     const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
     const wandBtn = onSwitchToWand
       ? '<button type="button" class="draw-tooltip-wand" title="Switch to Magic Wand 1-click object select">Wand</button>'
@@ -818,7 +825,11 @@ export class BoxDrawer {
     this.map.getCanvas().style.cursor = 'crosshair';
     this.map.doubleClickZoom.disable();
     this.clearMidpoint();
-    const label = type === 'to_geology' ? 'Mark Geology' : 'Remove Canopy';
+    const label = type === 'to_geology'
+      ? 'Mark Geology'
+      : type === 'already_cleared'
+        ? 'Already Cleared'
+        : 'Remove Canopy';
     const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
     this.showTooltip(
       0,

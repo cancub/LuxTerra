@@ -305,6 +305,72 @@ def make_step3_geology_loop():
     save_gif(frames, "step3-geology-loop.gif", duration_ms=95)
 
 
+def make_step4_already_cleared_loop():
+    frames = []
+    TEAL = (20, 184, 166)
+    yard_poly = [(122, 48), (182, 52), (186, 94), (118, 92)]
+    house_poly = [(140, 64), (165, 64), (165, 84), (140, 84)]
+
+    # Part 1: Magic Wand + Slider marking outdated yard canopy around house (0..21)
+    for i in range(22):
+        img = draw_base_map(zoom=1.08)
+        draw = ImageDraw.Draw(img, "RGBA")
+        draw.polygon(GORE_POLY, fill=CANOPY_GREEN + (50,))
+        draw.polygon(house_poly, fill=SLATE_GEO + (185,), outline=WHITE + (200,), width=1)
+        draw_badge(draw, "1/2 Magic Wand + Slider", accent=TEAL)
+
+        if i < 5:
+            t = ease(i / 4.0)
+            cx, cy = lerp(44, 134, t), lerp(30, 74, t)
+            draw_cursor(draw, cx, cy, clicking=(i == 4))
+        else:
+            st = ease((i - 5) / 10.0)
+            grow = lerp(-8, 4, st)
+            sel = [(122 - grow, 48 - grow), (182 + grow, 52 - grow), (186 + grow, 94 + grow), (118 - grow, 92 + grow)]
+            draw.polygon(sel, fill=TEAL + (105,), outline=WHITE + (235,), width=2)
+            draw.polygon(house_poly, fill=SLATE_GEO + (210,), outline=WHITE + (220,), width=1)
+            draw.rounded_rectangle([70, 134, 230, 156], radius=8, fill=(255, 255, 255, 238), outline=(203, 213, 225, 255))
+            draw.line([(86, 145), (214, 145)], fill=(203, 213, 225, 255), width=3)
+            kx = lerp(104, 190, st)
+            draw.line([(86, 145), (kx, 145)], fill=TEAL + (255,), width=3)
+            draw.ellipse([kx - 5, 140, kx + 5, 150], fill=TEAL + (255,), outline=WHITE + (255,), width=1)
+            draw_cursor(draw, kx, 145, clicking=(5 <= i <= 15))
+        frames.append(img)
+
+    # Part 2: Shape Builder drawing pre-cleared yard polygon (22..43)
+    for idx in range(len(yard_poly)):
+        p_prev = yard_poly[idx - 1] if idx > 0 else (96, 36)
+        p_curr = yard_poly[idx]
+        for s in range(4):
+            t = ease(s / 3.0)
+            cx, cy = lerp(p_prev[0], p_curr[0], t), lerp(p_prev[1], p_curr[1], t)
+            img = draw_base_map(zoom=1.08)
+            draw = ImageDraw.Draw(img, "RGBA")
+            draw.polygon(GORE_POLY, fill=CANOPY_GREEN + (50,))
+            draw.polygon(house_poly, fill=SLATE_GEO + (185,), outline=WHITE + (200,), width=1)
+            draw_badge(draw, "2/2 Shape Builder", accent=TEAL)
+            placed = yard_poly[:idx]
+            if placed:
+                if len(placed) >= 2:
+                    draw.line(placed, fill=TEAL + (255,), width=2)
+                draw.line([placed[-1], (cx, cy)], fill=WHITE + (220,), width=2)
+                for vx, vy in placed:
+                    draw.ellipse([vx - 3, vy - 3, vx + 3, vy + 3], fill=WHITE + (255,), outline=TEAL + (255,), width=2)
+            draw_cursor(draw, cx, cy, clicking=(s == 3))
+            frames.append(img)
+
+    for _ in range(7):
+        img = draw_base_map(zoom=1.08)
+        draw = ImageDraw.Draw(img, "RGBA")
+        draw.polygon(GORE_POLY, fill=CANOPY_GREEN + (50,))
+        draw.polygon(yard_poly, fill=TEAL + (115,), outline=WHITE + (235,), width=2)
+        draw.polygon(house_poly, fill=SLATE_GEO + (210,), outline=WHITE + (220,), width=1)
+        draw_badge(draw, "Already Cleared ($0)", accent=TEAL)
+        frames.append(img)
+
+    save_gif(frames, "step4-already-cleared-loop.gif", duration_ms=95)
+
+
 def make_step4_canopy_loop():
     frames = []
     clear_poly = [(112, 88), (164, 92), (160, 124), (108, 120)]
@@ -467,6 +533,7 @@ if __name__ == "__main__":
     make_step1_spot()
     make_step2_shadow_draw()
     make_step3_geology_loop()
+    make_step4_already_cleared_loop()
     make_step4_canopy_loop()
     make_step5_add_panels()
     make_step5_home_pin()

@@ -139,7 +139,7 @@ def _apply_shade_overrides(
         dsm_sub = dsm[r0:r1, c0:c1]
         if ov.type == "to_geology":
             dtm_sub[mask] = np.maximum(dtm_sub[mask], dsm_sub[mask])
-        elif ov.type == "remove_canopy":
+        elif ov.type in ("remove_canopy", "already_cleared"):
             dsm_sub[mask] = dtm_sub[mask]
 
         if chm is not None:

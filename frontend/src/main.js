@@ -1189,8 +1189,13 @@ if (appContainer) {
     if (visible) {
       const badge = el.querySelector('.override-view-badge');
       if (badge) {
-        badge.textContent = overrideType === 'to_geology' ? 'Mark Geology' : 'Remove Canopy';
+        badge.textContent = overrideType === 'to_geology'
+          ? 'Mark Geology'
+          : overrideType === 'already_cleared'
+            ? 'Already Cleared'
+            : 'Remove Canopy';
         badge.classList.toggle('is-geology', overrideType === 'to_geology');
+        badge.classList.toggle('is-cleared', overrideType === 'already_cleared');
         badge.classList.toggle('is-canopy', overrideType === 'remove_canopy');
       }
       el.style.display = 'flex';
