@@ -82,6 +82,12 @@ if (appContainer) {
           <div class="command-divider"></div>
           <div id="shape-toolbar-primary-mount"></div>
           <div class="command-divider"></div>
+          <button id="mobile-search-toggle-btn" class="command-nav-btn command-icon-btn mobile-search-toggle-btn" type="button" title="Search Quebec address or town" aria-label="Search">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+          </button>
           <button id="cost-estimator-btn" class="command-nav-btn command-icon-btn" title="System Cost Estimator (Québec CAD)" aria-label="System Cost Estimator">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
               <line x1="12" y1="1" x2="12" y2="23"></line>
@@ -593,6 +599,13 @@ if (appContainer) {
   const mobileKpiDaily = document.getElementById('mobile-kpi-daily');
   const mobileDatePillBtn = document.getElementById('mobile-date-pill-btn');
   const mobileDockExpandBtn = document.getElementById('mobile-dock-expand-btn');
+  const mobileDockHeader = document.getElementById('mobile-dock-header');
+  if (mobileDockHeader && bottomDock) {
+    mobileDockHeader.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      bottomDock.classList.toggle('mobile-expanded');
+    });
+  }
 
   const syncMobileKpis = () => {
     if (!solarDashboard) return;
@@ -1290,8 +1303,31 @@ if (appContainer) {
     });
   }
 
+  const mobileSearchToggleBtn = document.getElementById('mobile-search-toggle-btn');
+  const townSearchMountEl = document.getElementById('town-search-mount');
+  if (mobileSearchToggleBtn && townSearchMountEl) {
+    mobileSearchToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const open = document.body.classList.toggle('mobile-search-open');
+      mobileSearchToggleBtn.classList.toggle('active', open);
+      if (open) {
+        townSearchMountEl.querySelector('input')?.focus?.();
+      }
+    });
+    document.addEventListener('pointerdown', (e) => {
+      if (!document.body.classList.contains('mobile-search-open')) return;
+      if (!townSearchMountEl.contains(e.target) && !mobileSearchToggleBtn.contains(e.target)) {
+        document.body.classList.remove('mobile-search-open');
+        mobileSearchToggleBtn.classList.remove('active');
+      }
+    });
+  }
+
   const boxDrawer = new BoxDrawer(map, null, (selection) => {
     if (selection && (selection.bbox || selection.contextBbox)) {
+      document.body.classList.add('has-active-shape');
+      document.body.classList.remove('mobile-search-open');
+      mobileSearchToggleBtn?.classList.remove('active');
       currentBbox = selection.bbox || null;
       currentPolygon = selection.polygon || null;
       currentPolygons = selection.polygons || (selection.polygon ? [selection.polygon] : null);
@@ -1327,6 +1363,7 @@ if (appContainer) {
       currentContextBbox = null;
       currentContextPolygon = null;
       lastSimulationKey = null;
+      document.body.classList.remove('has-active-shape');
       updateSelectionState(null);
       shadowCanvasLayer.clear();
       solarPanel3DLayer.clear();
