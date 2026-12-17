@@ -1,7 +1,16 @@
 /**
  * PlaybackEngine Component
- * High-performance 60 FPS requestAnimationFrame playback loop with 5 min/s and 15 min/s speed presets.
+ * High-performance 60 FPS requestAnimationFrame playback loop with continuous 15 min/s - 1 h/s speed slider.
  */
+
+export const MIN_SPEED_MIN_PER_SEC = 15;
+export const MAX_SPEED_MIN_PER_SEC = 60;
+
+export function formatPlaybackSpeed(minPerSec) {
+  const val = Math.round(Math.max(MIN_SPEED_MIN_PER_SEC, Math.min(MAX_SPEED_MIN_PER_SEC, Number(minPerSec) || MIN_SPEED_MIN_PER_SEC)));
+  if (val >= 60) return '1 h/s';
+  return `${val} min/s`;
+}
 
 export class PlaybackEngine {
   constructor(container, onStep = () => {}) {
@@ -10,13 +19,14 @@ export class PlaybackEngine {
 
     this.isPlaying = false;
     this.hasSimulation = false;
-    this.speedPreset = 15; // 15 or 30 min/s
+    this.speedPreset = MIN_SPEED_MIN_PER_SEC; // continuous 15..60 min/s
     this.stepMinutes = 1;
     this.totalSteps = 1440;
     this.currentStep = 0;
     this.fractionalStep = 0;
     this.lastFrameTime = 0;
     this.rafId = null;
+    this.isSliding = false;
 
     this.render();
   }
@@ -26,18 +36,29 @@ export class PlaybackEngine {
     this.element.className = 'playback-controls';
     this.element.style.display = 'inline-flex';
     this.element.style.alignItems = 'center';
-    this.element.style.height = '28px';
+    this.element.style.height = '30px';
     this.element.style.boxSizing = 'border-box';
     this.element.style.padding = '0';
-    this.element.style.gap = '6px';
+    this.element.style.gap = '8px';
 
     this.element.innerHTML = `
-      <div class="speed-toggle-group" style="display: inline-flex; gap: 3px; align-items: center; height: 28px;">
-        <button class="glaze-nav-btn speed-btn ${this.speedPreset === 15 ? 'active' : ''}" data-speed="15" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">15 min/s</button>
-        <button class="glaze-nav-btn speed-btn ${this.speedPreset === 30 ? 'active' : ''}" data-speed="30" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">30 min/s</button>
+      <div class="speed-slider-box" title="Playback speed (15 min/s – 1 h/s)">
+        <div class="speed-slider-pill" style="display: none;">15 min/s</div>
+        <div class="speed-slider-track-bg">
+          <div class="speed-slider-fill"></div>
+        </div>
+        <input
+          type="range"
+          class="speed-slider"
+          min="${MIN_SPEED_MIN_PER_SEC}"
+          max="${MAX_SPEED_MIN_PER_SEC}"
+          step="0.5"
+          value="${this.speedPreset}"
+          aria-label="Playback speed"
+        />
       </div>
 
-      <button class="btn btn-sm btn-play" title="Play/Pause Simulation" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">
+      <button class="btn btn-sm btn-play" title="Play/Pause Simulation" style="height: 30px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">
         <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
           <polygon points="5 3 19 12 5 21 5 3"></polygon>
         </svg>
@@ -51,22 +72,61 @@ export class PlaybackEngine {
     this.playBtn = this.element.querySelector('.btn-play');
     this.iconPlay = this.element.querySelector('.icon-play');
     this.iconPause = this.element.querySelector('.icon-pause');
-    this.speedBtns = this.element.querySelectorAll('.speed-btn');
+    this.speedBox = this.element.querySelector('.speed-slider-box');
+    this.speedSlider = this.element.querySelector('.speed-slider');
+    this.speedFill = this.element.querySelector('.speed-slider-fill');
+    this.speedPill = this.element.querySelector('.speed-slider-pill');
 
     this.playBtn.addEventListener('click', () => this.togglePlay());
 
-    this.speedBtns.forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const clickedSpeed = parseInt(e.currentTarget.dataset.speed, 10);
-        const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
-        const speed = (isMobile && e.currentTarget.classList.contains('active'))
-          ? (clickedSpeed === 15 ? 30 : 15)
-          : clickedSpeed;
-        this.setSpeed(speed);
-      });
-    });
+    const showPill = () => {
+      this.isSliding = true;
+      this.syncSpeedUI();
+    };
+    const hidePill = () => {
+      if (!this.isSliding) return;
+      this.isSliding = false;
+      this.syncSpeedUI();
+    };
 
+    if (this.speedSlider) {
+      this.speedSlider.addEventListener('pointerdown', showPill);
+      this.speedSlider.addEventListener('mousedown', showPill);
+      this.speedSlider.addEventListener('touchstart', showPill, { passive: true });
+
+      this.speedSlider.addEventListener('input', (e) => {
+        this.isSliding = true;
+        this.setSpeed(parseFloat(e.target.value));
+      });
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pointerup', hidePill);
+      window.addEventListener('pointercancel', hidePill);
+      window.addEventListener('mouseup', hidePill);
+      window.addEventListener('touchend', hidePill);
+    }
+
+    this.syncSpeedUI();
     this.container.appendChild(this.element);
+  }
+
+  syncSpeedUI() {
+    const pct = ((this.speedPreset - MIN_SPEED_MIN_PER_SEC) / (MAX_SPEED_MIN_PER_SEC - MIN_SPEED_MIN_PER_SEC)) * 100;
+    const clampedPct = Math.max(0, Math.min(100, pct));
+
+    if (this.speedFill) {
+      this.speedFill.style.width = `${clampedPct.toFixed(1)}%`;
+    }
+    if (this.speedSlider) {
+      this.speedSlider.value = String(this.speedPreset);
+    }
+    if (this.speedPill) {
+      this.speedPill.textContent = formatPlaybackSpeed(this.speedPreset);
+      // Keep pill centered above the thumb within [10px .. width-10px]
+      this.speedPill.style.left = `calc(10px + (100% - 20px) * ${(clampedPct / 100).toFixed(4)})`;
+      this.speedPill.style.display = this.isSliding ? 'inline-flex' : 'none';
+    }
   }
 
   setSimulationContext(totalSteps, stepMinutes = 1) {
@@ -142,13 +202,8 @@ export class PlaybackEngine {
   }
 
   setSpeed(speed) {
-    this.speedPreset = speed;
-    this.speedBtns.forEach(btn => {
-      if (parseInt(btn.dataset.speed, 10) === speed) {
-        btn.classList.add('active');
-      } else {
-        btn.classList.remove('active');
-      }
-    });
+    const clamped = Math.max(MIN_SPEED_MIN_PER_SEC, Math.min(MAX_SPEED_MIN_PER_SEC, Number(speed) || MIN_SPEED_MIN_PER_SEC));
+    this.speedPreset = clamped;
+    this.syncSpeedUI();
   }
 }

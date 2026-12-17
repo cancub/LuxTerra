@@ -5,6 +5,15 @@ import {
   interpolatePowerColor,
   computePowerTrackGradient
 } from '../src/components/TimeScrubber.js';
+import { formatPlaybackSpeed } from '../src/components/PlaybackEngine.js';
+
+test('formatPlaybackSpeed formats continuous 15..60 min/s range cleanly', () => {
+  assert.equal(formatPlaybackSpeed(10), '15 min/s');
+  assert.equal(formatPlaybackSpeed(15), '15 min/s');
+  assert.equal(formatPlaybackSpeed(32.4), '32 min/s');
+  assert.equal(formatPlaybackSpeed(60), '1 h/s');
+  assert.equal(formatPlaybackSpeed(90), '1 h/s');
+});
 
 test('interpolatePowerColor maps 0 -> white and 1 -> dark orange', () => {
   assert.equal(interpolatePowerColor(0), 'rgb(255, 255, 255)');
