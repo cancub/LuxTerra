@@ -4396,6 +4396,32 @@ body.wizard-active .wand-preview-bar {
   background: rgba(15, 23, 42, 0.02);
 }
 
+.shadow-border-remove-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(234, 88, 12, 0.35);
+  background: rgba(255, 247, 237, 0.92);
+}
+
+.shadow-border-confirm-text {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.shadow-border-confirm-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.shadow-border-confirm-actions .btn {
+  flex: 1 1 auto;
+}
+
 .override-item-title {
   display: flex;
   flex-direction: column;

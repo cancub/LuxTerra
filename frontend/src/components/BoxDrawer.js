@@ -2846,16 +2846,21 @@ export class BoxDrawer {
     });
   }
 
-  startMoveMode() {
-    if (!this.currentPolygon && !this.currentBbox) return false;
+  startMoveMode({ contextOnly = false } = {}) {
+    if (contextOnly) {
+      if (!this.currentContextPolygon && !this.currentContextBbox) return false;
+    } else if (!this.currentPolygon && !this.currentBbox) {
+      return false;
+    }
     if (this.isDrawingActive) {
       this.cancelDrawing();
     }
     this.clearMidpoint();
     this.isMoveMode = true;
+    this.moveContextOnly = Boolean(contextOnly);
     this.map.dragPan.disable();
     this.map.getCanvas().style.cursor = 'grab';
-    this.onMoveModeChange?.(true);
+    this.onMoveModeChange?.(true, { contextOnly: this.moveContextOnly });
     return true;
   }
 
@@ -2864,22 +2869,47 @@ export class BoxDrawer {
       this._cancelShapeMove();
     }
     const wasActive = this.isMoveMode;
+    const wasContextOnly = Boolean(this.moveContextOnly);
     this.isMoveMode = false;
+    this.moveContextOnly = false;
     this.moveClickSticky = false;
     this.map.dragPan.enable();
     this.map.getCanvas().style.cursor = '';
     this.hideTooltip();
     if (wasActive) {
-      this.onMoveModeChange?.(false);
+      this.onMoveModeChange?.(false, { contextOnly: wasContextOnly });
     }
   }
 
   toggleMoveMode() {
-    if (this.isMoveMode) {
+    if (this.isMoveMode && !this.moveContextOnly) {
       this.stopMoveMode();
       return false;
     }
-    return this.startMoveMode();
+    if (this.isMoveMode) this.stopMoveMode();
+    return this.startMoveMode({ contextOnly: false });
+  }
+
+  toggleContextMoveMode() {
+    if (this.isMoveMode && this.moveContextOnly) {
+      this.stopMoveMode();
+      return false;
+    }
+    if (this.isMoveMode) this.stopMoveMode();
+    return this.startMoveMode({ contextOnly: true });
+  }
+
+  _isPointInRing(x, y, poly) {
+    if (!poly || poly.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i];
+      const [xj, yj] = poly[j];
+      const intersect = ((yi > y) !== (yj > y)) &&
+        (x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-18) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
   }
 
   _findPolygonIndexAtLngLat(lngLat) {
@@ -2888,23 +2918,23 @@ export class BoxDrawer {
     const y = lngLat.lat;
     const polys = this._getActivePolygonsList();
     for (let k = 0; k < polys.length; k++) {
-      const poly = polys[k];
-      if (!poly || poly.length < 3) continue;
-      let inside = false;
-      for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-        const [xi, yi] = poly[i];
-        const [xj, yj] = poly[j];
-        const intersect = ((yi > y) !== (yj > y)) &&
-          (x < ((xj - xi) * (y - yi)) / (yj - yi + 1e-18) + xi);
-        if (intersect) inside = !inside;
-      }
-      if (inside) return k;
+      if (this._isPointInRing(x, y, polys[k])) return k;
     }
     return -1;
   }
 
   _isPointInMoveTarget(lngLat) {
     if (!lngLat) return false;
+    if (this.moveContextOnly) {
+      if (this.currentContextPolygon && this._isPointInRing(lngLat.lng, lngLat.lat, this.currentContextPolygon)) {
+        return true;
+      }
+      if (this.currentContextBbox && this.currentContextBbox.length === 4) {
+        const [w, s, e, n] = this.currentContextBbox;
+        return lngLat.lng >= w && lngLat.lng <= e && lngLat.lat >= s && lngLat.lat <= n;
+      }
+      return false;
+    }
     if (this._findPolygonIndexAtLngLat(lngLat) !== -1) return true;
     if (!this.currentPolygon && this.currentBbox && this.currentBbox.length === 4) {
       const [w, s, e, n] = this.currentBbox;
@@ -2953,6 +2983,22 @@ export class BoxDrawer {
     }
     const dLon = lngLat.lng - this.moveStartLngLat.lng;
     const dLat = lngLat.lat - this.moveStartLngLat.lat;
+
+    if (this.moveContextOnly) {
+      this.currentContextPolygon = this._translateRing(this.moveOrigSnapshot.contextPolygon, dLon, dLat);
+      this.currentContextBbox = this._translateBbox(this.moveOrigSnapshot.contextBbox, dLon, dLat);
+      if (this.currentContextPolygon) {
+        this.renderContextShape();
+      }
+      if (this.handlesVisible) {
+        this.createHandles();
+      }
+      if (point) {
+        const msg = this.moveClickSticky ? 'Click to drop border' : 'Release to place border';
+        this.showTooltip(point.x, point.y, msg);
+      }
+      return;
+    }
 
     const movedPoly = this._translateRing(this.moveOrigSnapshot.polygon, dLon, dLat);
     this.currentPolygon = movedPoly;

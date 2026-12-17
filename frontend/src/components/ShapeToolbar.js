@@ -513,16 +513,6 @@ export class ShapeToolbar {
                   <polyline points="3 3 3 8 8 8"></polyline>
                 </svg>
               </button>
-              <button class="btn btn-sm btn-square-icon btn-move-shape" type="button" title="Move entire shape (or Ctrl+Shift+Drag inside shape)">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <polyline points="5 9 2 12 5 15"></polyline>
-                  <polyline points="9 5 12 2 15 5"></polyline>
-                  <polyline points="15 19 12 22 9 19"></polyline>
-                  <polyline points="19 9 22 12 19 15"></polyline>
-                  <line x1="2" y1="12" x2="22" y2="12"></line>
-                  <line x1="12" y1="2" x2="12" y2="22"></line>
-                </svg>
-              </button>
               <div class="edit-bar-divider"></div>
               <div class="toolbar-dropdown-group save-menu-group">
                 <button class="btn btn-sm btn-save-menu" title="Save or reset shape & view">
@@ -581,16 +571,22 @@ export class ShapeToolbar {
               <button class="btn btn-sm btn-square-icon btn-mobile-edit-expand" type="button" aria-expanded="false" title="Expand edit tools &amp; array specs"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
             </div>
             <div class="shape-edit-hub">
-              <div class="shape-context-row">
-                <button class="btn btn-sm btn-context-toggle" title="Add or modify the extra shadow container box">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <rect x="2" y="2" width="20" height="20" rx="3" ry="3" stroke-dasharray="3 3"></rect>
-                    <rect x="7" y="7" width="10" height="10" rx="1" ry="1"></rect>
-                  </svg>
-                  <span class="context-label">Shadow Box</span>
-                </button>
-              </div>
               <div class="selection-hub-list edit-hub-list">
+                <button type="button" class="selection-hub-btn" data-edit-subview="shadow_border" title="Move, replace, or remove the shadow border">
+                  <span class="selection-hub-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <rect x="2" y="2" width="20" height="20" rx="3" ry="3" stroke-dasharray="3 3"></rect>
+                      <rect x="7" y="7" width="10" height="10" rx="1" ry="1"></rect>
+                    </svg>
+                  </span>
+                  <span class="selection-hub-text">
+                    <span class="selection-hub-title">Shadow Border</span>
+                  </span>
+                  <span class="selection-hub-badge" data-edit-badge="shadow_border" style="display: none;">1</span>
+                  <svg class="selection-hub-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
                 <button type="button" class="selection-hub-btn" data-edit-subview="panels" title="Add or manage solar panel areas">
                   <span class="selection-hub-icon">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -674,6 +670,26 @@ export class ShapeToolbar {
               <div class="subscreen-header">
                 <button type="button" class="btn btn-sm subscreen-back-btn btn-edit-subscreen-back" title="Back to edit menu">← Back</button>
                 <div class="subscreen-title edit-subscreen-title"></div>
+              </div>
+              <div class="edit-subscreen-actions shape-shadow-border-row" data-for="shadow_border" style="display: none;">
+                <button class="btn btn-sm btn-move-shadow-border" type="button" title="Drag or click inside the shadow border to move it">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="5 9 2 12 5 15"></polyline>
+                    <polyline points="9 5 12 2 15 5"></polyline>
+                    <polyline points="15 19 12 22 9 19"></polyline>
+                    <polyline points="19 9 22 12 19 15"></polyline>
+                    <line x1="2" y1="12" x2="22" y2="12"></line>
+                    <line x1="12" y1="2" x2="12" y2="22"></line>
+                  </svg>
+                  <span>Move Border</span>
+                </button>
+                <button class="btn btn-sm btn-replace-shadow-border" type="button" title="Draw a new shadow border polygon">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="3" y="3" width="18" height="18" rx="2" stroke-dasharray="3 3"></rect>
+                    <path d="M12 8v8M8 12h8"></path>
+                  </svg>
+                  <span class="replace-shadow-border-label">Replace Border</span>
+                </button>
               </div>
               <div class="edit-subscreen-actions shape-panel-area-row" data-for="panels" style="display: none;">
                 <button class="btn btn-sm btn-add-panel-area" type="button" title="Draw a solar panel area (click &amp; drag for rectangle, or click points for custom polygon)">
@@ -848,8 +864,9 @@ export class ShapeToolbar {
     this.editHubButtons = Array.from(this.element.querySelectorAll('[data-edit-subview]'));
     this.editSubscreenActions = Array.from(this.element.querySelectorAll('.edit-subscreen-actions'));
     this.btnAddPanelArea = this.element.querySelector('.btn-add-panel-area');
-    this.btnContextToggle = this.element.querySelector('.btn-context-toggle');
-    this.contextLabel = this.element.querySelector('.context-label');
+    this.btnMoveShadowBorder = this.element.querySelector('.btn-move-shadow-border');
+    this.btnReplaceShadowBorder = this.element.querySelector('.btn-replace-shadow-border');
+    this.replaceShadowBorderLabel = this.element.querySelector('.replace-shadow-border-label');
     this.btnOverrideGeology = this.element.querySelector('.btn-override-geology');
     this.btnOverrideCleared = this.element.querySelector('.btn-override-cleared');
     this.btnOverrideCanopy = this.element.querySelector('.btn-override-canopy');
@@ -867,7 +884,6 @@ export class ShapeToolbar {
     this.saveMenu = this.element.querySelector('.save-menu');
     this.saveMenuLabel = this.element.querySelector('.save-menu-label');
     this.btnShapeReset = this.element.querySelector('.btn-shape-reset');
-    this.btnMoveShape = this.element.querySelector('.btn-move-shape');
     this.btnSaveShape = this.element.querySelector('.btn-save-shape');
     this.saveShapeLabel = this.element.querySelector('.save-shape-label');
     this.btnSaveAsNew = this.element.querySelector('.btn-save-as-new');
@@ -1010,19 +1026,39 @@ export class ShapeToolbar {
       });
     }
 
-    // Context / Shadow Box toggle
-    this.btnContextToggle.addEventListener('click', (e) => {
+    // Shadow Border subscreen actions
+    this.btnMoveShadowBorder?.addEventListener('click', (e) => {
       e.stopPropagation();
-      const selection = this.boxDrawer.getSelection();
-      if (selection.contextBbox) {
-        this.boxDrawer.clearContext();
-        this.showToast('Cleared extra shadow container box', 'info');
-      } else {
-        this.boxDrawer.addDefaultContext(40.0);
-        this.showToast('Added shadow container box', 'info');
+      this.closeDropdowns();
+      this.closeWandPreviewAdjuster();
+      const active = this.boxDrawer?.toggleContextMoveMode?.();
+      if (active) {
+        const isTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+        this.showToast(
+          isTouch
+            ? 'Map locked: tap and drag inside shadow border to move, tap Move Border again to unlock.'
+            : 'Map locked: drag or click inside shadow border to move (Esc or Move Border to unlock).',
+          'info'
+        );
       }
-      this.refreshModificationState();
-      this.collapseMobileEdit();
+    });
+
+    this.btnReplaceShadowBorder?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeDropdowns();
+      this.closeWandPreviewAdjuster();
+      if (this.boxDrawer?.isMoveMode) {
+        this.boxDrawer.stopMoveMode();
+      }
+      if (!this.boxDrawer || typeof this.boxDrawer.startPolygonOverride !== 'function') return;
+      this.showToast('Draw the new shadow border polygon on the map', 'info');
+      this.boxDrawer.startPolygonOverride('shadow_region', ({ polygon }) => {
+        if (!Array.isArray(polygon) || polygon.length < 3) return;
+        this.boxDrawer.setContextPolygon(polygon, true);
+        this.refreshModificationState();
+        this.renderOverrideList();
+        this.showToast('Updated shadow border', 'info');
+      });
     });
 
     if (this.btnMobileEditExpand) {
@@ -1145,29 +1181,12 @@ export class ShapeToolbar {
       }
     });
 
-    if (this.btnMoveShape) {
-      this.btnMoveShape.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.closeDropdowns();
-        this.closeWandPreviewAdjuster();
-        const active = this.boxDrawer?.toggleMoveMode?.();
-        if (active) {
-          const isTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
-          this.showToast(
-            isTouch
-              ? 'Map locked: tap and drag inside shape to move, tap Move again to unlock.'
-              : 'Map locked: drag or click inside shape to move (Esc or Move to unlock).',
-            'info'
-          );
-        }
-      });
-    }
-
     if (this.boxDrawer) {
-      this.boxDrawer.onMoveModeChange = (active) => {
-        if (this.btnMoveShape) {
-          this.btnMoveShape.classList.toggle('active', Boolean(active));
-          this.btnMoveShape.classList.toggle('btn-accent', Boolean(active));
+      this.boxDrawer.onMoveModeChange = (active, meta = {}) => {
+        if (this.btnMoveShadowBorder) {
+          const isCtxMove = Boolean(active && meta.contextOnly);
+          this.btnMoveShadowBorder.classList.toggle('active', isCtxMove);
+          this.btnMoveShadowBorder.classList.toggle('btn-accent', isCtxMove);
         }
       };
       this.boxDrawer.onPanelPolygonCommitted = (polyIndex) => {
@@ -1516,12 +1535,11 @@ export class ShapeToolbar {
           this.shapeHistory.push(currentShape);
         }
       }
-      if (state.hasContext) {
-        this.btnContextToggle.classList.add('active', 'btn-accent');
-        this.contextLabel.textContent = 'Shadow Box ✓';
-      } else {
-        this.btnContextToggle.classList.remove('active', 'btn-accent');
-        this.contextLabel.textContent = 'Shadow Box';
+      if (this.btnMoveShadowBorder) {
+        this.btnMoveShadowBorder.disabled = !state.hasContext;
+      }
+      if (this.replaceShadowBorderLabel) {
+        this.replaceShadowBorderLabel.textContent = state.hasContext ? 'Replace Border' : 'Draw Border';
       }
       if (!hadShape || (this.cardMode !== 'load' && this.cardMode !== 'new' && this.cardMode !== 'settings' && this.cardMode !== 'wizard')) {
         if (this.cardMode !== 'wizard') {
@@ -1532,8 +1550,12 @@ export class ShapeToolbar {
         this.newProfileWizard?.refresh?.();
       }
     } else {
-      this.btnContextToggle.classList.remove('active', 'btn-accent');
-      this.contextLabel.textContent = 'Shadow Box';
+      if (this.btnMoveShadowBorder) {
+        this.btnMoveShadowBorder.disabled = true;
+      }
+      if (this.replaceShadowBorderLabel) {
+        this.replaceShadowBorderLabel.textContent = 'Draw Border';
+      }
       this.hideSaveNamePopover();
       if (this.cardMode === 'wizard') {
         // Stay in wizard mode while user is progressing through steps
@@ -2447,6 +2469,7 @@ export class ShapeToolbar {
 
   setEditSubView(subView) {
     const valid =
+      subView === 'shadow_border' ||
       subView === 'panels' ||
       subView === 'to_geology' ||
       subView === 'building' ||
@@ -2457,6 +2480,9 @@ export class ShapeToolbar {
       this.closeWandPreviewAdjuster();
       this.closeOverlapMergePrompt();
       this.buildingBuilder?.close?.(true);
+      if (this.boxDrawer?.isMoveMode) {
+        this.boxDrawer.stopMoveMode();
+      }
       if (this.boxDrawer?.isDrawingActive) {
         this.boxDrawer.cancelDrawing({ preserveHistory: false });
       }
@@ -2475,6 +2501,7 @@ export class ShapeToolbar {
     }
 
     const titles = {
+      shadow_border: 'Shadow Border',
       panels: 'Panel Areas',
       to_geology: 'Mark Geology',
       building: 'Add Buildings',
@@ -2561,7 +2588,10 @@ export class ShapeToolbar {
 
   _updateEditHubBadges(panelCount) {
     if (!this.element) return;
+    const sel = this.boxDrawer?.getSelection?.();
+    const hasContext = Boolean(sel?.contextPolygon || sel?.contextBbox);
     const counts = {
+      shadow_border: hasContext ? 1 : 0,
       panels: panelCount,
       to_geology: (this.currentOverrides || []).filter((ov) => ov?.type === 'to_geology').length,
       building: (this.currentOverrides || []).filter((ov) => ov?.type === 'building').length,
@@ -2571,7 +2601,7 @@ export class ShapeToolbar {
     Object.entries(counts).forEach(([key, count]) => {
       const badge = this.element.querySelector(`[data-edit-badge="${key}"]`);
       if (badge) {
-        badge.textContent = String(count);
+        badge.textContent = key === 'shadow_border' ? '✓' : String(count);
         badge.style.display = count > 0 ? 'inline-flex' : 'none';
       }
     });
@@ -2617,6 +2647,85 @@ export class ShapeToolbar {
 
     this.overrideList.style.display = 'flex';
     if (!this._panelAreaThumbs) this._panelAreaThumbs = new Map();
+
+    if (this.editSubView === 'shadow_border') {
+      const sel = this.boxDrawer?.getSelection?.();
+      const ctxPoly = sel?.contextPolygon || null;
+      const ctxBbox = sel?.contextBbox || null;
+      if (!ctxPoly && !ctxBbox) {
+        const empty = document.createElement('div');
+        empty.className = 'subscreen-empty';
+        empty.textContent = 'No shadow border set.';
+        this.overrideList.appendChild(empty);
+        return;
+      }
+
+      const ring = ctxPoly || (ctxBbox ? [
+        [ctxBbox[0], ctxBbox[1]],
+        [ctxBbox[2], ctxBbox[1]],
+        [ctxBbox[2], ctxBbox[3]],
+        [ctxBbox[0], ctxBbox[3]],
+        [ctxBbox[0], ctxBbox[1]]
+      ] : null);
+      const areaM2 = ring ? (computePolygonDimensions(ring)?.areaM2 || 0) : 0;
+
+      const item = document.createElement('div');
+      item.className = 'override-item shadow-border-item';
+      item.innerHTML = `
+        <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove shadow border">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+          </svg>
+        </button>
+        <div class="override-item-title">
+          <span class="override-item-name">Shadow Border</span>
+          ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
+        </div>
+      `;
+      this.overrideList.appendChild(item);
+
+      item.querySelector('.btn-delete-override').addEventListener('click', (e) => {
+        e.stopPropagation();
+        const currentPanels = this._getPanelAreaListItems();
+        if (currentPanels.length === 0) {
+          this.isBlankEditSession = true;
+          this.boxDrawer?.clearContext?.(true);
+          this.refreshModificationState();
+          this.renderOverrideList();
+          this.showToast('Removed shadow border', 'info');
+          return;
+        }
+        // Removing the shadow border requires removing existing solar panels too
+        const existingConfirm = this.overrideList.querySelector('.shadow-border-remove-confirm');
+        if (existingConfirm) return;
+        const confirmBox = document.createElement('div');
+        confirmBox.className = 'shadow-border-remove-confirm';
+        confirmBox.innerHTML = `
+          <div class="shadow-border-confirm-text">Removing the shadow border will also remove ${currentPanels.length} solar panel area${currentPanels.length > 1 ? 's' : ''}.</div>
+          <div class="shadow-border-confirm-actions">
+            <button type="button" class="btn btn-sm btn-accent btn-confirm-remove-border-panels">Remove Border &amp; Panels</button>
+            <button type="button" class="btn btn-sm btn-cancel-remove-border">Cancel</button>
+          </div>
+        `;
+        confirmBox.querySelector('.btn-confirm-remove-border-panels').addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          this.isBlankEditSession = true;
+          this.boxDrawer?.clearContext?.(false);
+          this.boxDrawer?.clearBox?.();
+          this.boxDrawer?.notifySelection?.();
+          this.refreshModificationState();
+          this.renderOverrideList();
+          this.showToast('Removed shadow border and solar panels', 'info');
+        });
+        confirmBox.querySelector('.btn-cancel-remove-border').addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          confirmBox.remove();
+        });
+        this.overrideList.appendChild(confirmBox);
+      });
+      return;
+    }
 
     if (this.editSubView === 'panels') {
       if (panelPolys.length === 0) {
