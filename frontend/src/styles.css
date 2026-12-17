@@ -4605,7 +4605,7 @@ body.wizard-active .wand-preview-bar {
   flex-direction: column;
   gap: 0;
   width: 100%;
-  padding-top: 2px;
+  padding-top: 7px;
 }
 
 .timeline-panel {
@@ -4628,7 +4628,14 @@ body.wizard-active .wand-preview-bar {
 }
 
 .scrubber-hover-zone .timeline-ticks {
+  position: relative;
+  z-index: 3;
   margin-top: 4px;
+}
+
+.timeline-header {
+  position: relative;
+  z-index: 3;
 }
 
 .scrubber-power-curve-drawer {
@@ -4638,12 +4645,12 @@ body.wizard-active .wand-preview-bar {
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
-  margin-bottom: 0;
+  /* Always locked 5px into .slider-container so there is never a gap mid-animation */
+  margin-bottom: -5px;
   z-index: 2;
   transition:
     height 0.56s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.40s ease,
-    margin-bottom 0.56s cubic-bezier(0.22, 1, 0.36, 1);
+    opacity 0.40s ease;
 }
 
 .scrubber-power-curve-drawer .scrubber-power-curve-mount {
@@ -4653,19 +4660,11 @@ body.wizard-active .wand-preview-bar {
   bottom: 0;
 }
 
-.scrubber-power-curve-drawer .sparkline-svg {
-  transform: scaleY(0);
-  transform-origin: bottom center;
-  transition: transform 0.56s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
 .scrubber-power-curve-drawer.is-expanded {
   height: 80px;
   opacity: 1;
   pointer-events: auto;
   overflow: hidden;
-  /* Overlap 5px so SVG y=height paints cleanly over the top of the 8px scrubber track with zero seam */
-  margin-bottom: -5px;
 }
 
 .scrubber-power-curve-drawer.is-expanded .sparkline-svg {
