@@ -6,6 +6,7 @@
 export const EARTH_RADIUS_METERS = 6371008.8; // Mean Earth radius (IUGG / WGS84)
 export const METERS_PER_DEG_LAT = 111320.0;
 export const MAX_PATCH_AREA_M2 = 100000.0; // 10 hectares (LuxTerra specification limit)
+export const MAX_SHADOW_REGION_AREA_M2 = 200000.0; // 20 hectares for Shadow Region draw
 export const MAX_CONTEXT_AREA_M2 = 300000.0; // 3x limit for Shadow Box context envelope
 
 export function metersPerDegLon(latDeg) {

@@ -30,6 +30,7 @@ import {
   circleToPolygonAndBbox,
   openPolygonRing,
   MAX_PATCH_AREA_M2,
+  MAX_SHADOW_REGION_AREA_M2,
   MAX_CONTEXT_AREA_M2
 } from '../utils/geometry.js';
 
@@ -1954,7 +1955,10 @@ export class BoxDrawer {
         const tempPoly = [...this.points, previewCoord];
         const dims = computePolygonDimensions(tempPoly);
         const areaStr = dims.areaM2.toLocaleString('en-US', { maximumFractionDigits: 0 });
-        const isClamped = dims.areaM2 > MAX_PATCH_AREA_M2;
+        const maxDrawArea = (this.drawMode === 'override-polygon' && this.overrideDrawType === 'shadow_region')
+          ? MAX_SHADOW_REGION_AREA_M2
+          : MAX_PATCH_AREA_M2;
+        const isClamped = dims.areaM2 > maxDrawArea;
         let hint;
         if (this.points.length < 3) {
           hint = `Click to place point ${this.points.length + 1} (min 3) • Esc to cancel`;
@@ -1980,9 +1984,11 @@ export class BoxDrawer {
 
     let dims = computePolygonDimensions(finalPoints);
     let isClamped = false;
-    const maxAllowedArea = (this.drawMode !== 'override-polygon' && this.appendOnDrawFinish)
-      ? Math.max(25, this.getRemainingAreaM2(-1))
-      : MAX_PATCH_AREA_M2;
+    const maxAllowedArea = (this.drawMode === 'override-polygon' && this.overrideDrawType === 'shadow_region')
+      ? MAX_SHADOW_REGION_AREA_M2
+      : (this.drawMode !== 'override-polygon' && this.appendOnDrawFinish)
+        ? Math.max(25, this.getRemainingAreaM2(-1))
+        : MAX_PATCH_AREA_M2;
     if (dims.areaM2 > maxAllowedArea) {
       const clamped = clampPolygonToMaxArea(finalPoints, maxAllowedArea);
       finalPoints = clamped.coordinates;
