@@ -124,6 +124,7 @@ export class TimeScrubber {
     this.element.style.boxSizing = 'border-box';
 
     this.element.innerHTML = `
+      <span class="time-readout scrubber-time-readout" style="font-family: var(--font-mono); font-size: 1.05rem; font-weight: 700; color: var(--accent-sun);">12:00</span>
       <div class="scrubber-hover-zone">
         <div class="scrubber-power-curve-drawer" aria-hidden="true">
           <button type="button" class="scrubber-pin-badge" title="Pinned — click or double-click scrubber to unpin" style="display: none;">
@@ -152,7 +153,6 @@ export class TimeScrubber {
       </div>
 
       <div class="timeline-header" style="display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px 14px; font-size: 0.85rem;">
-        <span class="time-readout" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; color: var(--accent-sun);">12:00</span>
         <div class="playback-inline-mount" id="playback-controls-mount" style="display: inline-flex; align-items: center;"></div>
         <div class="cloud-indicators cloud-indicators-inline" role="group" aria-label="Cloud cover presets">
           ${CLOUD_LEVELS.map((lvl) => `

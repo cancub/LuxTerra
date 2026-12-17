@@ -4495,7 +4495,25 @@ body.wizard-active .wand-preview-bar {
   flex-direction: column;
   gap: 0;
   width: 100%;
-  padding-top: 2px;
+  padding-top: 22px;
+  transition: padding-top 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.scrubber-hover-zone:has(.scrubber-power-curve-drawer.is-expanded) {
+  padding-top: 0;
+}
+
+.timeline-panel {
+  position: relative;
+}
+
+.scrubber-time-readout {
+  position: absolute;
+  top: 10px;
+  left: 18px;
+  z-index: 5;
+  line-height: 1.1;
+  pointer-events: none;
 }
 
 .scrubber-hover-zone .timeline-ticks {
