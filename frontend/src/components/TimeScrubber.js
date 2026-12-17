@@ -152,8 +152,13 @@ export class TimeScrubber {
         </div>
       </div>
 
-      <div class="timeline-header" style="display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px 14px; font-size: 0.85rem;">
-        <div class="playback-inline-mount" id="playback-controls-mount" style="display: inline-flex; align-items: center;"></div>
+      <div class="timeline-header" style="display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px; font-size: 0.85rem;">
+        <button type="button" class="btn btn-sm scrubber-power-btn" title="Toggle Instantaneous AC Power breakdown" aria-pressed="false">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+          <span class="scrubber-power-label">0.0 kW</span>
+        </button>
         <div class="cloud-indicators cloud-indicators-inline" role="group" aria-label="Cloud cover presets">
           ${CLOUD_LEVELS.map((lvl) => `
             <button type="button" class="cloud-indicator-btn" data-cloud-pct="${lvl.pct}" title="${lvl.label} (${lvl.pct}%)" aria-label="${lvl.label} (${lvl.pct}%)">
@@ -161,6 +166,8 @@ export class TimeScrubber {
             </button>
           `).join('')}
         </div>
+        <div class="playback-inline-mount" id="playback-controls-mount" style="display: inline-flex; align-items: center;"></div>
+        <div class="speed-inline-mount" id="speed-slider-mount" style="display: inline-flex; align-items: center;"></div>
         <button type="button" class="btn btn-sm scrubber-date-btn" title="Choose simulation date" aria-haspopup="dialog" aria-expanded="false">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
@@ -178,10 +185,13 @@ export class TimeScrubber {
     this.pinBadge = this.element.querySelector('.scrubber-pin-badge');
     this.powerCurveMount = this.element.querySelector('.scrubber-power-curve-mount');
     this.playbackMount = this.element.querySelector('.playback-inline-mount');
+    this.speedMount = this.element.querySelector('.speed-inline-mount');
     this.timeReadout = this.element.querySelector('.time-readout');
     this.sliderContainer = this.element.querySelector('.slider-container');
     this.slider = this.element.querySelector('.timeline-slider');
     this.skyTrack = this.element.querySelector('.sky-gradient-track');
+    this.powerBtn = this.element.querySelector('.scrubber-power-btn');
+    this.powerLabel = this.element.querySelector('.scrubber-power-label');
     this.dateBtn = this.element.querySelector('.scrubber-date-btn');
     this.cloudIndicatorBtns = Array.from(this.element.querySelectorAll('.cloud-indicator-btn'));
 
@@ -304,6 +314,20 @@ export class TimeScrubber {
     return this.playbackMount;
   }
 
+  getSpeedMount() {
+    return this.speedMount;
+  }
+
+  getPowerButton() {
+    return this.powerBtn;
+  }
+
+  setPowerValue(powerKw) {
+    if (!this.powerLabel) return;
+    const val = Number.isFinite(Number(powerKw)) ? Math.max(0, Number(powerKw)) : 0;
+    this.powerLabel.textContent = `${val.toFixed(1)} kW`;
+  }
+
   getDateButton() {
     return this.dateBtn;
   }
@@ -405,5 +429,6 @@ export class TimeScrubber {
 
     const dt = new Date(item.timestamp);
     this.timeReadout.textContent = TORONTO_TIME_FMT.format(dt);
+    this.setPowerValue(item.power_kw);
   }
 }

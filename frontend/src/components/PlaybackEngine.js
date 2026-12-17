@@ -13,8 +13,9 @@ export function formatPlaybackSpeed(minPerSec) {
 }
 
 export class PlaybackEngine {
-  constructor(container, onStep = () => {}) {
+  constructor(container, onStep = () => {}, options = {}) {
     this.container = container;
+    this.speedContainer = options.speedContainer || null;
     this.onStep = onStep;
 
     this.isPlaying = false;
@@ -42,22 +43,6 @@ export class PlaybackEngine {
     this.element.style.gap = '8px';
 
     this.element.innerHTML = `
-      <div class="speed-slider-box" title="Playback speed (15 min/s – 1 h/s)">
-        <div class="speed-slider-pill" style="display: none;">15 min/s</div>
-        <div class="speed-slider-track-bg">
-          <div class="speed-slider-fill"></div>
-        </div>
-        <input
-          type="range"
-          class="speed-slider"
-          min="${MIN_SPEED_MIN_PER_SEC}"
-          max="${MAX_SPEED_MIN_PER_SEC}"
-          step="0.5"
-          value="${this.speedPreset}"
-          aria-label="Playback speed"
-        />
-      </div>
-
       <button class="btn btn-sm btn-play" title="Play/Pause Simulation" style="height: 30px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">
         <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
           <polygon points="5 3 19 12 5 21 5 3"></polygon>
@@ -69,13 +54,37 @@ export class PlaybackEngine {
       </button>
     `;
 
+    this.speedBox = document.createElement('div');
+    this.speedBox.className = 'speed-slider-box';
+    this.speedBox.title = 'Playback speed (15 min/s – 1 h/s)';
+    this.speedBox.innerHTML = `
+      <div class="speed-slider-pill" style="display: none;">15 min/s</div>
+      <div class="speed-slider-track-bg">
+        <div class="speed-slider-fill"></div>
+      </div>
+      <input
+        type="range"
+        class="speed-slider"
+        min="${MIN_SPEED_MIN_PER_SEC}"
+        max="${MAX_SPEED_MIN_PER_SEC}"
+        step="0.5"
+        value="${this.speedPreset}"
+        aria-label="Playback speed"
+      />
+    `;
+
+    if (this.speedContainer) {
+      this.speedContainer.appendChild(this.speedBox);
+    } else {
+      this.element.appendChild(this.speedBox);
+    }
+
     this.playBtn = this.element.querySelector('.btn-play');
     this.iconPlay = this.element.querySelector('.icon-play');
     this.iconPause = this.element.querySelector('.icon-pause');
-    this.speedBox = this.element.querySelector('.speed-slider-box');
-    this.speedSlider = this.element.querySelector('.speed-slider');
-    this.speedFill = this.element.querySelector('.speed-slider-fill');
-    this.speedPill = this.element.querySelector('.speed-slider-pill');
+    this.speedSlider = this.speedBox.querySelector('.speed-slider');
+    this.speedFill = this.speedBox.querySelector('.speed-slider-fill');
+    this.speedPill = this.speedBox.querySelector('.speed-slider-pill');
 
     this.playBtn.addEventListener('click', () => this.togglePlay());
 

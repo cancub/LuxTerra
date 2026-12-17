@@ -607,14 +607,22 @@ if (appContainer) {
     );
   }
 
+  let isPowerCardOpen = false;
+
   function syncPowerCurveVisibility() {
     const showCurve = hasUserPanelArea();
     const curveMount = timeScrubber?.getPowerCurveMount?.();
     if (curveMount) {
       curveMount.style.display = showCurve ? '' : 'none';
     }
+    const powerBtn = timeScrubber?.getPowerButton?.();
+    if (powerBtn) {
+      powerBtn.classList.toggle('active', Boolean(showCurve && isPowerCardOpen));
+      powerBtn.setAttribute('aria-pressed', String(Boolean(showCurve && isPowerCardOpen)));
+      powerBtn.disabled = !showCurve;
+    }
     if (energyMetricsMount) {
-      energyMetricsMount.style.display = showCurve ? '' : 'none';
+      energyMetricsMount.style.display = showCurve && isPowerCardOpen ? 'flex' : 'none';
     }
   }
 
@@ -646,6 +654,7 @@ if (appContainer) {
         solarDashboard.updateTelemetry(activeMetric, stepIdx);
         syncMobileKpis();
       }
+      timeScrubber.setPowerValue((activeMetric.power_kw || 0) * scaleFactor);
       latestScrubMetric = activeMetric;
       if (pendingRenderRafId === null) {
         pendingRenderRafId = requestAnimationFrame(renderScrubFrame);
@@ -661,6 +670,7 @@ if (appContainer) {
     if (solarDashboard) {
       solarDashboard.updateTelemetry(metric, index);
       syncMobileKpis();
+      timeScrubber.setPowerValue((metric?.power_kw || 0) * (solarDashboard.currentScaleFactor || 1.0));
     }
 
     if (currentSimulationData) {
@@ -695,6 +705,12 @@ if (appContainer) {
     chartContainer: timeScrubber.getPowerCurveMount(),
     dailyEnergyContainer: dailyEnergyMount
   });
+  timeScrubber.getPowerButton()?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!hasUserPanelArea()) return;
+    isPowerCardOpen = !isPowerCardOpen;
+    syncPowerCurveVisibility();
+  });
   syncPowerCurveVisibility();
 
   solarPanel3DLayer.setOnPanelHover((panel, breakdown) => {
@@ -728,9 +744,13 @@ if (appContainer) {
     }
   });
 
-  playbackEngine = new PlaybackEngine(timeScrubber.getPlaybackMount(), (stepIndex) => {
-    timeScrubber.setStep(stepIndex);
-  });
+  playbackEngine = new PlaybackEngine(
+    timeScrubber.getPlaybackMount(),
+    (stepIndex) => {
+      timeScrubber.setStep(stepIndex);
+    },
+    { speedContainer: timeScrubber.getSpeedMount() }
+  );
 
   const pvConfigPanel = new PVConfigPanel(settingsMount, (newConfig) => {
     if (newConfig.potentialScale && newConfig.potentialScale !== currentPotentialScale) {
