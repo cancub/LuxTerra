@@ -108,6 +108,7 @@ export class TimeScrubber {
     this.isPowerCurveDragging = false;
     this.isPowerCurvePinned = false;
     this.isPowerCurveEnabled = false;
+    this.isCardEnabled = false;
     this.isHoverExpansionDisabled = false;
     this._hoverLeaveTimer = null;
 
@@ -222,7 +223,7 @@ export class TimeScrubber {
           return; // Don't intercept when user is typing in an input
         }
         if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-          if (!this.timeseries || this.timeseries.length === 0) return;
+          if (!this.isCardEnabled || !this.timeseries || this.timeseries.length === 0) return;
           e.preventDefault();
           const delta = e.key === 'ArrowRight' ? 1 : -1;
           this.setStep(this.currentIndex + delta);
@@ -230,6 +231,8 @@ export class TimeScrubber {
       });
     }
 
+    this.syncPowerCurveDrawerState();
+    this.setCardEnabled(false);
     this.container.appendChild(this.element);
   }
 
@@ -289,8 +292,28 @@ export class TimeScrubber {
     });
   }
 
+  setCardEnabled(enabled) {
+    this.isCardEnabled = Boolean(enabled);
+    if (this.element) {
+      this.element.classList.toggle('is-disabled', !this.isCardEnabled);
+      this.element.setAttribute('aria-disabled', String(!this.isCardEnabled));
+    }
+    if (this.slider) this.slider.disabled = !this.isCardEnabled;
+    if (this.dateBtn) this.dateBtn.disabled = !this.isCardEnabled;
+    if (this.powerBtn) this.powerBtn.disabled = !this.isCardEnabled || !this.isPowerCurveEnabled;
+    if (this.cloudIndicatorBtns) {
+      this.cloudIndicatorBtns.forEach((btn) => {
+        btn.disabled = !this.isCardEnabled;
+      });
+    }
+    if (!this.isCardEnabled) {
+      this.setPowerCurveEnabled(false);
+    }
+  }
+
   canExpandPowerCurve() {
     return Boolean(
+      this.isCardEnabled &&
       this.isPowerCurveEnabled &&
       Array.isArray(this.timeseries) &&
       this.timeseries.length > 0

@@ -610,8 +610,14 @@ if (appContainer) {
   let isPowerCardOpen = false;
 
   function syncPowerCurveVisibility() {
-    const showCurve = hasUserPanelArea() && Boolean(currentSimulationData?.timeseries?.length);
+    const hasSim = Boolean(currentSimulationData?.timeseries?.length) && !activeSimulationAbort;
+    const showCurve = hasUserPanelArea() && hasSim;
+    timeScrubber?.setCardEnabled?.(hasSim);
+    playbackEngine?.setEnabled?.(hasSim);
     timeScrubber?.setPowerCurveEnabled?.(showCurve);
+    if (!hasSim) {
+      dateSelector?.closePopover?.();
+    }
     const curveMount = timeScrubber?.getPowerCurveMount?.();
     if (curveMount) {
       curveMount.style.display = showCurve ? '' : 'none';
@@ -1010,6 +1016,7 @@ if (appContainer) {
     const abortController = new AbortController();
     activeSimulationAbort = abortController;
     inFlightSimulationKey = simKey;
+    syncPowerCurveVisibility();
 
     let loadingPill = document.getElementById('sim-loading-pill');
     if (!loadingPill) {
@@ -1070,6 +1077,7 @@ if (appContainer) {
         }
         if (seqId === latestSimulationSeqId) {
           clearSimulationLoadingUI();
+          syncPowerCurveVisibility();
         }
       }
     }

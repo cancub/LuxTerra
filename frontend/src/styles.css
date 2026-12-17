@@ -4631,6 +4631,14 @@ body.wizard-active .wand-preview-bar {
 
 .timeline-panel {
   position: relative;
+  transition: opacity 0.2s ease, filter 0.2s ease;
+}
+
+.timeline-panel.is-disabled {
+  pointer-events: none;
+  opacity: 0.48;
+  filter: grayscale(0.35);
+  user-select: none;
 }
 
 .scrubber-time-readout {

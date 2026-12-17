@@ -215,4 +215,15 @@ export class PlaybackEngine {
     this.speedPreset = clamped;
     this.syncSpeedUI();
   }
+
+  setEnabled(enabled) {
+    const isEnabled = Boolean(enabled);
+    if (!isEnabled) {
+      this.pause();
+      this.isSliding = false;
+      this.syncSpeedUI();
+    }
+    if (this.playBtn) this.playBtn.disabled = !isEnabled;
+    if (this.speedSlider) this.speedSlider.disabled = !isEnabled;
+  }
 }
