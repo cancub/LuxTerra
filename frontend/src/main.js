@@ -1114,7 +1114,6 @@ if (appContainer) {
   window.addEventListener('beforeunload', persistCamera);
 
   let overrideViewMode = null; // 'canopy' | 'shadow' | null
-  let overrideSaved3DVisible = true;
   let overrideSavedShadowsVisible = true;
   let overrideToggleEl = null;
 
@@ -1141,7 +1140,7 @@ if (appContainer) {
             || (currentSimulationData.canopy_shade_levels ? currentSimulationData.canopy_shade_levels[metric.mask_index] : null)))
         : null;
       let panelShadowBytes = null;
-      if (hasDaylightMasks && overrideSaved3DVisible && currentSimulationData.layout) {
+      if (hasDaylightMasks && currentSimulationData.layout) {
         const needed = meta.grid_rows * meta.grid_cols;
         if (!scratchPanelShadowBytes || scratchPanelShadowBytes.length !== needed) {
           scratchPanelShadowBytes = new Uint8Array(needed);
@@ -1209,14 +1208,14 @@ if (appContainer) {
   function applyOverrideViewMode(mode) {
     overrideViewMode = mode;
     if (mode === 'canopy') {
-      solarPanel3DLayer.setVisible(overrideSaved3DVisible);
+      solarPanel3DLayer.setVisible(true);
       shadowCanvasLayer.setVisible(true);
       boxDrawer.setShapeVisibility(true);
       boxDrawer.setHandlesVisible(false);
       boxDrawer.setFillVisible(false);
       renderCanopyOnlyFrame();
     } else {
-      solarPanel3DLayer.setVisible(overrideSaved3DVisible);
+      solarPanel3DLayer.setVisible(true);
       shadowCanvasLayer.setVisible(overrideSavedShadowsVisible);
       boxDrawer.setShapeVisibility(true);
       boxDrawer.setHandlesVisible(false);
@@ -1341,7 +1340,6 @@ if (appContainer) {
       return;
     }
     if (active) {
-      overrideSaved3DVisible = solarPanel3DLayer.isVisible();
       overrideSavedShadowsVisible = shadowCanvasLayer.isVisible();
       setOverrideToggleVisible(true, type);
       applyOverrideViewMode('canopy');
@@ -1456,45 +1454,6 @@ if (appContainer) {
     showToast
   });
   boxDrawer.notifyState();
-
-  // 3D Solar Panels Toggle Button
-  const panelsToggleBtn = document.createElement('button');
-  panelsToggleBtn.id = 'panels-toggle-btn';
-  panelsToggleBtn.className = 'btn btn-sm panels-toggle-btn active';
-  panelsToggleBtn.title = 'Current: 3D Solar Panels Visible. Click to Hide.';
-  panelsToggleBtn.innerHTML = `
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-      <rect x="2" y="3" width="20" height="14" rx="2"></rect>
-      <line x1="2" y1="10" x2="22" y2="10"></line>
-      <line x1="12" y1="3" x2="12" y2="17"></line>
-      <path d="M4 21l3-4"></path>
-      <path d="M20 21l-3-4"></path>
-      <path d="M12 17v4"></path>
-    </svg>
-    <span class="panels-label-full">3D Panels</span>
-    <span class="panels-label-short">3D</span>
-  `;
-  panelsToggleBtn.addEventListener('click', () => {
-    const isNowVisible = !solarPanel3DLayer.isVisible();
-    solarPanel3DLayer.setVisible(isNowVisible);
-    if (isNowVisible) {
-      panelsToggleBtn.classList.add('active');
-      panelsToggleBtn.title = 'Current: 3D Solar Panels Visible. Click to Hide.';
-    } else {
-      panelsToggleBtn.classList.remove('active');
-      panelsToggleBtn.title = 'Current: 3D Solar Panels Hidden. Click to Show.';
-      solarPanel3DLayer.setHoveredPanel(null);
-      solarDashboard.clearPanelTelemetry();
-    }
-    if (timeScrubber && currentSimulationData) {
-      const curIdx = timeScrubber.currentIndex !== undefined ? timeScrubber.currentIndex : 0;
-      timeScrubber.setStep(curIdx);
-    }
-  });
-
-  if (topRightControls) {
-    topRightControls.appendChild(panelsToggleBtn);
-  }
 
   layerToggle = new LayerToggle(map, topRightControls, {
     initialLayer: savedState.layer,

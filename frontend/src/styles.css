@@ -2106,13 +2106,8 @@ input:focus, select:focus {
 /* Mobile Compact Dock & Controls (hidden on desktop) */
 .mobile-dock-header,
 .cal-mobile-close,
-.panels-label-short,
 .btn-mobile-edit-expand {
   display: none;
-}
-
-.panels-label-full {
-  display: inline;
 }
 
 @media (hover: none) {
@@ -2138,15 +2133,6 @@ input:focus, select:focus {
 
   .override-view-badge {
     font-size: 0.72rem;
-  }
-
-  .panels-label-full {
-    display: none;
-  }
-
-  .panels-label-short {
-    display: inline;
-    font-weight: 700;
   }
 
   .top-bar {
@@ -2263,30 +2249,6 @@ input:focus, select:focus {
     border-radius: 12px;
     padding: 4px;
     box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-  }
-
-  #panels-toggle-btn {
-    width: 38px;
-    height: 30px;
-    padding: 0;
-    justify-content: center;
-    gap: 0;
-    border-radius: 8px;
-    font-size: 0.78rem;
-    background: transparent;
-    border: 1px solid transparent;
-    color: var(--text-secondary);
-  }
-
-  #panels-toggle-btn.active {
-    background: rgba(234, 88, 12, 0.14) !important;
-    border: 1.5px solid #ea580c !important;
-    color: #c2410c !important;
-    box-shadow: 0 0 10px rgba(234, 88, 12, 0.22);
-  }
-
-  #panels-toggle-btn svg {
-    display: none;
   }
 
   .layers-primary-group {
