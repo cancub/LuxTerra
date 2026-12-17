@@ -345,6 +345,7 @@ export class BoxDrawer {
               'to_geology', 'rgba(245, 158, 11, 0.22)',
               'already_cleared', 'rgba(20, 184, 166, 0.20)',
               'remove_canopy', 'rgba(239, 68, 68, 0.20)',
+              'building', 'rgba(139, 92, 246, 0.24)',
               'rgba(56, 189, 248, 0.2)'
             ]
           }
@@ -363,6 +364,7 @@ export class BoxDrawer {
               'to_geology', '#f59e0b',
               'already_cleared', '#14b8a6',
               'remove_canopy', '#ef4444',
+              'building', '#8b5cf6',
               '#38bdf8'
             ]
           }
@@ -387,6 +389,7 @@ export class BoxDrawer {
               'to_geology', 'rgba(245, 158, 11, 0.14)',
               'already_cleared', 'rgba(20, 184, 166, 0.16)',
               'remove_canopy', 'rgba(239, 68, 68, 0.12)',
+              'building', 'rgba(139, 92, 246, 0.22)',
               'rgba(56, 189, 248, 0.18)'
             ]
           }
@@ -405,6 +408,7 @@ export class BoxDrawer {
               'to_geology', '#f59e0b',
               'already_cleared', '#14b8a6',
               'remove_canopy', '#ef4444',
+              'building', '#8b5cf6',
               '#38bdf8'
             ]
           }
@@ -430,6 +434,7 @@ export class BoxDrawer {
               'to_geology', '#f59e0b',
               'already_cleared', '#14b8a6',
               'remove_canopy', '#ef4444',
+              'building', '#8b5cf6',
               '#38bdf8'
             ]
           }

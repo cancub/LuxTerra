@@ -19,6 +19,8 @@ import {
 } from '../utils/geometry.js';
 import { captureShapeThumbnail, lookupShapeLocation } from '../utils/shapePreview.js';
 import { NewProfileWizard } from './NewProfileWizard.js';
+import { BuildingBuilderModal } from './BuildingBuilderModal.js';
+import { formatBuildingSummary, computeBuildingMetrics } from '../utils/buildingGeometry.js';
 import { selectCanopyObject } from '../services/api.js';
 import { logTelemetryEvent, recordClientAction } from '../utils/telemetry.js';
 import {
@@ -212,6 +214,11 @@ function areOverridesEqual(a, b) {
     const x = arrA[i];
     const y = arrB[i];
     if (!x || !y || x.type !== y.type) return false;
+    if (x.type === 'building') {
+      const xb = x.building || null;
+      const yb = y.building || null;
+      if (JSON.stringify(xb) !== JSON.stringify(yb)) return false;
+    }
     if (Array.isArray(x.polygon) || Array.isArray(y.polygon)) {
       if (!Array.isArray(x.polygon) || !Array.isArray(y.polygon)) return false;
       if (x.polygon.length !== y.polygon.length) return false;
@@ -240,6 +247,7 @@ export class ShapeToolbar {
     settingsMount = null,
     settingsBtn = null,
     boxDrawer,
+    building3DLayer = null,
     dateSelector,
     onRestoreView,
     onOverridesChange,
@@ -263,6 +271,8 @@ export class ShapeToolbar {
     this.settingsMount = settingsMount;
     this.settingsBtn = settingsBtn;
     this.boxDrawer = boxDrawer;
+    this.building3DLayer = building3DLayer;
+    this.buildingBuilder = new BuildingBuilderModal({ map, building3DLayer });
     this.dateSelector = dateSelector;
     this.onRestoreView = onRestoreView || (() => {});
     this.onOverridesChange = onOverridesChange || (() => {});
@@ -612,6 +622,21 @@ export class ShapeToolbar {
                     <polyline points="9 18 15 12 9 6"></polyline>
                   </svg>
                 </button>
+                <button type="button" class="selection-hub-btn" data-edit-subview="building" title="Simulate a 3D building or convert scanned canopy into a building">
+                  <span class="selection-hub-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M3 10.5L12 3l9 7.5"></path>
+                      <path d="M5 9.5V20h14V9.5"></path>
+                    </svg>
+                  </span>
+                  <span class="selection-hub-text">
+                    <span class="selection-hub-title">Add Buildings</span>
+                  </span>
+                  <span class="selection-hub-badge" data-edit-badge="building" style="display: none;">0</span>
+                  <svg class="selection-hub-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
                 <button type="button" class="selection-hub-btn" data-edit-subview="already_cleared" title="Mark trees already cut since the LiDAR scan">
                   <span class="selection-hub-icon">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -709,6 +734,27 @@ export class ShapeToolbar {
                   </svg>
                 </button>
               </div>
+              <div class="edit-subscreen-actions shape-building-actions" data-for="building" style="display: none;">
+                <button class="btn btn-sm btn-accent btn-building-simulate" type="button" title="Draw a building footprint on the ground and design its 3D roof and storeys">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M3 10.5L12 3l9 7.5"></path>
+                    <path d="M5 9.5V20h14V9.5"></path>
+                  </svg>
+                  <span>Simulate 3D Building</span>
+                </button>
+                <div class="shape-override-row">
+                  <button class="btn btn-sm btn-building-canopy-shape" type="button" title="Draw a polygon around a building already present in the LiDAR scan">
+                    <span>Convert Canopy</span>
+                  </button>
+                  <button class="btn btn-sm btn-override-wand btn-building-canopy-wand" type="button" title="Magic Wand: click a scanned building roof on the map">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
+                      <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
+                      <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
+                    </svg>
+                  </button>
+                </div>
+              </div>
               <div class="override-list" style="display: none;"></div>
             </div>
             <div class="shape-daily-energy-mount"></div>
@@ -744,6 +790,8 @@ export class ShapeToolbar {
       boxDrawer: this.boxDrawer,
       onStartOverrideDraw: (type) => this.startOverrideDraw(type),
       onStartOverrideWand: (type) => this.startOverrideObjectPick(type),
+      onStartSimulateBuilding: () => this.startSimulateBuildingDraw(),
+      onEditBuilding: (id) => this.editSimulatedBuilding(id),
       onCloseWandAdjuster: () => this.closeWandPreviewAdjuster(),
       onStartPanelDraw: (append) => this.boxDrawer?.startDrawing?.('polygon', { append: Boolean(append), preserveContext: true }),
       onGetPanelCount: () => {
@@ -765,6 +813,7 @@ export class ShapeToolbar {
       onGetHomePoint: () => this.onGetHomePoint(),
       onGetOverrideCounts: () => ({
         geology: this.currentOverrides.filter((o) => o?.type === 'to_geology').length,
+        buildings: this.currentOverrides.filter((o) => o?.type === 'building').length,
         alreadyCleared: this.currentOverrides.filter((o) => o?.type === 'already_cleared').length,
         canopy: this.currentOverrides.filter((o) => o?.type === 'remove_canopy').length
       }),
@@ -807,6 +856,9 @@ export class ShapeToolbar {
     this.btnOverrideGeologyWand = this.element.querySelector('.btn-override-geology-wand');
     this.btnOverrideClearedWand = this.element.querySelector('.btn-override-cleared-wand');
     this.btnOverrideCanopyWand = this.element.querySelector('.btn-override-canopy-wand');
+    this.btnBuildingSimulate = this.element.querySelector('.btn-building-simulate');
+    this.btnBuildingCanopyShape = this.element.querySelector('.btn-building-canopy-shape');
+    this.btnBuildingCanopyWand = this.element.querySelector('.btn-building-canopy-wand');
     this.overrideList = this.element.querySelector('.override-list');
     this.btnHistoryBack = this.element.querySelector('.btn-history-back');
     this.btnHistoryForward = this.element.querySelector('.btn-history-forward');
@@ -1190,6 +1242,27 @@ export class ShapeToolbar {
         e.stopPropagation();
         this.collapseMobileEdit();
         this.startOverrideObjectPick('remove_canopy');
+      });
+    }
+    if (this.btnBuildingSimulate) {
+      this.btnBuildingSimulate.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.collapseMobileEdit();
+        this.startSimulateBuildingDraw();
+      });
+    }
+    if (this.btnBuildingCanopyShape) {
+      this.btnBuildingCanopyShape.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.collapseMobileEdit();
+        this.startOverrideDraw('building');
+      });
+    }
+    if (this.btnBuildingCanopyWand) {
+      this.btnBuildingCanopyWand.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.collapseMobileEdit();
+        this.startOverrideObjectPick('building');
       });
     }
 
@@ -1886,7 +1959,8 @@ export class ShapeToolbar {
             radius_m: ov.radius_m
           }),
       label: ov.label || '',
-      thumbnail: ov.thumbnail || null
+      thumbnail: ov.thumbnail || null,
+      ...(ov.building ? { building: { ...ov.building } } : {})
     }));
   }
 
@@ -1897,6 +1971,63 @@ export class ShapeToolbar {
     this.btnOverrideGeologyWand?.classList.remove('active', 'btn-accent');
     this.btnOverrideClearedWand?.classList.remove('active', 'btn-accent');
     this.btnOverrideCanopyWand?.classList.remove('active', 'btn-accent');
+    this.btnBuildingCanopyShape?.classList.remove('active', 'btn-accent');
+    this.btnBuildingCanopyWand?.classList.remove('active', 'btn-accent');
+  }
+
+  startSimulateBuildingDraw() {
+    if (!this.boxDrawer || typeof this.boxDrawer.startPolygonOverride !== 'function') return;
+    this.closeWandPreviewAdjuster();
+    this.closeOverlapMergePrompt();
+    this.buildingBuilder?.close?.(false);
+    this._clearOverrideButtonStates();
+    this.showToast('Draw the building footprint on the ground', 'info');
+    this.boxDrawer.startPolygonOverride('building', (ov) => {
+      if (!ov || !Array.isArray(ov.polygon) || ov.polygon.length < 3) return;
+      this.openBuildingBuilderForFootprint(ov);
+    });
+  }
+
+  openBuildingBuilderForFootprint(ov) {
+    if (!this.buildingBuilder || !ov?.polygon) return;
+    this.buildingBuilder.open({
+      id: ov.id || null,
+      polygon: ov.polygon,
+      initialSpec: ov.building || null,
+      onSave: async (finalSpec) => {
+        await this._appendOverrideAndCaptureThumb({
+          ...ov,
+          type: 'building',
+          building: finalSpec
+        });
+        this.showToast(`Added ${formatBuildingSummary(finalSpec)} building`, 'success');
+      },
+      onCancel: () => {}
+    });
+  }
+
+  editSimulatedBuilding(overrideId) {
+    const existing = this.currentOverrides.find((ov) => ov && ov.id === overrideId && ov.type === 'building');
+    if (!existing || !Array.isArray(existing.polygon) || !this.buildingBuilder) return;
+    this.closeWandPreviewAdjuster();
+    this.closeOverlapMergePrompt();
+    this.buildingBuilder.open({
+      id: existing.id,
+      polygon: existing.polygon,
+      initialSpec: existing.building || { mode: 'simulated' },
+      onSave: (finalSpec) => {
+        const target = this.currentOverrides.find((ov) => ov && ov.id === existing.id);
+        if (!target) return;
+        target.building = finalSpec;
+        target.label = formatBuildingSummary(finalSpec);
+        this.boxDrawer?.setShadeOverrides?.(this.currentOverrides);
+        this.renderOverrideList();
+        this.refreshModificationState();
+        this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
+        this.newProfileWizard?.refresh?.();
+        this.showToast(`Updated building (${formatBuildingSummary(finalSpec)})`, 'success');
+      }
+    });
   }
 
   async _appendOverrideAndCaptureThumb(ov) {
@@ -1904,9 +2035,12 @@ export class ShapeToolbar {
       ? 'Geology'
       : ov.type === 'already_cleared'
         ? 'Already Cleared'
-        : 'Removed';
+        : ov.type === 'building'
+          ? formatBuildingSummary(ov.building || { mode: 'from_canopy' })
+          : 'Removed';
     const newOverride = {
       ...ov,
+      ...(ov.type === 'building' && !ov.building ? { building: { mode: 'from_canopy' } } : {}),
       label: actionLabel,
       thumbnail: null
     };
@@ -2020,7 +2154,9 @@ export class ShapeToolbar {
       ? 'Geology'
       : type === 'already_cleared'
         ? 'Already Cleared'
-        : 'Remove Canopy';
+        : type === 'building'
+          ? 'Building'
+          : 'Remove Canopy';
     bar.innerHTML = `
       <div class="wand-preview-header">
         <span class="wand-preview-title">${typeLabel} Preview</span>
@@ -2213,7 +2349,9 @@ export class ShapeToolbar {
       ? 'Geology'
       : group.type === 'already_cleared'
         ? 'Already Cleared'
-        : 'Removed Canopy';
+        : group.type === 'building'
+          ? 'Building'
+          : 'Removed Canopy';
 
     this.openOverlapMergePrompt({
       count: group.indices.length,
@@ -2308,11 +2446,17 @@ export class ShapeToolbar {
   }
 
   setEditSubView(subView) {
-    const valid = subView === 'panels' || subView === 'to_geology' || subView === 'already_cleared' || subView === 'remove_canopy';
+    const valid =
+      subView === 'panels' ||
+      subView === 'to_geology' ||
+      subView === 'building' ||
+      subView === 'already_cleared' ||
+      subView === 'remove_canopy';
     const next = valid ? subView : null;
     if (this.editSubView !== next) {
       this.closeWandPreviewAdjuster();
       this.closeOverlapMergePrompt();
+      this.buildingBuilder?.close?.(true);
       if (this.boxDrawer?.isDrawingActive) {
         this.boxDrawer.cancelDrawing({ preserveHistory: false });
       }
@@ -2333,6 +2477,7 @@ export class ShapeToolbar {
     const titles = {
       panels: 'Panel Areas',
       to_geology: 'Mark Geology',
+      building: 'Add Buildings',
       already_cleared: 'Already Cleared',
       remove_canopy: 'Remove Canopy'
     };
@@ -2344,7 +2489,12 @@ export class ShapeToolbar {
       el.style.display = el.getAttribute('data-for') === next ? 'flex' : 'none';
     });
 
-    const visibleOverrideType = (next === 'to_geology' || next === 'already_cleared' || next === 'remove_canopy')
+    const visibleOverrideType = (
+      next === 'to_geology' ||
+      next === 'building' ||
+      next === 'already_cleared' ||
+      next === 'remove_canopy'
+    )
       ? next
       : null;
     this.boxDrawer?.setVisibleOverrideType?.(visibleOverrideType);
@@ -2388,10 +2538,21 @@ export class ShapeToolbar {
         } else if (Number.isFinite(ov.radius_m) && ov.radius_m > 0) {
           areaM2 = Math.PI * ov.radius_m * ov.radius_m;
         }
+        let subtitle = '';
+        let label = labelMap[ov.type] || ov.label || 'Area';
+        if (ov.type === 'building') {
+          label = formatBuildingSummary(ov.building);
+          if (ov.building?.mode === 'simulated' && Array.isArray(ov.polygon)) {
+            const m = computeBuildingMetrics(ov.polygon, ov.building);
+            subtitle = `${m.peakHeightM.toFixed(1)} m peak`;
+          }
+        }
         return {
           id: ov.id,
           type: ov.type,
-          label: labelMap[ov.type] || ov.label || 'Area',
+          label,
+          subtitle,
+          isSimulatedBuilding: Boolean(ov.type === 'building' && ov.building?.mode === 'simulated'),
           thumbnail: ov.thumbnail || null,
           areaM2
         };
@@ -2403,6 +2564,7 @@ export class ShapeToolbar {
     const counts = {
       panels: panelCount,
       to_geology: (this.currentOverrides || []).filter((ov) => ov?.type === 'to_geology').length,
+      building: (this.currentOverrides || []).filter((ov) => ov?.type === 'building').length,
       already_cleared: (this.currentOverrides || []).filter((ov) => ov?.type === 'already_cleared').length,
       remove_canopy: (this.currentOverrides || []).filter((ov) => ov?.type === 'remove_canopy').length
     };
@@ -2529,11 +2691,19 @@ export class ShapeToolbar {
         ? 'Geology'
         : ov.type === 'already_cleared'
           ? 'Already Cleared'
-          : 'Removed';
-      const title = matchingOverrides.length > 1 ? `${baseTitle} ${idx + 1}` : baseTitle;
+          : ov.type === 'building'
+            ? formatBuildingSummary(ov.building)
+            : 'Removed';
+      const title = ov.type === 'building'
+        ? baseTitle
+        : (matchingOverrides.length > 1 ? `${baseTitle} ${idx + 1}` : baseTitle);
       const areaM2 = Array.isArray(ov.polygon) && ov.polygon.length >= 3
         ? (computePolygonDimensions(ov.polygon)?.areaM2 || 0)
         : (Number.isFinite(ov.radius_m) ? Math.PI * ov.radius_m * ov.radius_m : 0);
+      const isSimBuilding = ov.type === 'building' && ov.building?.mode === 'simulated';
+      const peakStr = isSimBuilding && Array.isArray(ov.polygon)
+        ? ` · ${computeBuildingMetrics(ov.polygon, ov.building).peakHeightM.toFixed(1)} m`
+        : '';
 
       item.innerHTML = `
         <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove modification">
@@ -2542,14 +2712,29 @@ export class ShapeToolbar {
             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
           </svg>
         </button>
+        ${isSimBuilding ? `
+          <button class="btn btn-sm btn-square-icon btn-edit-building-3d" title="Edit 3D building shape">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M12 20h9"></path>
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+            </svg>
+          </button>
+        ` : ''}
         <div class="override-item-title">
           <span class="override-item-name"></span>
-          ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
+          ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²${peakStr}</span>` : ''}
         </div>
         <div class="view-item-thumb"></div>
       `;
 
       item.querySelector('.override-item-name').textContent = title;
+      const editBtn = item.querySelector('.btn-edit-building-3d');
+      if (editBtn) {
+        editBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.editSimulatedBuilding(ov.id);
+        });
+      }
 
       const thumbEl = item.querySelector('.view-item-thumb');
       if (ov.thumbnail) {

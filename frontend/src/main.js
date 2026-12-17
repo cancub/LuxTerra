@@ -22,6 +22,7 @@ import { PlaybackEngine } from './components/PlaybackEngine.js';
 import { PVConfigPanel } from './components/PVConfigPanel.js';
 import { SolarDashboard } from './components/SolarDashboard.js';
 import { SolarPanel3DLayer } from './components/SolarPanel3DLayer.js';
+import { Building3DLayer } from './components/Building3DLayer.js';
 import { rasterizePanelShadowMask, base64ToBytes, decodeBitmask } from './utils/maskDecoder.js';
 import { normalizeBboxCoords as normalizeBboxKey, normalizePolygonCoords as normalizePolygonKey } from './utils/geometry.js';
 import { runSimulation } from './services/api.js';
@@ -170,14 +171,23 @@ if (appContainer) {
 
   const shadowCanvasLayer = new ShadowCanvasLayer(map);
   const solarPanel3DLayer = new SolarPanel3DLayer();
+  const building3DLayer = new Building3DLayer();
 
   const addSolarPanelLayer = () => {
-    if (map.getLayer(solarPanel3DLayer.id)) return;
     const beforeId = map.getLayer('draw-box-stroke') ? 'draw-box-stroke' : undefined;
-    try {
-      map.addLayer(solarPanel3DLayer, beforeId);
-    } catch (err) {
-      console.warn('Failed to add SolarPanel3DLayer:', err);
+    if (!map.getLayer(building3DLayer.id)) {
+      try {
+        map.addLayer(building3DLayer, beforeId);
+      } catch (err) {
+        console.warn('Failed to add Building3DLayer:', err);
+      }
+    }
+    if (!map.getLayer(solarPanel3DLayer.id)) {
+      try {
+        map.addLayer(solarPanel3DLayer, beforeId);
+      } catch (err) {
+        console.warn('Failed to add SolarPanel3DLayer:', err);
+      }
     }
   };
 
@@ -186,6 +196,7 @@ if (appContainer) {
   } else {
     map.once('load', addSolarPanelLayer);
   }
+  map.on('style.load', addSolarPanelLayer);
 
   let currentBbox = null;
   let currentPolygon = null;
@@ -934,7 +945,8 @@ if (appContainer) {
       canopy_mode: pvConfig.canopyMode,
       shade_overrides: currentOverrides.map((ov) => ({
         type: ov.type,
-        ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m })
+        ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m }),
+        ...(ov.building ? { building: ov.building } : {})
       }))
     });
 
@@ -1008,7 +1020,8 @@ if (appContainer) {
         canopy_mode: pvConfig.canopyMode || 'seasonal',
         shade_overrides: currentOverrides.map((ov) => ({
           type: ov.type,
-          ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m })
+          ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m }),
+          ...(ov.building ? { building: ov.building } : {})
         }))
       };
 
@@ -1299,6 +1312,7 @@ if (appContainer) {
   // Restore saved rectangle/oblong shape on initial startup if persisted
   if (currentOverrides.length > 0) {
     boxDrawer.setShadeOverrides(currentOverrides);
+    building3DLayer.setBuildingsFromOverrides(currentOverrides);
   }
   if (savedState.selection) {
     boxDrawer.setSelection(savedState.selection);
@@ -1312,11 +1326,13 @@ if (appContainer) {
     settingsMount,
     settingsBtn: settingsCogBtn,
     boxDrawer,
+    building3DLayer,
     dateSelector,
     initialOverrides: currentOverrides,
     onOverridesChange: (overrides) => {
       currentOverrides = Array.isArray(overrides) ? overrides : [];
       updateShadeOverridesState(currentOverrides);
+      building3DLayer.setBuildingsFromOverrides(currentOverrides);
       if (currentBbox || currentContextBbox) {
         triggerSimulation();
       }
@@ -1360,6 +1376,7 @@ if (appContainer) {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];
       updateShadeOverridesState(currentOverrides);
       boxDrawer.setShadeOverrides(currentOverrides);
+      building3DLayer.setBuildingsFromOverrides(currentOverrides);
       if (costEstimatorPanel && ('homePoint' in view || 'trenchWaypoints' in view || 'frontEdgeIndex' in view)) {
         costEstimatorPanel.applyViewState({
           homePoint: view.homePoint || null,

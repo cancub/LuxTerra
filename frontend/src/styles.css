@@ -4272,3 +4272,181 @@ body.wizard-active .wand-preview-bar {
   color: var(--text-secondary);
   font-weight: 500;
 }
+
+/* ============================================================
+   3D Building Builder Panel & Buildings Sub-screen
+   ============================================================ */
+.shape-building-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+}
+
+.btn-building-simulate {
+  width: 100%;
+  justify-content: center;
+}
+
+.btn-building-canopy-shape {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+.building-builder-panel {
+  position: fixed;
+  top: 66px;
+  left: 12px;
+  z-index: 1070;
+  width: min(332px, calc(100vw - 24px));
+  max-height: calc(100vh - 90px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px;
+  border-radius: 14px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+}
+
+.building-builder-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.building-builder-title {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.building-builder-sub {
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+  margin-top: 2px;
+}
+
+.building-orbit-btns {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.building-metrics-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.05);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.building-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.building-metric-label {
+  font-size: 0.64rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  font-weight: 600;
+}
+
+.building-metric-val {
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
+.building-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.building-section-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.building-slider-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.building-slider-val {
+  font-size: 0.72rem;
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.building-ridge-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.building-rotate-90 {
+  padding: 2px 7px;
+  font-size: 0.68rem;
+}
+
+.building-slider {
+  width: 100%;
+  accent-color: var(--accent-sun, #ea580c);
+}
+
+.building-preset-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+}
+
+.building-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.building-preset-btn {
+  padding: 6px 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(255, 255, 255, 0.7);
+  color: var(--text-primary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.building-preset-btn:hover {
+  border-color: var(--accent-sun, #ea580c);
+  background: rgba(255, 255, 255, 0.95);
+}
+
+.building-preset-btn.active {
+  background: var(--accent-sun, #ea580c);
+  border-color: var(--accent-sun, #ea580c);
+  color: #ffffff;
+}
+
+.building-builder-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+}

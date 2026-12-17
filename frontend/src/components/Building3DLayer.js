@@ -1,0 +1,264 @@
+/**
+ * Building3DLayer Component
+ * Custom MapLibre GL 3D WebGL layer that renders simulated 3D buildings (walls + pitched roofs)
+ * directly on the live map using Relative-to-Center (RTC) Mercator coordinates.
+ */
+
+import maplibregl from 'maplibre-gl';
+import { METERS_PER_DEG_LAT } from '../utils/geometry.js';
+import { buildBuilding3DMesh } from '../utils/buildingGeometry.js';
+
+const MercatorCoordinate =
+  maplibregl.MercatorCoordinate || (maplibregl.default && maplibregl.default.MercatorCoordinate);
+
+const VERTEX_SHADER_SRC = `
+attribute vec3 a_pos;
+attribute vec4 a_color;
+
+uniform mat4 u_matrix;
+
+varying vec4 v_color;
+
+void main() {
+    gl_Position = u_matrix * vec4(a_pos, 1.0);
+    v_color = a_color;
+}
+`;
+
+const FRAGMENT_SHADER_SRC = `
+precision mediump float;
+
+varying vec4 v_color;
+
+void main() {
+    gl_FragColor = v_color;
+}
+`;
+
+export class Building3DLayer {
+  constructor(options = {}) {
+    this.id = options.id || 'building-3d-layer';
+    this.type = 'custom';
+    this.renderingMode = '3d';
+    this.visible = options.visible !== undefined ? options.visible : true;
+
+    this.map = null;
+    this.gl = null;
+    this.program = null;
+    this.aPosLocation = null;
+    this.aColorLocation = null;
+    this.uMatrixLocation = null;
+
+    this.faceBuffer = null;
+    this.lineBuffer = null;
+    this.faceVertexCount = 0;
+    this.lineVertexCount = 0;
+
+    this.anchorMerc = { x: 0, y: 0, z: 0 };
+    this.buildings = [];
+    this.previewBuilding = null;
+  }
+
+  onAdd(map, gl) {
+    this.map = map;
+    this.gl = gl;
+
+    const vs = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(vs, VERTEX_SHADER_SRC);
+    gl.compileShader(vs);
+
+    const fs = gl.createShader(gl.FRAGMENT_SHADER);
+    gl.shaderSource(fs, FRAGMENT_SHADER_SRC);
+    gl.compileShader(fs);
+
+    this.program = gl.createProgram();
+    gl.attachShader(this.program, vs);
+    gl.attachShader(this.program, fs);
+    gl.linkProgram(this.program);
+
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+
+    this.aPosLocation = gl.getAttribLocation(this.program, 'a_pos');
+    this.aColorLocation = gl.getAttribLocation(this.program, 'a_color');
+    this.uMatrixLocation = gl.getUniformLocation(this.program, 'u_matrix');
+
+    this.faceBuffer = gl.createBuffer();
+    this.lineBuffer = gl.createBuffer();
+
+    this._rebuildGeometry();
+  }
+
+  onRemove(map, gl) {
+    if (this.faceBuffer) gl.deleteBuffer(this.faceBuffer);
+    if (this.lineBuffer) gl.deleteBuffer(this.lineBuffer);
+    if (this.program) gl.deleteProgram(this.program);
+    this.faceBuffer = null;
+    this.lineBuffer = null;
+    this.program = null;
+    this.gl = null;
+    this.map = null;
+  }
+
+  setBuildingsFromOverrides(overrides) {
+    this.buildings = (Array.isArray(overrides) ? overrides : []).filter(
+      (ov) =>
+        ov &&
+        ov.type === 'building' &&
+        Array.isArray(ov.polygon) &&
+        ov.polygon.length >= 3 &&
+        ov.building &&
+        ov.building.mode === 'simulated'
+    );
+    this._rebuildGeometry();
+  }
+
+  setPreviewBuilding(preview) {
+    this.previewBuilding =
+      preview && Array.isArray(preview.polygon) && preview.polygon.length >= 3 && preview.building
+        ? preview
+        : null;
+    this._rebuildGeometry();
+  }
+
+  setVisible(visible) {
+    this.visible = Boolean(visible);
+    if (this.map) this.map.triggerRepaint();
+  }
+
+  _rebuildGeometry() {
+    const items = [];
+    const excludeId = this.previewBuilding?.id || null;
+    for (const b of this.buildings) {
+      if (excludeId && b.id === excludeId) continue;
+      items.push({ polygon: b.polygon, spec: b.building, isPreview: false });
+    }
+    if (this.previewBuilding) {
+      items.push({
+        polygon: this.previewBuilding.polygon,
+        spec: this.previewBuilding.building,
+        isPreview: true
+      });
+    }
+
+    if (items.length === 0 || !MercatorCoordinate) {
+      this.faceVertexCount = 0;
+      this.lineVertexCount = 0;
+      if (this.map) this.map.triggerRepaint();
+      return;
+    }
+
+    const meshes = items
+      .map((it) => ({
+        mesh: buildBuilding3DMesh(it.polygon, it.spec, { isPreview: it.isPreview })
+      }))
+      .filter((m) => m.mesh && m.mesh.triangles.length > 0);
+
+    if (meshes.length === 0) {
+      this.faceVertexCount = 0;
+      this.lineVertexCount = 0;
+      if (this.map) this.map.triggerRepaint();
+      return;
+    }
+
+    // Anchor at first building centroid for RTC precision
+    const anchorCenter = meshes[0].mesh.center;
+    const anchor = MercatorCoordinate.fromLngLat(anchorCenter, 0);
+    this.anchorMerc = { x: anchor.x, y: anchor.y, z: anchor.z || 0 };
+
+    const faceArr = [];
+    const lineArr = [];
+
+    const pushVert = (arr, merc, color) => {
+      arr.push(
+        merc.x - this.anchorMerc.x,
+        merc.y - this.anchorMerc.y,
+        (merc.z || 0) - this.anchorMerc.z,
+        color[0],
+        color[1],
+        color[2],
+        color[3]
+      );
+    };
+
+    for (const { mesh } of meshes) {
+      const [cLon, cLat] = mesh.center;
+      const mPerLon = mesh.mPerLon;
+      const toMerc = (pt) => {
+        const lon = cLon + pt[0] / mPerLon;
+        const lat = cLat + pt[1] / METERS_PER_DEG_LAT;
+        return MercatorCoordinate.fromLngLat([lon, lat], pt[2]);
+      };
+
+      for (const tri of mesh.triangles) {
+        pushVert(faceArr, toMerc(tri.p0), tri.color);
+        pushVert(faceArr, toMerc(tri.p1), tri.color);
+        pushVert(faceArr, toMerc(tri.p2), tri.color);
+      }
+      for (const edge of mesh.edges) {
+        pushVert(lineArr, toMerc(edge.p0), edge.color);
+        pushVert(lineArr, toMerc(edge.p1), edge.color);
+      }
+    }
+
+    const faceData = new Float32Array(faceArr);
+    const lineData = new Float32Array(lineArr);
+    this.faceVertexCount = faceData.length / 7;
+    this.lineVertexCount = lineData.length / 7;
+
+    if (this.gl && this.faceBuffer && this.lineBuffer) {
+      const gl = this.gl;
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.faceBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, faceData, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, lineData, gl.STATIC_DRAW);
+    }
+
+    if (this.map) this.map.triggerRepaint();
+  }
+
+  render(gl, matrix) {
+    if (!this.visible || !this.program || (this.faceVertexCount === 0 && this.lineVertexCount === 0)) {
+      return;
+    }
+
+    // Apply RTC translation to projection matrix
+    const rtcMatrix = new Float64Array(matrix);
+    const ax = this.anchorMerc.x;
+    const ay = this.anchorMerc.y;
+    const az = this.anchorMerc.z;
+    rtcMatrix[12] = matrix[0] * ax + matrix[4] * ay + matrix[8] * az + matrix[12];
+    rtcMatrix[13] = matrix[1] * ax + matrix[5] * ay + matrix[9] * az + matrix[13];
+    rtcMatrix[14] = matrix[2] * ax + matrix[6] * ay + matrix[10] * az + matrix[14];
+    rtcMatrix[15] = matrix[3] * ax + matrix[7] * ay + matrix[11] * az + matrix[15];
+
+    gl.useProgram(this.program);
+    gl.uniformMatrix4fv(this.uMatrixLocation, false, new Float32Array(rtcMatrix));
+
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LEQUAL);
+    gl.depthMask(true);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.disable(gl.CULL_FACE);
+
+    const stride = 7 * 4;
+    if (this.faceVertexCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.faceBuffer);
+      gl.enableVertexAttribArray(this.aPosLocation);
+      gl.vertexAttribPointer(this.aPosLocation, 3, gl.FLOAT, false, stride, 0);
+      gl.enableVertexAttribArray(this.aColorLocation);
+      gl.vertexAttribPointer(this.aColorLocation, 4, gl.FLOAT, false, stride, 3 * 4);
+      gl.drawArrays(gl.TRIANGLES, 0, this.faceVertexCount);
+    }
+
+    if (this.lineVertexCount > 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.lineBuffer);
+      gl.enableVertexAttribArray(this.aPosLocation);
+      gl.vertexAttribPointer(this.aPosLocation, 3, gl.FLOAT, false, stride, 0);
+      gl.enableVertexAttribArray(this.aColorLocation);
+      gl.vertexAttribPointer(this.aColorLocation, 4, gl.FLOAT, false, stride, 3 * 4);
+      gl.drawArrays(gl.LINES, 0, this.lineVertexCount);
+    }
+  }
+}
