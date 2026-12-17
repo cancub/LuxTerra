@@ -90,9 +90,14 @@ export class SparklineChart {
           <svg class="sparkline-svg" viewBox="0 0 ${this.width} ${this.height}" preserveAspectRatio="none" style="width: 100%; height: ${this.height}px; display: block; overflow: visible;">
             <defs>
               <linearGradient id="powerGradient" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#cbd5e1" stop-opacity="0.2" />
-                <stop offset="50%" stop-color="#ea580c" stop-opacity="0.82" />
-                <stop offset="100%" stop-color="#cbd5e1" stop-opacity="0.2" />
+                <stop offset="0%" stop-color="#cbd5e1" stop-opacity="0" />
+                <stop offset="50%" stop-color="#ea580c" stop-opacity="1" />
+                <stop offset="100%" stop-color="#cbd5e1" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="powerLineGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#ea580c" stop-opacity="0" />
+                <stop offset="50%" stop-color="#ea580c" stop-opacity="1" />
+                <stop offset="100%" stop-color="#ea580c" stop-opacity="0" />
               </linearGradient>
               <linearGradient id="canopyLossGradient" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stop-color="#10b981" stop-opacity="0.34" />
@@ -112,9 +117,9 @@ export class SparklineChart {
             <polygon class="canopy-loss-area" points="" fill="url(#canopyLossGradient)" style="display: none;" />
             <path class="canopy-shell-line" d="" fill="none" stroke="#059669" stroke-width="1.4" stroke-dasharray="3,2.5" stroke-opacity="0.90" style="display: none;" />
 
-            <!-- Layer 1: Actual Power (bottom layer, horizontal scrubber gradient) -->
+            <!-- Layer 1: Actual Power (bottom layer, seamless 100%-opaque horizontal scrubber gradient) -->
             <polygon class="chart-area" points="" fill="url(#powerGradient)" />
-            <polyline class="chart-line" points="" fill="none" stroke="#ea580c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            <polyline class="chart-line" points="" fill="none" stroke="url(#powerLineGradient)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
 
             <!-- Layer 4: 100% Sunny Clear-Sky Ceiling (dotted shell when cloud cover > 0%) -->
             <polyline class="clear-sky-line" points="" fill="none" stroke="#0284c7" stroke-width="1.4" stroke-dasharray="2,3" stroke-opacity="0.78" style="display: none;" />
@@ -142,6 +147,7 @@ export class SparklineChart {
 
     this.svg = this.element.querySelector('.sparkline-svg');
     this.powerGradientEl = this.element.querySelector('#powerGradient');
+    this.powerLineGradientEl = this.element.querySelector('#powerLineGradient');
     this.area = this.element.querySelector('.chart-area');
     this.line = this.element.querySelector('.chart-line');
     this.clearSkyLine = this.element.querySelector('.clear-sky-line');
@@ -186,8 +192,9 @@ export class SparklineChart {
     const n = this.timeseries.length;
     if (n === 0) return;
 
-    const stopsCount = Math.max(2, Math.min(48, n));
-    const stopMarkup = [];
+    const stopsCount = Math.max(2, Math.min(64, n));
+    const fillStops = [];
+    const lineStops = [];
     for (let k = 0; k < stopsCount; k++) {
       const frac = stopsCount > 1 ? k / (stopsCount - 1) : 0;
       const idx = Math.min(n - 1, Math.round(frac * (n - 1)));
@@ -195,15 +202,21 @@ export class SparklineChart {
       const pct = (frac * 100).toFixed(1);
 
       if (!item || item.is_daylight === false) {
-        stopMarkup.push(`<stop offset="${pct}%" stop-color="#cbd5e1" stop-opacity="0.18" />`);
+        fillStops.push(`<stop offset="${pct}%" stop-color="#cbd5e1" stop-opacity="0" />`);
+        lineStops.push(`<stop offset="${pct}%" stop-color="#cbd5e1" stop-opacity="0" />`);
       } else {
         const ratio = maxUnimpededKw > 1e-6 ? Math.max(0, Math.min(1, powers[idx] / maxUnimpededKw)) : 0;
         const col = interpolatePowerColor(ratio);
-        const opacity = (0.45 + 0.40 * ratio).toFixed(2);
-        stopMarkup.push(`<stop offset="${pct}%" stop-color="${col}" stop-opacity="${opacity}" />`);
+        // Full opacity matches the opaque scrubber track below with zero visible seam
+        fillStops.push(`<stop offset="${pct}%" stop-color="${col}" stop-opacity="1" />`);
+        const lineOp = powers[idx] > LOSS_EPSILON_KW ? '0.95' : '0';
+        lineStops.push(`<stop offset="${pct}%" stop-color="#ea580c" stop-opacity="${lineOp}" />`);
       }
     }
-    this.powerGradientEl.innerHTML = stopMarkup.join('');
+    this.powerGradientEl.innerHTML = fillStops.join('');
+    if (this.powerLineGradientEl && typeof this.powerLineGradientEl.innerHTML !== 'undefined') {
+      this.powerLineGradientEl.innerHTML = lineStops.join('');
+    }
   }
 
   setData(timeseries, scaleFactor = 1.0, clearSkyTimeseries = null) {

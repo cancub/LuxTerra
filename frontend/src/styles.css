@@ -4491,8 +4491,8 @@ body.wizard-active .wand-preview-bar {
   max-height: 84px;
   opacity: 1;
   pointer-events: auto;
-  /* Pull baseline down 4px so SVG y=height touches the top edge of the centered 8px scrubber track */
-  margin-bottom: -4px;
+  /* Overlap 5px so SVG y=height merges cleanly into the top of the 8px scrubber track with zero subpixel seam */
+  margin-bottom: -5px;
 }
 
 .scrubber-power-curve-drawer.is-expanded .sparkline-svg {
@@ -4502,12 +4502,13 @@ body.wizard-active .wand-preview-bar {
 .scrubber-hover-zone:has(.scrubber-power-curve-drawer.is-expanded) .sky-gradient-track {
   border-top-left-radius: 0 !important;
   border-top-right-radius: 0 !important;
+  box-shadow: none !important;
 }
 
 .scrubber-pin-badge {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: 4px;
+  right: 6px;
   z-index: 4;
   display: inline-flex;
   align-items: center;
