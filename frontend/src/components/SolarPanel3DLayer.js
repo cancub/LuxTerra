@@ -49,10 +49,10 @@ void main() {
 `;
 
 // Color palette
-const COL_SUNLIT_TOP = [0.96, 0.98, 1.00, 0.98];      // Crisp sunlit white with light sky reflection
-const COL_SUNLIT_BOT = [0.90, 0.93, 0.96, 0.98];      // Crisp architectural white
+const COL_SUNLIT_TOP = [0.96, 0.98, 1.00, 1.00];      // Crisp sunlit white with light sky reflection
+const COL_SUNLIT_BOT = [0.90, 0.93, 0.96, 1.00];      // Crisp architectural white
 const COL_CANOPY_SHADE = [26 / 255, 99 / 255, 45 / 255, 177 / 255]; // #1A632DB1 starting canopy shade
-const COL_GEOLOGICAL_SHADE = [0.06, 0.09, 0.16, 0.96];               // Deep dark slate geological/terrain/self shadow
+const COL_GEOLOGICAL_SHADE = [0.06, 0.09, 0.16, 1.00];               // Deep dark slate geological/terrain/self shadow
 // Stepped green-to-dark-shadow canopy gradient (levels 1..6); level 7+ saturates to COL_GEOLOGICAL_SHADE
 const COL_CANOPY_SHADE_LEVELS = Array.from({ length: 6 }, (_, k) => {
   const t = k / 6;
@@ -1072,8 +1072,13 @@ export class SolarPanel3DLayer {
 
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
+    if (typeof gl.depthMask === 'function') gl.depthMask(true);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    if (typeof gl.blendFuncSeparate === 'function') {
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    }
     gl.disable(gl.CULL_FACE); // Two-sided viewing for tilted racking structures
 
     // 1. Draw 3D Tilted Panel Faces (TRIANGLES)
