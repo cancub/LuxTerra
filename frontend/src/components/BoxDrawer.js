@@ -56,6 +56,7 @@ export class BoxDrawer {
     this.currentContextPolygon = null;
     this.isEditingContext = false;
     this.overlapHighlightPolygons = [];
+    this.visibleOverrideType = null;
     this.onPanelPolygonCommitted = null;
 
     // Multi-point polygon drawing state
@@ -925,6 +926,13 @@ export class BoxDrawer {
     this.renderOverrideCircles();
   }
 
+  setVisibleOverrideType(type) {
+    const next = type || null;
+    if (this.visibleOverrideType === next) return;
+    this.visibleOverrideType = next;
+    this.renderOverrideCircles();
+  }
+
   setOverlapHighlightPolygons(rings) {
     this.overlapHighlightPolygons = Array.isArray(rings) ? rings.filter((r) => Array.isArray(r) && r.length >= 3) : [];
     this.renderOverlapHighlight();
@@ -953,9 +961,12 @@ export class BoxDrawer {
   renderOverrideCircles() {
     const src = typeof this.map.getSource === 'function' ? this.map.getSource('draw-overrides-source') : null;
     if (!src) return;
-    const visibleOverrides = this.hoveredOverrideId
-      ? this.overrideCircles.filter((ov) => ov && ov.id === this.hoveredOverrideId)
-      : [];
+    const visibleOverrides = this.overrideCircles.filter((ov) => {
+      if (!ov) return false;
+      if (this.hoveredOverrideId && ov.id === this.hoveredOverrideId) return true;
+      if (this.visibleOverrideType && ov.type === this.visibleOverrideType) return true;
+      return false;
+    });
     const features = visibleOverrides
       .map((ov, idx) => {
         if (!ov) return null;
@@ -974,7 +985,10 @@ export class BoxDrawer {
         return {
           type: 'Feature',
           id: idx + 1,
-          properties: { overrideType: ov.type },
+          properties: {
+            overrideType: ov.type,
+            isHovered: Boolean(this.hoveredOverrideId && ov.id === this.hoveredOverrideId)
+          },
           geometry: { type: 'Polygon', coordinates: [poly] }
         };
       })

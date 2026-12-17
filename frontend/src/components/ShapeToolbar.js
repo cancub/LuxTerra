@@ -293,6 +293,7 @@ export class ShapeToolbar {
     this.isRestoringCamera = false;
     this.isApplyingHistory = false;
     this.hasActiveShape = false;
+    this.editSubView = null; // null | 'panels' | 'to_geology' | 'already_cleared' | 'remove_canopy'
     this.cardMode = null; // 'load' | 'new' | 'edit' | null
     this.cardTransitionTimer = null;
     this.isBackfillingPreviews = false;
@@ -569,75 +570,147 @@ export class ShapeToolbar {
               </button>
               <button class="btn btn-sm btn-square-icon btn-mobile-edit-expand" type="button" aria-expanded="false" title="Expand edit tools &amp; array specs"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg></button>
             </div>
-            <div class="shape-panel-area-row">
-              <button class="btn btn-sm btn-add-panel-area" type="button" title="Draw a solar panel area (click &amp; drag for rectangle, or click points for custom polygon)">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-                  <line x1="12" y1="15" x2="12" y2="21"></line>
-                  <line x1="9" y1="18" x2="15" y2="18"></line>
-                </svg>
-                <span class="add-panel-area-label">Add Panel Area</span>
-              </button>
+            <div class="shape-edit-hub">
+              <div class="shape-context-row">
+                <button class="btn btn-sm btn-context-toggle" title="Add or modify the extra shadow container box">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <rect x="2" y="2" width="20" height="20" rx="3" ry="3" stroke-dasharray="3 3"></rect>
+                    <rect x="7" y="7" width="10" height="10" rx="1" ry="1"></rect>
+                  </svg>
+                  <span class="context-label">Shadow Box</span>
+                </button>
+              </div>
+              <div class="selection-hub-list edit-hub-list">
+                <button type="button" class="selection-hub-btn" data-edit-subview="panels" title="Add or manage solar panel areas">
+                  <span class="selection-hub-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                      <line x1="12" y1="15" x2="12" y2="21"></line>
+                      <line x1="9" y1="18" x2="15" y2="18"></line>
+                    </svg>
+                  </span>
+                  <span class="selection-hub-text">
+                    <span class="selection-hub-title">Panel Areas</span>
+                  </span>
+                  <span class="selection-hub-badge" data-edit-badge="panels" style="display: none;">0</span>
+                  <svg class="selection-hub-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+                <button type="button" class="selection-hub-btn" data-edit-subview="to_geology" title="Mark buildings or rock as opaque geology instead of canopy">
+                  <span class="selection-hub-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
+                      <path d="M8 15l3-5 2 3 2-2 2 4z"></path>
+                    </svg>
+                  </span>
+                  <span class="selection-hub-text">
+                    <span class="selection-hub-title">Mark Geology</span>
+                  </span>
+                  <span class="selection-hub-badge" data-edit-badge="to_geology" style="display: none;">0</span>
+                  <svg class="selection-hub-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+                <button type="button" class="selection-hub-btn" data-edit-subview="already_cleared" title="Mark trees already cut since the LiDAR scan">
+                  <span class="selection-hub-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
+                      <polyline points="8.5 12.5 11 15 16 9.5"></polyline>
+                    </svg>
+                  </span>
+                  <span class="selection-hub-text">
+                    <span class="selection-hub-title">Already Cleared</span>
+                  </span>
+                  <span class="selection-hub-badge" data-edit-badge="already_cleared" style="display: none;">0</span>
+                  <svg class="selection-hub-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+                <button type="button" class="selection-hub-btn" data-edit-subview="remove_canopy" title="Remove trees to increase solar potential">
+                  <span class="selection-hub-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
+                      <line x1="8" y1="8" x2="16" y2="16"></line>
+                      <line x1="16" y1="8" x2="8" y2="16"></line>
+                    </svg>
+                  </span>
+                  <span class="selection-hub-text">
+                    <span class="selection-hub-title">Remove Canopy</span>
+                  </span>
+                  <span class="selection-hub-badge" data-edit-badge="remove_canopy" style="display: none;">0</span>
+                  <svg class="selection-hub-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
+              </div>
             </div>
-            <div class="shape-context-row">
-              <button class="btn btn-sm btn-context-toggle" title="Add or modify the extra shadow container box">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <rect x="2" y="2" width="20" height="20" rx="3" ry="3" stroke-dasharray="3 3"></rect>
-                  <rect x="7" y="7" width="10" height="10" rx="1" ry="1"></rect>
-                </svg>
-                <span class="context-label">Shadow Box</span>
-              </button>
+            <div class="shape-edit-subscreen" style="display: none;">
+              <div class="subscreen-header">
+                <button type="button" class="btn btn-sm subscreen-back-btn btn-edit-subscreen-back" title="Back to edit menu">← Back</button>
+                <div class="subscreen-title edit-subscreen-title"></div>
+              </div>
+              <div class="edit-subscreen-actions shape-panel-area-row" data-for="panels" style="display: none;">
+                <button class="btn btn-sm btn-add-panel-area" type="button" title="Draw a solar panel area (click &amp; drag for rectangle, or click points for custom polygon)">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                    <line x1="12" y1="15" x2="12" y2="21"></line>
+                    <line x1="9" y1="18" x2="15" y2="18"></line>
+                  </svg>
+                  <span class="add-panel-area-label">Add Panel Area</span>
+                </button>
+              </div>
+              <div class="edit-subscreen-actions shape-override-row" data-for="to_geology" style="display: none;">
+                <button class="btn btn-sm btn-override-geology" title="Draw a polygon to mark objects (rock, house) as opaque geology instead of canopy">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
+                    <path d="M8 15l3-5 2 3 2-2 2 4z"></path>
+                  </svg>
+                  <span>Shape Builder</span>
+                </button>
+                <button class="btn btn-sm btn-override-wand btn-override-geology-wand" type="button" title="Magic Wand: click/tap a building or object on the map to auto-select its boundary">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
+                    <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
+                    <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
+                  </svg>
+                </button>
+              </div>
+              <div class="edit-subscreen-actions shape-override-row" data-for="already_cleared" style="display: none;">
+                <button class="btn btn-sm btn-override-cleared" title="Draw a polygon for trees already cut since the LiDAR scan (removes outdated canopy without adding clearing cost or permits)">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
+                    <polyline points="8.5 12.5 11 15 16 9.5"></polyline>
+                  </svg>
+                  <span>Shape Builder</span>
+                </button>
+                <button class="btn btn-sm btn-override-wand btn-override-cleared-wand" type="button" title="Magic Wand: click/tap outdated canopy that was already cut since the LiDAR scan">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
+                    <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
+                    <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
+                  </svg>
+                </button>
+              </div>
+              <div class="edit-subscreen-actions shape-override-row" data-for="remove_canopy" style="display: none;">
+                <button class="btn btn-sm btn-override-canopy" title="Draw a polygon to remove canopy elements that are no longer present">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
+                    <line x1="8" y1="8" x2="16" y2="16"></line>
+                    <line x1="16" y1="8" x2="8" y2="16"></line>
+                  </svg>
+                  <span>Shape Builder</span>
+                </button>
+                <button class="btn btn-sm btn-override-wand btn-override-canopy-wand" type="button" title="Magic Wand: click/tap a tree or canopy object on the map to auto-select its boundary">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
+                    <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
+                    <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
+                  </svg>
+                </button>
+              </div>
+              <div class="override-list" style="display: none;"></div>
             </div>
-            <div class="shape-override-row">
-              <button class="btn btn-sm btn-override-geology" title="Draw a polygon to mark objects (rock, house) as opaque geology instead of canopy">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
-                  <path d="M8 15l3-5 2 3 2-2 2 4z"></path>
-                </svg>
-                <span>Mark Geology</span>
-              </button>
-              <button class="btn btn-sm btn-override-wand btn-override-geology-wand" type="button" title="Magic Wand: click/tap a building or object on the map to auto-select its boundary">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
-                  <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
-                  <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
-                </svg>
-              </button>
-            </div>
-            <div class="shape-override-row">
-              <button class="btn btn-sm btn-override-cleared" title="Draw a polygon for trees already cut since the LiDAR scan (removes outdated canopy without adding clearing cost or permits)">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
-                  <polyline points="8.5 12.5 11 15 16 9.5"></polyline>
-                </svg>
-                <span>Already Cleared</span>
-              </button>
-              <button class="btn btn-sm btn-override-wand btn-override-cleared-wand" type="button" title="Magic Wand: click/tap outdated canopy that was already cut since the LiDAR scan">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
-                  <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
-                  <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
-                </svg>
-              </button>
-            </div>
-            <div class="shape-override-row">
-              <button class="btn btn-sm btn-override-canopy" title="Draw a polygon to remove canopy elements that are no longer present">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                  <circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle>
-                  <line x1="8" y1="8" x2="16" y2="16"></line>
-                  <line x1="16" y1="8" x2="8" y2="16"></line>
-                </svg>
-                <span>Remove Canopy</span>
-              </button>
-              <button class="btn btn-sm btn-override-wand btn-override-canopy-wand" type="button" title="Magic Wand: click/tap a tree or canopy object on the map to auto-select its boundary">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M15 4V2"></path><path d="M15 16v-2"></path><path d="M8 9h2"></path><path d="M20 9h2"></path>
-                  <path d="M17.8 11.8L19 13"></path><path d="M15 9h0"></path><path d="M17.8 6.2L19 5"></path>
-                  <path d="M3 21l9-9"></path><path d="M12.2 6.2L11 5"></path>
-                </svg>
-              </button>
-            </div>
-            <div class="override-list" style="display: none;"></div>
             <div class="shape-daily-energy-mount"></div>
           </div>
         </div>
@@ -677,6 +750,10 @@ export class ShapeToolbar {
         const sel = this.boxDrawer?.getSelection?.();
         return sel?.polygons?.length || (sel?.polygon ? 1 : 0);
       },
+      onGetPanelAreas: () => this._getPanelAreaListItems(),
+      onDeletePanelArea: (idx) => this.deletePanelArea(idx),
+      onGetOverridesByType: (type) => this._getOverrideListItemsByType(type),
+      onDeleteOverride: (id) => this.deleteOverride(id),
       onSetOverlays: (overlays) => this.onSetOverlays(overlays),
       onEnsureSatelliteBase: () => this.onEnsureSatelliteBase(),
       onRunSimulationAndWait: () => this.onRunSimulationAndWait(),
@@ -715,6 +792,12 @@ export class ShapeToolbar {
 
     this.shapeNameInput = this.element.querySelector('.shape-name-input');
     this.editBar = this.element.querySelector('.shape-edit-bar');
+    this.editHubEl = this.element.querySelector('.shape-edit-hub');
+    this.editSubscreenEl = this.element.querySelector('.shape-edit-subscreen');
+    this.editSubscreenTitleEl = this.element.querySelector('.edit-subscreen-title');
+    this.btnEditSubscreenBack = this.element.querySelector('.btn-edit-subscreen-back');
+    this.editHubButtons = Array.from(this.element.querySelectorAll('[data-edit-subview]'));
+    this.editSubscreenActions = Array.from(this.element.querySelectorAll('.edit-subscreen-actions'));
     this.btnAddPanelArea = this.element.querySelector('.btn-add-panel-area');
     this.btnContextToggle = this.element.querySelector('.btn-context-toggle');
     this.contextLabel = this.element.querySelector('.context-label');
@@ -1041,6 +1124,23 @@ export class ShapeToolbar {
     }
 
     // Mark Geology / Remove Canopy override buttons
+    this.editHubButtons.forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const sub = btn.getAttribute('data-edit-subview');
+        if (sub) {
+          this.setEditSubView(sub);
+        }
+      });
+    });
+
+    if (this.btnEditSubscreenBack) {
+      this.btnEditSubscreenBack.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.setEditSubView(null);
+      });
+    }
+
     if (this.btnOverrideGeology) {
       this.btnOverrideGeology.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1155,8 +1255,13 @@ export class ShapeToolbar {
   }
 
   setCardMode(mode) {
-    if (mode !== 'edit' && this.boxDrawer?.isMoveMode) {
-      this.boxDrawer.stopMoveMode();
+    if (mode !== 'edit') {
+      if (this.boxDrawer?.isMoveMode) {
+        this.boxDrawer.stopMoveMode();
+      }
+      if (this.editSubView !== null) {
+        this.setEditSubView(null);
+      }
     }
     if (mode !== 'wizard' && this.newProfileWizard?.isActive) {
       this.newProfileWizard.cleanup();
@@ -1253,6 +1358,7 @@ export class ShapeToolbar {
   startNewBlankProfile() {
     this.closeWandPreviewAdjuster();
     this.closeOverlapMergePrompt();
+    this.setEditSubView(null);
     this.isBlankEditSession = true;
     this.boxDrawer.clearSelection();
     this.setActiveViewId(null);
@@ -1603,6 +1709,8 @@ export class ShapeToolbar {
   loadView(view) {
     recordClientAction('shape_load');
     this.closeWandPreviewAdjuster();
+    this.closeOverlapMergePrompt();
+    this.setEditSubView(null);
     this.isBlankEditSession = false;
     this.setActiveViewId(view.id);
     this.loadedShapeSnapshot = (view.polygons || view.polygon || view.bbox)
@@ -2187,6 +2295,114 @@ export class ShapeToolbar {
     this.boxDrawer?.removePolygonAt?.(index);
     this.renderOverrideList();
     this.refreshModificationState();
+    this.newProfileWizard?.refresh?.();
+  }
+
+  setEditSubView(subView) {
+    const valid = subView === 'panels' || subView === 'to_geology' || subView === 'already_cleared' || subView === 'remove_canopy';
+    const next = valid ? subView : null;
+    if (this.editSubView !== next) {
+      this.closeWandPreviewAdjuster();
+      this.closeOverlapMergePrompt();
+      if (this.boxDrawer?.isDrawingActive) {
+        this.boxDrawer.cancelDrawing({ preserveHistory: false });
+      }
+      this._clearOverrideButtonStates();
+      this.boxDrawer?.setHoveredOverrideId?.(null);
+    }
+
+    this.editSubView = next;
+
+    if (this.editHubEl) {
+      this.editHubEl.style.display = next ? 'none' : 'flex';
+    }
+    if (this.editSubscreenEl) {
+      this.editSubscreenEl.style.display = next ? 'flex' : 'none';
+    }
+
+    const titles = {
+      panels: 'Panel Areas',
+      to_geology: 'Mark Geology',
+      already_cleared: 'Already Cleared',
+      remove_canopy: 'Remove Canopy'
+    };
+    if (this.editSubscreenTitleEl) {
+      this.editSubscreenTitleEl.textContent = next ? (titles[next] || '') : '';
+    }
+
+    (this.editSubscreenActions || []).forEach((el) => {
+      el.style.display = el.getAttribute('data-for') === next ? 'flex' : 'none';
+    });
+
+    const visibleOverrideType = (next === 'to_geology' || next === 'already_cleared' || next === 'remove_canopy')
+      ? next
+      : null;
+    this.boxDrawer?.setVisibleOverrideType?.(visibleOverrideType);
+
+    this.renderOverrideList();
+  }
+
+  _getPanelAreaListItems() {
+    const selection = this.boxDrawer?.getSelection?.();
+    const panelPolys = Array.isArray(selection?.polygons) ? selection.polygons : [];
+    if (!this._panelAreaThumbs) this._panelAreaThumbs = new Map();
+    return panelPolys.map((poly, pIdx) => {
+      const title = panelPolys.length > 1 ? `Panels ${pIdx + 1}` : 'Panels';
+      const polyKey = JSON.stringify(normalizePolygon(poly));
+      const thumbUrl = this._panelAreaThumbs.get(polyKey) || null;
+      if (!thumbUrl) {
+        this._ensurePanelAreaThumb(poly, polyKey);
+      }
+      const dims = computePolygonDimensions(poly);
+      return {
+        index: pIdx,
+        title,
+        thumbnail: thumbUrl,
+        areaM2: dims?.areaM2 || 0
+      };
+    });
+  }
+
+  _getOverrideListItemsByType(type) {
+    const labelMap = {
+      to_geology: 'Geology',
+      already_cleared: 'Already Cleared',
+      remove_canopy: 'Removed'
+    };
+    return (this.currentOverrides || [])
+      .filter((ov) => ov && ov.type === type)
+      .map((ov) => {
+        let areaM2 = 0;
+        if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+          areaM2 = computePolygonDimensions(ov.polygon)?.areaM2 || 0;
+        } else if (Number.isFinite(ov.radius_m) && ov.radius_m > 0) {
+          areaM2 = Math.PI * ov.radius_m * ov.radius_m;
+        }
+        return {
+          id: ov.id,
+          type: ov.type,
+          label: labelMap[ov.type] || ov.label || 'Area',
+          thumbnail: ov.thumbnail || null,
+          areaM2
+        };
+      });
+  }
+
+  _updateEditHubBadges(panelCount) {
+    if (!this.element) return;
+    const counts = {
+      panels: panelCount,
+      to_geology: (this.currentOverrides || []).filter((ov) => ov?.type === 'to_geology').length,
+      already_cleared: (this.currentOverrides || []).filter((ov) => ov?.type === 'already_cleared').length,
+      remove_canopy: (this.currentOverrides || []).filter((ov) => ov?.type === 'remove_canopy').length
+    };
+    Object.entries(counts).forEach(([key, count]) => {
+      const badge = this.element.querySelector(`[data-edit-badge="${key}"]`);
+      if (badge) {
+        badge.textContent = String(count);
+        badge.style.display = count > 0 ? 'inline-flex' : 'none';
+      }
+    });
   }
 
   _ensurePanelAreaThumb(poly, polyKey) {
@@ -2203,6 +2419,7 @@ export class ShapeToolbar {
           if (thumb) {
             this._panelAreaThumbs.set(polyKey, thumb);
             this.renderOverrideList();
+            this.newProfileWizard?.refresh?.();
           }
         })
         .catch(() => {
@@ -2214,15 +2431,14 @@ export class ShapeToolbar {
   }
 
   renderOverrideList() {
+    const selection = this.boxDrawer?.getSelection?.();
+    const panelPolys = Array.isArray(selection?.polygons) ? selection.polygons : [];
+    this._updateEditHubBadges(panelPolys.length);
+
     if (!this.overrideList) return;
     this.overrideList.innerHTML = '';
 
-    const selection = this.boxDrawer?.getSelection?.();
-    const panelPolys = Array.isArray(selection?.polygons) ? selection.polygons : [];
-    const hasOverrides = Array.isArray(this.currentOverrides) && this.currentOverrides.length > 0;
-
-    if (panelPolys.length === 0 && !hasOverrides) {
-      this.boxDrawer?.setHoveredOverrideId?.(null);
+    if (!this.editSubView) {
       this.overrideList.style.display = 'none';
       return;
     }
@@ -2230,55 +2446,84 @@ export class ShapeToolbar {
     this.overrideList.style.display = 'flex';
     if (!this._panelAreaThumbs) this._panelAreaThumbs = new Map();
 
-    panelPolys.forEach((poly, pIdx) => {
-      const item = document.createElement('div');
-      item.className = 'override-item panel-area-item';
-      const title = panelPolys.length > 1 ? `Panels ${pIdx + 1}` : 'Panels';
-      const polyKey = JSON.stringify(normalizePolygon(poly));
-      const thumbUrl = this._panelAreaThumbs.get(polyKey) || null;
-      if (!thumbUrl) {
-        this._ensurePanelAreaThumb(poly, polyKey);
+    if (this.editSubView === 'panels') {
+      if (panelPolys.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'subscreen-empty';
+        empty.textContent = 'No panel areas placed yet.';
+        this.overrideList.appendChild(empty);
+        return;
       }
 
-      item.innerHTML = `
-        <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove panel area">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="3 6 5 6 21 6"></polyline>
-            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
-          </svg>
-        </button>
-        <div class="override-item-title"></div>
-        <div class="view-item-thumb"></div>
-      `;
+      panelPolys.forEach((poly, pIdx) => {
+        const item = document.createElement('div');
+        item.className = 'override-item panel-area-item';
+        const title = panelPolys.length > 1 ? `Panels ${pIdx + 1}` : 'Panels';
+        const polyKey = JSON.stringify(normalizePolygon(poly));
+        const thumbUrl = this._panelAreaThumbs.get(polyKey) || null;
+        if (!thumbUrl) {
+          this._ensurePanelAreaThumb(poly, polyKey);
+        }
+        const areaM2 = computePolygonDimensions(poly)?.areaM2 || 0;
 
-      item.querySelector('.override-item-title').textContent = title;
-      const thumbEl = item.querySelector('.view-item-thumb');
-      if (thumbUrl) {
-        const img = document.createElement('img');
-        img.src = thumbUrl;
-        img.alt = title;
-        thumbEl.appendChild(img);
-      } else {
-        thumbEl.classList.add('is-placeholder');
-      }
+        item.innerHTML = `
+          <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove panel area">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+          </button>
+          <div class="override-item-title">
+            <span class="override-item-name"></span>
+            ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
+          </div>
+          <div class="view-item-thumb"></div>
+        `;
 
-      item.querySelector('.btn-delete-override').addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.deletePanelArea(pIdx);
+        item.querySelector('.override-item-name').textContent = title;
+        const thumbEl = item.querySelector('.view-item-thumb');
+        if (thumbUrl) {
+          const img = document.createElement('img');
+          img.src = thumbUrl;
+          img.alt = title;
+          thumbEl.appendChild(img);
+        } else {
+          thumbEl.classList.add('is-placeholder');
+        }
+
+        item.querySelector('.btn-delete-override').addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.deletePanelArea(pIdx);
+        });
+
+        this.overrideList.appendChild(item);
       });
+      return;
+    }
 
-      this.overrideList.appendChild(item);
-    });
+    const matchingOverrides = (this.currentOverrides || []).filter((ov) => ov && ov.type === this.editSubView);
+    if (matchingOverrides.length === 0) {
+      this.boxDrawer?.setHoveredOverrideId?.(null);
+      const empty = document.createElement('div');
+      empty.className = 'subscreen-empty';
+      empty.textContent = 'No areas selected yet.';
+      this.overrideList.appendChild(empty);
+      return;
+    }
 
-    (this.currentOverrides || []).forEach((ov) => {
+    matchingOverrides.forEach((ov, idx) => {
       const item = document.createElement('div');
       item.className = 'override-item';
 
-      const title = ov.type === 'to_geology'
+      const baseTitle = ov.type === 'to_geology'
         ? 'Geology'
         : ov.type === 'already_cleared'
           ? 'Already Cleared'
           : 'Removed';
+      const title = matchingOverrides.length > 1 ? `${baseTitle} ${idx + 1}` : baseTitle;
+      const areaM2 = Array.isArray(ov.polygon) && ov.polygon.length >= 3
+        ? (computePolygonDimensions(ov.polygon)?.areaM2 || 0)
+        : (Number.isFinite(ov.radius_m) ? Math.PI * ov.radius_m * ov.radius_m : 0);
 
       item.innerHTML = `
         <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove modification">
@@ -2287,11 +2532,14 @@ export class ShapeToolbar {
             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
           </svg>
         </button>
-        <div class="override-item-title"></div>
+        <div class="override-item-title">
+          <span class="override-item-name"></span>
+          ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
+        </div>
         <div class="view-item-thumb"></div>
       `;
 
-      item.querySelector('.override-item-title').textContent = title;
+      item.querySelector('.override-item-name').textContent = title;
 
       const thumbEl = item.querySelector('.view-item-thumb');
       if (ov.thumbnail) {

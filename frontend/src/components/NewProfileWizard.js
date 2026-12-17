@@ -1,14 +1,13 @@
 /**
  * NewProfileWizard Component
- * Enforces a guided, bare-minimum 8-step sequence for creating a new site profile:
+ * Enforces a guided 6-step sequence for creating a new site profile:
  *   1. Pick a spot on the map (with 40px sunny wave ripple)
  *   2. Shadow region (Cadastre lot dull preview Yes/No, or manual draw) + pause while building shadows & solar potential
- *   3. Mark buildings (geology override via Shape Builder or Magic Wand + slider, Canopy/Satellite toggle)
- *   4. Clear canopy (solar potential view + Solstice/Sunny controls + Canopy/Solar Potential switcher)
- *   5. Add solar panels (draw panel area + Solar Potential/Shadows toggle)
- *   6. Pin house receiving power
- *   7. Frame camera view
- *   8. Name & save location
+ *   3. Site Selections hub (drill into Mark Buildings, Already Cleared, Clear Canopy, and Add Solar Panels in any order,
+ *      inspecting/adding/removing selections per type, then click Done)
+ *   4. Pin house receiving power
+ *   5. Frame camera view
+ *   6. Name & save location
  */
 
 import { CLOUD_LEVELS, getCloudLevelInfo } from '../utils/cloudModel.js';
@@ -16,6 +15,7 @@ import { CLOUD_LEVELS, getCloudLevelInfo } from '../utils/cloudModel.js';
 const WIZARD_CADASTRE_SOURCE_ID = 'luxterra-wizard-cadastre-preview';
 const WIZARD_CADASTRE_FILL_ID = 'luxterra-wizard-cadastre-preview-fill';
 const WIZARD_CADASTRE_LINE_ID = 'luxterra-wizard-cadastre-preview-line';
+const TOTAL_STEPS = 6;
 
 function escapeHtml(val) {
   return String(val ?? '')
@@ -25,26 +25,12 @@ function escapeHtml(val) {
     .replace(/"/g, '&quot;');
 }
 
+function formatAreaBadge(areaM2) {
+  if (!Number.isFinite(areaM2) || areaM2 <= 0) return '';
+  return `${Math.round(areaM2).toLocaleString('en-US')} m²`;
+}
+
 export class NewProfileWizard {
-  /**
-   * @param {{
-   *   map: any,
-   *   container: HTMLElement,
-   *   boxDrawer: any,
-   *   onStartOverrideDraw: (type: string) => void,
-   *   onStartOverrideWand: (type: string) => void,
-   *   onCloseWandAdjuster: () => void,
-   *   onSetOverlays: (overlays: { shadows?: boolean, geology?: boolean, canopy?: boolean, potential?: boolean }) => void,
-   *   onRunSimulationAndWait: () => Promise<void>,
-   *   onSetHomePoint: (pt: [number, number] | null) => void,
-   *   onGetHomePoint: () => [number, number] | null,
-   *   onGetOverrideCounts: () => { geology: number, canopy: number },
-   *   onGetSuggestedName: () => string,
-   *   onSaveProfile: (name: string) => void,
-   *   onCancel: () => void,
-   *   showToast?: (msg: string, type?: string) => void
-   * }} options
-   */
   constructor(options = {}) {
     this.map = options.map;
     this.container = options.container;
@@ -54,6 +40,10 @@ export class NewProfileWizard {
     this.onCloseWandAdjuster = options.onCloseWandAdjuster || (() => {});
     this.onStartPanelDraw = options.onStartPanelDraw || (() => {});
     this.onGetPanelCount = options.onGetPanelCount || (() => 0);
+    this.onGetPanelAreas = options.onGetPanelAreas || (() => []);
+    this.onDeletePanelArea = options.onDeletePanelArea || (() => {});
+    this.onGetOverridesByType = options.onGetOverridesByType || (() => []);
+    this.onDeleteOverride = options.onDeleteOverride || (() => {});
     this.onSetOverlays = options.onSetOverlays || (() => {});
     this.onEnsureSatelliteBase = options.onEnsureSatelliteBase || (() => {});
     this.onRunSimulationAndWait = options.onRunSimulationAndWait || (async () => {});
@@ -63,24 +53,24 @@ export class NewProfileWizard {
     this.onSetCloudCover = options.onSetCloudCover || (() => {});
     this.onSetHomePoint = options.onSetHomePoint || (() => {});
     this.onGetHomePoint = options.onGetHomePoint || (() => null);
-    this.onGetOverrideCounts = options.onGetOverrideCounts || (() => ({ geology: 0, canopy: 0 }));
+    this.onGetOverrideCounts = options.onGetOverrideCounts || (() => ({ geology: 0, alreadyCleared: 0, canopy: 0 }));
     this.onGetSuggestedName = options.onGetSuggestedName || (() => '');
     this.onSaveProfile = options.onSaveProfile || (() => {});
     this.onCancel = options.onCancel || (() => {});
     this.showToast = options.showToast || (() => {});
 
     this.isActive = false;
-    this.step = 1; // 1..9
+    this.step = 1; // 1..6
     this.subMode = 'cadastre_prompt'; // for step 2: 'cadastre_prompt' | 'manual_draw'
+    this.selectionSubView = null; // for step 3: null | 'to_geology' | 'already_cleared' | 'remove_canopy' | 'panels'
     this.isCheckingCadastre = false;
     this.isBuildingSim = false;
     this.pickedPoint = null;
     this.cadastreData = null;
-    this.step3ViewMode = 'canopy'; // 'canopy' | 'satellite'
-    this.step4ClearedViewMode = 'canopy'; // 'canopy' | 'satellite'
-    this.step5CanopyViewMode = 'potential'; // 'potential' | 'canopy'
-    this.step5ShowSwitcher = false;
-    this.step6PanelsViewMode = 'potential'; // 'potential' | 'shadows'
+    this.geologyViewMode = 'canopy'; // 'canopy' | 'satellite'
+    this.clearedViewMode = 'canopy'; // 'canopy' | 'satellite'
+    this.canopyViewMode = 'potential'; // 'potential' | 'canopy'
+    this.panelsViewMode = 'potential'; // 'potential' | 'shadows'
     this.homePinPlaced = false;
     this._pauseOverlayEl = null;
 
@@ -92,15 +82,15 @@ export class NewProfileWizard {
     this.isActive = true;
     this.step = 1;
     this.subMode = 'cadastre_prompt';
+    this.selectionSubView = null;
     this.isCheckingCadastre = false;
     this.isBuildingSim = false;
     this.pickedPoint = null;
     this.cadastreData = null;
-    this.step3ViewMode = 'canopy';
-    this.step4ClearedViewMode = 'canopy';
-    this.step5CanopyViewMode = 'potential';
-    this.step5ShowSwitcher = false;
-    this.step6PanelsViewMode = 'potential';
+    this.geologyViewMode = 'canopy';
+    this.clearedViewMode = 'canopy';
+    this.canopyViewMode = 'potential';
+    this.panelsViewMode = 'potential';
     this.homePinPlaced = false;
 
     this.onSetHomePoint(null);
@@ -121,6 +111,7 @@ export class NewProfileWizard {
 
   cleanup() {
     this.isActive = false;
+    this.selectionSubView = null;
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList.remove('wizard-active');
     }
@@ -129,6 +120,8 @@ export class NewProfileWizard {
     this._clearCadastrePreview();
     this._hidePauseOverlay();
     this.onCloseWandAdjuster();
+    this.boxDrawer?.setVisibleOverrideType?.(null);
+    this.boxDrawer?.setHoveredOverrideId?.(null);
     if (this.boxDrawer?.isDrawingActive) {
       this.boxDrawer.cancelDrawing({ preserveHistory: false });
     }
@@ -215,7 +208,7 @@ export class NewProfileWizard {
       return;
     }
 
-    if (this.step === 7) {
+    if (this.step === 4) {
       this._spawnSunnyClickWave(e.point);
       const pt = [Number(e.lngLat.lng.toFixed(6)), Number(e.lngLat.lat.toFixed(6))];
       this.onSetHomePoint(pt);
@@ -298,7 +291,7 @@ export class NewProfileWizard {
     }
 
     if (!this.isActive) return;
-    this._enterStep3Geology();
+    this._enterStep3SelectionsHub();
   }
 
   _showPauseOverlay() {
@@ -325,58 +318,75 @@ export class NewProfileWizard {
     }
   }
 
-  _enterStep3Geology() {
+  _stopActiveSelectionTools() {
+    this.onCloseWandAdjuster();
+    this.boxDrawer?.setHoveredOverrideId?.(null);
+    if (this.boxDrawer?.isDrawingActive) {
+      this.boxDrawer.cancelDrawing({ preserveHistory: false });
+    }
+  }
+
+  _enterStep3SelectionsHub() {
+    this._stopActiveSelectionTools();
     this.step = 3;
-    this.step3ViewMode = 'canopy';
-    this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
-    this.render();
-  }
-
-  _setStep3ViewMode(mode) {
-    this.step3ViewMode = mode;
-    if (mode === 'satellite') {
-      this.onSetOverlays({ canopy: false, geology: false, shadows: false, potential: false });
-    } else {
-      this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
-    }
-    this.render();
-  }
-
-  _enterStep4AlreadyCleared() {
-    this.onCloseWandAdjuster();
-    if (this.boxDrawer?.isDrawingActive) {
-      this.boxDrawer.cancelDrawing({ preserveHistory: false });
-    }
-    this.step = 4;
-    this.step4ClearedViewMode = 'canopy';
-    this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
-    this.render();
-  }
-
-  _setStep4ClearedViewMode(mode) {
-    this.step4ClearedViewMode = mode;
-    if (mode === 'satellite') {
-      this.onSetOverlays({ canopy: false, geology: false, shadows: false, potential: false });
-    } else {
-      this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
-    }
-    this.render();
-  }
-
-  _enterStep5Canopy() {
-    this.onCloseWandAdjuster();
-    if (this.boxDrawer?.isDrawingActive) {
-      this.boxDrawer.cancelDrawing({ preserveHistory: false });
-    }
-    this.step = 5;
-    this.step5CanopyViewMode = 'potential';
-    this.step5ShowSwitcher = false;
+    this.selectionSubView = null;
+    this.boxDrawer?.setVisibleOverrideType?.(null);
     this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
     this.render();
   }
 
-  _setStep5CanopyViewMode(mode) {
-    this.step5CanopyViewMode = mode;
+  _openSelectionSubView(subView) {
+    this._stopActiveSelectionTools();
+    this.step = 3;
+    this.selectionSubView = subView;
+
+    if (subView === 'to_geology') {
+      this.geologyViewMode = 'canopy';
+      this.boxDrawer?.setVisibleOverrideType?.('to_geology');
+      this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
+    } else if (subView === 'already_cleared') {
+      this.clearedViewMode = 'canopy';
+      this.boxDrawer?.setVisibleOverrideType?.('already_cleared');
+      this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
+    } else if (subView === 'remove_canopy') {
+      this.canopyViewMode = 'potential';
+      this.boxDrawer?.setVisibleOverrideType?.('remove_canopy');
+      this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
+    } else if (subView === 'panels') {
+      this.panelsViewMode = 'potential';
+      this.boxDrawer?.setVisibleOverrideType?.(null);
+      this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
+    } else {
+      this.selectionSubView = null;
+      this.boxDrawer?.setVisibleOverrideType?.(null);
+      this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
+    }
+
+    this.render();
+  }
+
+  _setGeologyViewMode(mode) {
+    this.geologyViewMode = mode;
+    if (mode === 'satellite') {
+      this.onSetOverlays({ canopy: false, geology: false, shadows: false, potential: false });
+    } else {
+      this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
+    }
+    this.render();
+  }
+
+  _setClearedViewMode(mode) {
+    this.clearedViewMode = mode;
+    if (mode === 'satellite') {
+      this.onSetOverlays({ canopy: false, geology: false, shadows: false, potential: false });
+    } else {
+      this.onSetOverlays({ canopy: true, geology: true, shadows: false, potential: false });
+    }
+    this.render();
+  }
+
+  _setCanopyViewMode(mode) {
+    this.canopyViewMode = mode;
     if (mode === 'canopy') {
       this.onSetOverlays({ canopy: true, potential: false, shadows: false, geology: false });
     } else {
@@ -385,19 +395,8 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep6AddPanels() {
-    this.onCloseWandAdjuster();
-    if (this.boxDrawer?.isDrawingActive) {
-      this.boxDrawer.cancelDrawing({ preserveHistory: false });
-    }
-    this.step = 6;
-    this.step6PanelsViewMode = 'potential';
-    this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
-    this.render();
-  }
-
-  _setStep6PanelsViewMode(mode) {
-    this.step6PanelsViewMode = mode;
+  _setPanelsViewMode(mode) {
+    this.panelsViewMode = mode;
     if (mode === 'shadows') {
       this.onSetOverlays({ shadows: true, potential: false, canopy: false, geology: false });
     } else {
@@ -406,12 +405,11 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep7HomePin() {
-    this.onCloseWandAdjuster();
-    if (this.boxDrawer?.isDrawingActive) {
-      this.boxDrawer.cancelDrawing({ preserveHistory: false });
-    }
-    this.step = 7;
+  _enterStep4HomePin() {
+    this._stopActiveSelectionTools();
+    this.selectionSubView = null;
+    this.boxDrawer?.setVisibleOverrideType?.(null);
+    this.step = 4;
     this.homePinPlaced = Boolean(this.onGetHomePoint());
     this.onSetOverlays({ shadows: true, potential: false, canopy: false, geology: false });
     if (!this.homePinPlaced) {
@@ -421,20 +419,238 @@ export class NewProfileWizard {
     this.render();
   }
 
-  _enterStep8ZoomView() {
+  _enterStep5ZoomView() {
     this._detachMapClick();
     this._setMapCursor('');
-    this.step = 8;
+    this.step = 5;
     this.render();
   }
 
-  _enterStep9NameSave() {
-    this.step = 9;
+  _enterStep6NameSave() {
+    this.step = 6;
     this.render();
     const input = this.container?.querySelector('.wizard-name-input');
     if (input) {
       setTimeout(() => input.focus(), 40);
     }
+  }
+
+  _renderSelectionItemsHtml(subView) {
+    if (subView === 'panels') {
+      const items = this.onGetPanelAreas() || [];
+      if (items.length === 0) {
+        return '<div class="subscreen-empty">No panel areas placed yet.</div>';
+      }
+      return `
+        <div class="override-list subscreen-item-list">
+          ${items.map((item) => {
+            const areaText = formatAreaBadge(item.areaM2);
+            return `
+              <div class="override-item panel-area-item" data-wizard-panel-idx="${item.index}">
+                <button type="button" class="btn btn-sm btn-square-icon btn-delete-override wizard-btn-del-panel" data-del-panel-idx="${item.index}" title="Remove panel area">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="3 6 5 6 21 6"></polyline>
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  </svg>
+                </button>
+                <div class="override-item-title">
+                  <span>${escapeHtml(item.title)}</span>
+                  ${areaText ? `<span class="subscreen-item-area">${areaText}</span>` : ''}
+                </div>
+                <div class="view-item-thumb ${item.thumbnail ? '' : 'is-placeholder'}">
+                  ${item.thumbnail ? `<img src="${item.thumbnail}" alt="${escapeHtml(item.title)}" />` : ''}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    const items = this.onGetOverridesByType(subView) || [];
+    if (items.length === 0) {
+      return '<div class="subscreen-empty">No areas selected yet.</div>';
+    }
+    return `
+      <div class="override-list subscreen-item-list">
+        ${items.map((ov, i) => {
+          const areaText = formatAreaBadge(ov.areaM2);
+          const itemTitle = `${ov.label || 'Area'}${items.length > 1 ? ` ${i + 1}` : ''}`;
+          return `
+            <div class="override-item" data-wizard-ov-id="${escapeHtml(ov.id)}">
+              <button type="button" class="btn btn-sm btn-square-icon btn-delete-override wizard-btn-del-ov" data-del-ov-id="${escapeHtml(ov.id)}" title="Remove selection">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <polyline points="3 6 5 6 21 6"></polyline>
+                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                </svg>
+              </button>
+              <div class="override-item-title">
+                <span>${escapeHtml(itemTitle)}</span>
+                ${areaText ? `<span class="subscreen-item-area">${areaText}</span>` : ''}
+              </div>
+              <div class="view-item-thumb ${ov.thumbnail ? '' : 'is-placeholder'}">
+                ${ov.thumbnail ? `<img src="${ov.thumbnail}" alt="${escapeHtml(itemTitle)}" />` : ''}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  }
+
+  _renderStep3Html(counts) {
+    const panelCount = this.onGetPanelCount();
+
+    if (!this.selectionSubView) {
+      const renderHubBtn = (key, title, subtitle, count, iconSvg) => `
+        <button type="button" class="selection-hub-btn" data-open-subview="${key}">
+          <span class="selection-hub-icon">${iconSvg}</span>
+          <span class="selection-hub-text">
+            <span class="selection-hub-title">${title}</span>
+            <span class="selection-hub-sub">${subtitle}</span>
+          </span>
+          ${count > 0 ? `<span class="selection-hub-badge">${count}</span>` : ''}
+          <svg class="selection-hub-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <polyline points="9 18 15 12 9 6"></polyline>
+          </svg>
+        </button>
+      `;
+
+      return `
+        <div class="wizard-title">Site Selections</div>
+        <div class="wizard-desc">Modify geology, cleared trees, canopy removal, and solar panels in any order.</div>
+        <div class="selection-hub-list">
+          ${renderHubBtn(
+            'to_geology',
+            'Mark Buildings',
+            'Canopy ↔ Geology',
+            counts.geology || 0,
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle><path d="M8 15l3-5 2 3 2-2 2 4z"></path></svg>`
+          )}
+          ${renderHubBtn(
+            'already_cleared',
+            'Already Cleared',
+            'Cut since LiDAR scan',
+            counts.alreadyCleared || 0,
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle><polyline points="8.5 12.5 11 15 16 9.5"></polyline></svg>`
+          )}
+          ${renderHubBtn(
+            'remove_canopy',
+            'Clear Canopy',
+            'Remove trees for sun',
+            counts.canopy || 0,
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9" stroke-dasharray="3 2"></circle><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>`
+          )}
+          ${renderHubBtn(
+            'panels',
+            'Add Solar Panels',
+            'Draw panel areas',
+            panelCount || 0,
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><line x1="12" y1="15" x2="12" y2="21"></line><line x1="9" y1="18" x2="15" y2="18"></line></svg>`
+          )}
+        </div>
+        <div class="wizard-actions-row">
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step3-done">Done →</button>
+        </div>
+      `;
+    }
+
+    const backHeader = (title) => `
+      <div class="subscreen-header">
+        <button type="button" class="btn btn-sm subscreen-back-btn wizard-btn-subscreen-back" title="Back to Site Selections">← Back</button>
+        <div class="subscreen-title">${title}</div>
+      </div>
+    `;
+
+    if (this.selectionSubView === 'to_geology') {
+      return `
+        ${backHeader('Mark Buildings')}
+        <div class="wizard-desc">Select any canopy that is actually a building or roof.</div>
+        <div class="wizard-gif-frame">
+          <img src="/wizard/step3-geology-loop.gif" alt="Mark buildings with Magic Wand or Shape Builder" />
+        </div>
+        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
+          <button type="button" class="wizard-switch-btn ${this.geologyViewMode === 'canopy' ? 'active' : ''}" data-geo-view="canopy">Canopy</button>
+          <button type="button" class="wizard-switch-btn ${this.geologyViewMode === 'satellite' ? 'active' : ''}" data-geo-view="satellite">Satellite</button>
+        </div>
+        <div class="wizard-tool-row">
+          <button type="button" class="btn btn-sm wizard-btn-geo-wand">Magic Wand</button>
+          <button type="button" class="btn btn-sm wizard-btn-geo-shape">Shape Builder</button>
+        </div>
+        ${this._renderSelectionItemsHtml('to_geology')}
+      `;
+    }
+
+    if (this.selectionSubView === 'already_cleared') {
+      return `
+        ${backHeader('Already Cleared')}
+        <div class="wizard-desc">Mark trees already cut since the LiDAR scan (excluded from clearing costs &amp; permits).</div>
+        <div class="wizard-gif-frame">
+          <img src="/wizard/step4-already-cleared-loop.gif" alt="Mark already-cleared areas with Magic Wand or Shape Builder" />
+        </div>
+        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
+          <button type="button" class="wizard-switch-btn ${this.clearedViewMode === 'canopy' ? 'active' : ''}" data-cleared-view="canopy">Canopy</button>
+          <button type="button" class="wizard-switch-btn ${this.clearedViewMode === 'satellite' ? 'active' : ''}" data-cleared-view="satellite">Satellite</button>
+        </div>
+        <div class="wizard-tool-row">
+          <button type="button" class="btn btn-sm wizard-btn-cleared-wand">Magic Wand</button>
+          <button type="button" class="btn btn-sm wizard-btn-cleared-shape">Shape Builder</button>
+        </div>
+        ${this._renderSelectionItemsHtml('already_cleared')}
+      `;
+    }
+
+    if (this.selectionSubView === 'remove_canopy') {
+      const activeDate = this.onGetDate();
+      const activeCloud = this.onGetCloudCover();
+      const activeCloudInfo = getCloudLevelInfo(activeCloud);
+      return `
+        ${backHeader('Clear Canopy')}
+        <div class="wizard-desc">Remove trees to see how clearing boosts solar potential.</div>
+        <div class="wizard-gif-frame">
+          <img src="/wizard/step4-canopy-loop.gif" alt="Remove canopy with Magic Wand or Shape Builder" />
+        </div>
+        <div class="wizard-env-row">
+          <div class="wizard-view-switcher wizard-solstice-switcher" role="group" aria-label="Solstice date">
+            <button type="button" class="wizard-switch-btn ${activeDate === '2026-06-21' ? 'active' : ''}" data-wizard-date="2026-06-21" title="Summer Solstice (Jun 21)">☀ Summer</button>
+            <button type="button" class="wizard-switch-btn ${activeDate === '2026-12-21' ? 'active' : ''}" data-wizard-date="2026-12-21" title="Winter Solstice (Dec 21)">❄ Winter</button>
+          </div>
+          <div class="cloud-indicators wizard-cloud-switcher" role="group" aria-label="Sunny / cloud cover level">
+            ${CLOUD_LEVELS.map((lvl) => `
+              <button type="button" class="cloud-indicator-btn ${lvl.pct === activeCloudInfo.pct ? 'active' : ''}" data-wizard-cloud="${lvl.pct}" title="${lvl.label} (${lvl.pct}%)" aria-label="${lvl.label} (${lvl.pct}%)">
+                ${lvl.icon}
+              </button>
+            `).join('')}
+          </div>
+        </div>
+        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
+          <button type="button" class="wizard-switch-btn ${this.canopyViewMode === 'canopy' ? 'active' : ''}" data-canopy-view="canopy">Canopy</button>
+          <button type="button" class="wizard-switch-btn ${this.canopyViewMode === 'potential' ? 'active' : ''}" data-canopy-view="potential">Solar Potential</button>
+        </div>
+        <div class="wizard-tool-row">
+          <button type="button" class="btn btn-sm wizard-btn-can-wand">Magic Wand</button>
+          <button type="button" class="btn btn-sm wizard-btn-can-shape">Shape Builder</button>
+        </div>
+        ${this._renderSelectionItemsHtml('remove_canopy')}
+      `;
+    }
+
+    // subView === 'panels'
+    return `
+      ${backHeader('Add Solar Panels')}
+      <div class="wizard-desc">Draw one or more solar panel areas in a sunny spot.</div>
+      <div class="wizard-gif-frame">
+        <img src="/wizard/step5-add-panels.gif" alt="Draw a solar panel area in a sunny spot" />
+      </div>
+      <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
+        <button type="button" class="wizard-switch-btn ${this.panelsViewMode === 'potential' ? 'active' : ''}" data-panels-view="potential">Solar Potential</button>
+        <button type="button" class="wizard-switch-btn ${this.panelsViewMode === 'shadows' ? 'active' : ''}" data-panels-view="shadows">Shadows</button>
+      </div>
+      <div class="wizard-actions-col">
+        <button type="button" class="btn btn-sm btn-accent wizard-btn-draw-panels">${panelCount > 0 ? 'Add Another Panel Area' : 'Draw Panel Area'}</button>
+      </div>
+      ${this._renderSelectionItemsHtml('panels')}
+    `;
   }
 
   render() {
@@ -484,98 +700,8 @@ export class NewProfileWizard {
         `;
       }
     } else if (this.step === 3) {
-      bodyHtml = `
-        <div class="wizard-title">Mark Buildings</div>
-        <div class="wizard-desc">Select any canopy that is actually a building or roof.${counts.geology > 0 ? ` <strong>(${counts.geology} marked)</strong>` : ''}</div>
-        <div class="wizard-gif-frame">
-          <img src="/wizard/step3-geology-loop.gif" alt="Mark buildings with Magic Wand or Shape Builder" />
-        </div>
-        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
-          <button type="button" class="wizard-switch-btn ${this.step3ViewMode === 'canopy' ? 'active' : ''}" data-step3-view="canopy">Canopy</button>
-          <button type="button" class="wizard-switch-btn ${this.step3ViewMode === 'satellite' ? 'active' : ''}" data-step3-view="satellite">Satellite</button>
-        </div>
-        <div class="wizard-tool-row">
-          <button type="button" class="btn btn-sm wizard-btn-geo-wand">Magic Wand</button>
-          <button type="button" class="btn btn-sm wizard-btn-geo-shape">Shape Builder</button>
-        </div>
-        <div class="wizard-actions-row">
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step3-done">Done →</button>
-        </div>
-      `;
+      bodyHtml = this._renderStep3Html(counts);
     } else if (this.step === 4) {
-      bodyHtml = `
-        <div class="wizard-title">Already Cleared</div>
-        <div class="wizard-desc">Mark trees already cut since the LiDAR scan (excluded from clearing costs &amp; permits).${counts.alreadyCleared > 0 ? ` <strong>(${counts.alreadyCleared} marked)</strong>` : ''}</div>
-        <div class="wizard-gif-frame">
-          <img src="/wizard/step4-already-cleared-loop.gif" alt="Mark already-cleared areas with Magic Wand or Shape Builder" />
-        </div>
-        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
-          <button type="button" class="wizard-switch-btn ${this.step4ClearedViewMode === 'canopy' ? 'active' : ''}" data-step4-cleared-view="canopy">Canopy</button>
-          <button type="button" class="wizard-switch-btn ${this.step4ClearedViewMode === 'satellite' ? 'active' : ''}" data-step4-cleared-view="satellite">Satellite</button>
-        </div>
-        <div class="wizard-tool-row">
-          <button type="button" class="btn btn-sm wizard-btn-cleared-wand">Magic Wand</button>
-          <button type="button" class="btn btn-sm wizard-btn-cleared-shape">Shape Builder</button>
-        </div>
-        <div class="wizard-actions-row">
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step4-cleared-done">Done →</button>
-        </div>
-      `;
-    } else if (this.step === 5) {
-      const activeDate = this.onGetDate();
-      const activeCloud = this.onGetCloudCover();
-      const activeCloudInfo = getCloudLevelInfo(activeCloud);
-      bodyHtml = `
-        <div class="wizard-title">Clear Canopy</div>
-        <div class="wizard-desc">Remove trees to see how clearing boosts solar potential.${counts.canopy > 0 ? ` <strong>(${counts.canopy} cleared)</strong>` : ''}</div>
-        <div class="wizard-gif-frame">
-          <img src="/wizard/step4-canopy-loop.gif" alt="Remove canopy with Magic Wand or Shape Builder" />
-        </div>
-        <div class="wizard-env-row">
-          <div class="wizard-view-switcher wizard-solstice-switcher" role="group" aria-label="Solstice date">
-            <button type="button" class="wizard-switch-btn ${activeDate === '2026-06-21' ? 'active' : ''}" data-wizard-date="2026-06-21" title="Summer Solstice (Jun 21)">☀ Summer</button>
-            <button type="button" class="wizard-switch-btn ${activeDate === '2026-12-21' ? 'active' : ''}" data-wizard-date="2026-12-21" title="Winter Solstice (Dec 21)">❄ Winter</button>
-          </div>
-          <div class="cloud-indicators wizard-cloud-switcher" role="group" aria-label="Sunny / cloud cover level">
-            ${CLOUD_LEVELS.map((lvl) => `
-              <button type="button" class="cloud-indicator-btn ${lvl.pct === activeCloudInfo.pct ? 'active' : ''}" data-wizard-cloud="${lvl.pct}" title="${lvl.label} (${lvl.pct}%)" aria-label="${lvl.label} (${lvl.pct}%)">
-                ${lvl.icon}
-              </button>
-            `).join('')}
-          </div>
-        </div>
-        ${this.step5ShowSwitcher ? `
-          <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
-            <button type="button" class="wizard-switch-btn ${this.step5CanopyViewMode === 'canopy' ? 'active' : ''}" data-view="canopy">Canopy</button>
-            <button type="button" class="wizard-switch-btn ${this.step5CanopyViewMode === 'potential' ? 'active' : ''}" data-view="potential">Solar Potential</button>
-          </div>
-        ` : ''}
-        <div class="wizard-tool-row">
-          <button type="button" class="btn btn-sm wizard-btn-can-wand">Magic Wand</button>
-          <button type="button" class="btn btn-sm wizard-btn-can-shape">Shape Builder</button>
-        </div>
-        <div class="wizard-actions-row">
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step5-canopy-done">Done →</button>
-        </div>
-      `;
-    } else if (this.step === 6) {
-      const panelCount = this.onGetPanelCount();
-      bodyHtml = `
-        <div class="wizard-title">Add Solar Panels</div>
-        <div class="wizard-desc">Draw one or more solar panel areas in a sunny spot.${panelCount > 0 ? ` <strong>(${panelCount} placed)</strong>` : ''}</div>
-        <div class="wizard-gif-frame">
-          <img src="/wizard/step5-add-panels.gif" alt="Draw a solar panel area in a sunny spot" />
-        </div>
-        <div class="wizard-view-switcher" role="group" aria-label="Switch map view">
-          <button type="button" class="wizard-switch-btn ${this.step6PanelsViewMode === 'potential' ? 'active' : ''}" data-step6-view="potential">Solar Potential</button>
-          <button type="button" class="wizard-switch-btn ${this.step6PanelsViewMode === 'shadows' ? 'active' : ''}" data-step6-view="shadows">Shadows</button>
-        </div>
-        <div class="wizard-actions-col">
-          <button type="button" class="btn btn-sm wizard-btn-draw-panels">${panelCount > 0 ? 'Add Another Panel Area' : 'Draw Panel Area'}</button>
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step6-panels-done">Done →</button>
-        </div>
-      `;
-    } else if (this.step === 7) {
       bodyHtml = `
         <div class="wizard-title">Pin Your House</div>
         <div class="wizard-desc">
@@ -588,10 +714,10 @@ export class NewProfileWizard {
         </div>
         <div class="wizard-actions-row">
           ${this.homePinPlaced ? '<button type="button" class="btn btn-sm wizard-btn-repick-pin">Move Pin</button>' : ''}
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step7-next" ${this.homePinPlaced ? '' : 'disabled'}>Next →</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step4-next" ${this.homePinPlaced ? '' : 'disabled'}>Next →</button>
         </div>
       `;
-    } else if (this.step === 8) {
+    } else if (this.step === 5) {
       bodyHtml = `
         <div class="wizard-title">Frame Your View</div>
         <div class="wizard-desc">Pan and zoom the map to a view that fits this location.</div>
@@ -599,10 +725,10 @@ export class NewProfileWizard {
           <img src="/wizard/step6-zoom-view.gif" alt="Zoom and frame your site view" />
         </div>
         <div class="wizard-actions-row">
-          <button type="button" class="btn btn-sm btn-accent wizard-btn-step8-next">Next →</button>
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-step5-next">Next →</button>
         </div>
       `;
-    } else if (this.step === 9) {
+    } else if (this.step === 6) {
       const suggested = this.onGetSuggestedName() || '';
       bodyHtml = `
         <div class="wizard-title">Name This Location</div>
@@ -617,7 +743,7 @@ export class NewProfileWizard {
     this.container.innerHTML = `
       <div class="wizard-card-body">
         <div class="wizard-header">
-          <span class="wizard-step-pill">Step ${this.step} of 9</span>
+          <span class="wizard-step-pill">Step ${this.step} of ${TOTAL_STEPS}</span>
           <button type="button" class="wizard-cancel-btn" title="Cancel new profile">Cancel</button>
         </div>
         ${bodyHtml}
@@ -664,12 +790,41 @@ export class NewProfileWizard {
       });
     }
 
-    this.container.querySelectorAll('[data-step3-view]').forEach((btn) => {
+    // Step 3 Hub navigation buttons
+    this.container.querySelectorAll('[data-open-subview]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const mode = btn.getAttribute('data-step3-view');
+        const subView = btn.getAttribute('data-open-subview');
+        if (subView) {
+          this._openSelectionSubView(subView);
+        }
+      });
+    });
+
+    const step3Done = this.container.querySelector('.wizard-btn-step3-done');
+    if (step3Done) {
+      step3Done.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._enterStep4HomePin();
+      });
+    }
+
+    // Step 3 Sub-screen Back button
+    const subBackBtn = this.container.querySelector('.wizard-btn-subscreen-back');
+    if (subBackBtn) {
+      subBackBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this._enterStep3SelectionsHub();
+      });
+    }
+
+    // Geology sub-screen
+    this.container.querySelectorAll('[data-geo-view]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const mode = btn.getAttribute('data-geo-view');
         if (mode === 'canopy' || mode === 'satellite') {
-          this._setStep3ViewMode(mode);
+          this._setGeologyViewMode(mode);
         }
       });
     });
@@ -690,20 +845,13 @@ export class NewProfileWizard {
       });
     }
 
-    const step3Done = this.container.querySelector('.wizard-btn-step3-done');
-    if (step3Done) {
-      step3Done.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._enterStep4AlreadyCleared();
-      });
-    }
-
-    this.container.querySelectorAll('[data-step4-cleared-view]').forEach((btn) => {
+    // Already Cleared sub-screen
+    this.container.querySelectorAll('[data-cleared-view]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const mode = btn.getAttribute('data-step4-cleared-view');
+        const mode = btn.getAttribute('data-cleared-view');
         if (mode === 'canopy' || mode === 'satellite') {
-          this._setStep4ClearedViewMode(mode);
+          this._setClearedViewMode(mode);
         }
       });
     });
@@ -724,20 +872,12 @@ export class NewProfileWizard {
       });
     }
 
-    const step4ClearedDone = this.container.querySelector('.wizard-btn-step4-cleared-done');
-    if (step4ClearedDone) {
-      step4ClearedDone.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._enterStep5Canopy();
-      });
-    }
-
+    // Clear Canopy sub-screen
     const canWandBtn = this.container.querySelector('.wizard-btn-can-wand');
     if (canWandBtn) {
       canWandBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.step5ShowSwitcher = true;
-        this._setStep5CanopyViewMode('canopy');
+        this._setCanopyViewMode('canopy');
         this.onStartOverrideWand('remove_canopy');
       });
     }
@@ -746,8 +886,7 @@ export class NewProfileWizard {
     if (canShapeBtn) {
       canShapeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
-        this.step5ShowSwitcher = true;
-        this._setStep5CanopyViewMode('canopy');
+        this._setCanopyViewMode('canopy');
         this.onStartOverrideDraw('remove_canopy');
       });
     }
@@ -774,30 +913,23 @@ export class NewProfileWizard {
       });
     });
 
-    this.container.querySelectorAll('.wizard-switch-btn[data-view]').forEach((btn) => {
+    this.container.querySelectorAll('[data-canopy-view]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const mode = btn.getAttribute('data-view');
+        const mode = btn.getAttribute('data-canopy-view');
         if (mode === 'canopy' || mode === 'potential') {
-          this._setStep5CanopyViewMode(mode);
+          this._setCanopyViewMode(mode);
         }
       });
     });
 
-    const step5CanopyDone = this.container.querySelector('.wizard-btn-step5-canopy-done');
-    if (step5CanopyDone) {
-      step5CanopyDone.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._enterStep6AddPanels();
-      });
-    }
-
-    this.container.querySelectorAll('[data-step6-view]').forEach((btn) => {
+    // Panels sub-screen
+    this.container.querySelectorAll('[data-panels-view]').forEach((btn) => {
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const mode = btn.getAttribute('data-step6-view');
+        const mode = btn.getAttribute('data-panels-view');
         if (mode === 'potential' || mode === 'shadows') {
-          this._setStep6PanelsViewMode(mode);
+          this._setPanelsViewMode(mode);
         }
       });
     });
@@ -811,14 +943,38 @@ export class NewProfileWizard {
       });
     }
 
-    const step6PanelsDone = this.container.querySelector('.wizard-btn-step6-panels-done');
-    if (step6PanelsDone) {
-      step6PanelsDone.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this._enterStep7HomePin();
+    // Existing items list inside sub-screens (hover highlight + delete)
+    this.container.querySelectorAll('[data-wizard-ov-id]').forEach((row) => {
+      const ovId = row.getAttribute('data-wizard-ov-id');
+      row.addEventListener('mouseenter', () => {
+        this.boxDrawer?.setHoveredOverrideId?.(ovId);
       });
-    }
+      row.addEventListener('mouseleave', () => {
+        this.boxDrawer?.setHoveredOverrideId?.(null);
+      });
+    });
 
+    this.container.querySelectorAll('.wizard-btn-del-ov').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const ovId = btn.getAttribute('data-del-ov-id');
+        if (ovId) {
+          this.onDeleteOverride(ovId);
+        }
+      });
+    });
+
+    this.container.querySelectorAll('.wizard-btn-del-panel').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const idx = parseInt(btn.getAttribute('data-del-panel-idx'), 10);
+        if (Number.isFinite(idx)) {
+          this.onDeletePanelArea(idx);
+        }
+      });
+    });
+
+    // Step 4: Home Pin
     const repickBtn = this.container.querySelector('.wizard-btn-repick-pin');
     if (repickBtn) {
       repickBtn.addEventListener('click', (e) => {
@@ -830,22 +986,24 @@ export class NewProfileWizard {
       });
     }
 
-    const step7Next = this.container.querySelector('.wizard-btn-step7-next');
-    if (step7Next) {
-      step7Next.addEventListener('click', (e) => {
+    const step4Next = this.container.querySelector('.wizard-btn-step4-next');
+    if (step4Next) {
+      step4Next.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._enterStep8ZoomView();
+        this._enterStep5ZoomView();
       });
     }
 
-    const step8Next = this.container.querySelector('.wizard-btn-step8-next');
-    if (step8Next) {
-      step8Next.addEventListener('click', (e) => {
+    // Step 5: Zoom View
+    const step5Next = this.container.querySelector('.wizard-btn-step5-next');
+    if (step5Next) {
+      step5Next.addEventListener('click', (e) => {
         e.stopPropagation();
-        this._enterStep9NameSave();
+        this._enterStep6NameSave();
       });
     }
 
+    // Step 6: Name & Save
     const saveBtn = this.container.querySelector('.wizard-btn-save');
     const nameInput = this.container.querySelector('.wizard-name-input');
     const doSave = () => {
