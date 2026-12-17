@@ -7,6 +7,7 @@ PV yield conversion, and daily integration.
 from typing import Optional, List
 from datetime import datetime, date, time
 import base64
+import math
 import threading
 import zoneinfo
 import numpy as np
@@ -65,6 +66,83 @@ from .pv.self_shading import (
 
 TZ_QUEBEC = zoneinfo.ZoneInfo(DEFAULT_TIMEZONE)
 _SIMULATION_SEMAPHORE = threading.Semaphore(1)
+
+
+def compute_building_roof_heights(
+    xs_2d: np.ndarray,
+    ys_2d: np.ndarray,
+    mask: np.ndarray,
+    spec,
+) -> np.ndarray:
+    """
+    Computes height above ground (meters) for every pixel inside `mask` for a
+    parametric 3D building footprint.
+    xs_2d, ys_2d are metric Easting / Northing coordinate arrays matching mask.shape.
+    """
+    eave_h = float(getattr(spec, "eave_height_m", 6.0) or 6.0)
+    roof_type = str(getattr(spec, "roof_type", "gable") or "gable")
+    pitch_deg = float(getattr(spec, "roof_pitch_deg", 30.0) or 0.0)
+    az_deg = float(getattr(spec, "ridge_azimuth_deg", 0.0) or 0.0)
+
+    heights = np.zeros_like(xs_2d, dtype=np.float64)
+    if not np.any(mask):
+        return heights
+
+    if roof_type == "flat" or pitch_deg <= 0.1:
+        heights[mask] = eave_h
+        return heights
+
+    # Ridge unit vector (u along ridge, v perpendicular to ridge)
+    # Azimuth is clockwise from North (+y): ux = sin(az), uy = cos(az)
+    az_rad = math.radians(az_deg)
+    ux, uy = math.sin(az_rad), math.cos(az_rad)
+    vx, vy = uy, -ux
+
+    mx = xs_2d[mask]
+    my = ys_2d[mask]
+    u = mx * ux + my * uy
+    v = mx * vx + my * vy
+
+    u_min, u_max = float(np.min(u)), float(np.max(u))
+    v_min, v_max = float(np.min(v)), float(np.max(v))
+    u_mid = 0.5 * (u_min + u_max)
+    v_mid = 0.5 * (v_min + v_max)
+    half_l = max(0.5, 0.5 * (u_max - u_min))
+    half_w = max(0.5, 0.5 * (v_max - v_min))
+    tan_p = math.tan(math.radians(min(65.0, max(0.0, pitch_deg))))
+
+    if roof_type == "shed":
+        # Linear slope across v from v_min (eave) to v_max (high wall)
+        rise = np.maximum(0.0, v - v_min) * tan_p
+        z_vals = eave_h + np.minimum(rise, 25.0)
+    elif roof_type == "gable":
+        dist_from_eave = np.maximum(0.0, half_w - np.abs(v - v_mid))
+        z_vals = eave_h + np.minimum(dist_from_eave * tan_p, 25.0)
+    elif roof_type == "hip":
+        dist_v = np.maximum(0.0, half_w - np.abs(v - v_mid))
+        dist_u = np.maximum(0.0, half_l - np.abs(u - u_mid))
+        dist_from_eave = np.minimum(dist_v, dist_u)
+        z_vals = eave_h + np.minimum(dist_from_eave * tan_p, 25.0)
+    elif roof_type == "gambrel":
+        # Classic barn-style dual-slope roof: steep lower 45%, gentler upper 55%
+        lower_tan = math.tan(math.radians(min(68.0, pitch_deg + 24.0)))
+        upper_tan = math.tan(math.radians(max(8.0, pitch_deg - 10.0)))
+        d = np.maximum(0.0, half_w - np.abs(v - v_mid))
+        break_d = 0.45 * half_w
+        lower_rise = np.minimum(d, break_d) * lower_tan
+        upper_rise = np.maximum(0.0, d - break_d) * upper_tan
+        z_vals = eave_h + np.minimum(lower_rise + upper_rise, 25.0)
+    elif roof_type == "a_frame":
+        # Low knee-wall at eaves rising steeply to peak
+        knee_h = min(eave_h, 1.2)
+        a_tan = math.tan(math.radians(max(45.0, min(68.0, pitch_deg + 15.0))))
+        dist_from_eave = np.maximum(0.0, half_w - np.abs(v - v_mid))
+        z_vals = knee_h + np.minimum(dist_from_eave * a_tan, 25.0)
+    else:
+        z_vals = np.full_like(u, eave_h, dtype=np.float64)
+
+    heights[mask] = z_vals
+    return heights
 
 
 def _apply_shade_overrides(
@@ -139,6 +217,19 @@ def _apply_shade_overrides(
         dsm_sub = dsm[r0:r1, c0:c1]
         if ov.type == "to_geology":
             dtm_sub[mask] = np.maximum(dtm_sub[mask], dsm_sub[mask])
+        elif ov.type == "building":
+            spec = getattr(ov, "building", None)
+            if spec is not None and getattr(spec, "mode", "from_canopy") == "simulated":
+                xs_1d = b_min_x + (np.arange(c0, c1, dtype=np.float64) + 0.5) * dx
+                ys_1d = b_max_y - (np.arange(r0, r1, dtype=np.float64) + 0.5) * dy
+                xs_2d, ys_2d = np.meshgrid(xs_1d, ys_1d)
+                base_z = float(np.median(dtm_sub[mask]))
+                roof_h = compute_building_roof_heights(xs_2d, ys_2d, mask, spec)
+                target_z = base_z + roof_h
+                dtm_sub[mask] = np.maximum(dtm_sub[mask], target_z[mask])
+                dsm_sub[mask] = dtm_sub[mask]
+            else:
+                dtm_sub[mask] = np.maximum(dtm_sub[mask], dsm_sub[mask])
         elif ov.type in ("remove_canopy", "already_cleared"):
             dsm_sub[mask] = dtm_sub[mask]
 

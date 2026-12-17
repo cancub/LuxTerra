@@ -207,12 +207,38 @@ function defaultAppStateCopy() {
   };
 }
 
+const VALID_ROOF_TYPES = new Set(['flat', 'shed', 'gable', 'hip', 'gambrel', 'a_frame']);
+
+function validateBuildingSpec(spec) {
+  if (!spec || typeof spec !== 'object') return null;
+  const mode = spec.mode === 'from_canopy' ? 'from_canopy' : 'simulated';
+  const storeys = Number.isFinite(Number(spec.storeys))
+    ? Math.min(10, Math.max(0.5, Number(spec.storeys)))
+    : 2;
+  const eave_height_m = Number.isFinite(Number(spec.eave_height_m))
+    ? Math.min(35, Math.max(1, Number(spec.eave_height_m)))
+    : 6;
+  const roof_type = VALID_ROOF_TYPES.has(spec.roof_type) ? spec.roof_type : 'gable';
+  const roof_pitch_deg = Number.isFinite(Number(spec.roof_pitch_deg))
+    ? Math.min(65, Math.max(0, Number(spec.roof_pitch_deg)))
+    : 30;
+  const ridge_azimuth_deg = Number.isFinite(Number(spec.ridge_azimuth_deg))
+    ? ((Number(spec.ridge_azimuth_deg) % 360) + 360) % 360
+    : 0;
+  return { mode, storeys, eave_height_m, roof_type, roof_pitch_deg, ridge_azimuth_deg };
+}
+
 function validateShadeOverrides(list) {
   if (!Array.isArray(list)) return [];
   return list
     .filter((item) => {
       if (!item || typeof item !== 'object') return false;
-      if (item.type !== 'to_geology' && item.type !== 'already_cleared' && item.type !== 'remove_canopy') return false;
+      if (
+        item.type !== 'to_geology' &&
+        item.type !== 'already_cleared' &&
+        item.type !== 'remove_canopy' &&
+        item.type !== 'building'
+      ) return false;
       if (Array.isArray(item.polygon) && item.polygon.length >= 3) {
         return item.polygon.every(
           (pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1]))
@@ -238,6 +264,10 @@ function validateShadeOverrides(list) {
       } else {
         base.center = [Number(item.center[0]), Number(item.center[1])];
         base.radius_m = Number(item.radius_m);
+      }
+      if (item.type === 'building') {
+        const bSpec = validateBuildingSpec(item.building);
+        if (bSpec) base.building = bSpec;
       }
       return base;
     });

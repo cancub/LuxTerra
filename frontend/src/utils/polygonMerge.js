@@ -272,7 +272,8 @@ export function joinOverridesAtIndices(overrides, indices) {
     label: primary.label || '',
     polygon: mergedRing,
     bbox: dims.bbox,
-    thumbnail: null
+    thumbnail: null,
+    ...(primary.building ? { building: { ...primary.building } } : {})
   };
 
   const dropSet = new Set(uniqueSorted.slice(1));
@@ -370,7 +371,8 @@ export function mergeOverlappingOverrides(overrides) {
         label: ov.label || '',
         polygon: mergedRing,
         bbox: dims.bbox,
-        thumbnail: null
+        thumbnail: null,
+        ...(ov.building ? { building: { ...ov.building } } : {})
       });
       mergedCount += comp.indices.length - 1;
     } else {

@@ -12,10 +12,26 @@ from .domain import GeoBoundingBox, DeploymentMode, PVLayoutResult
 from ..services.elevation.geo_utils import calculate_bbox_area_meters, calculate_polygon_area_meters, normalize_bbox
 
 
+class BuildingSpec(BaseModel):
+    """3D parametric specification for a building override."""
+    mode: Literal["from_canopy", "simulated"] = Field(
+        default="simulated", description="'from_canopy' uses LiDAR DSM height; 'simulated' rasterizes a parametric 3D roof"
+    )
+    storeys: float = Field(default=2.0, ge=0.5, le=10.0, description="Number of storeys (e.g. 1, 1.5, 2, 2.5, 3)")
+    eave_height_m: float = Field(default=6.0, ge=1.0, le=35.0, description="Wall/eave height above ground in meters")
+    roof_type: Literal["flat", "shed", "gable", "hip", "gambrel", "a_frame"] = Field(
+        default="gable", description="Parametric roof shape preset"
+    )
+    roof_pitch_deg: float = Field(default=30.0, ge=0.0, le=65.0, description="Roof slope pitch in degrees")
+    ridge_azimuth_deg: float = Field(
+        default=0.0, ge=0.0, le=360.0, description="Orientation of the roof ridge line in degrees clockwise from North"
+    )
+
+
 class ShadeOverride(BaseModel):
-    """Spatial override (polygon or legacy circle) to reclassify canopy as opaque geology, pre-cleared land, or new tree clearing."""
-    type: Literal["to_geology", "already_cleared", "remove_canopy"] = Field(
-        ..., description="Override action: 'to_geology', 'already_cleared', or 'remove_canopy'"
+    """Spatial override (polygon or legacy circle) to reclassify canopy as opaque geology, pre-cleared land, new tree clearing, or a 3D building."""
+    type: Literal["to_geology", "already_cleared", "remove_canopy", "building"] = Field(
+        ..., description="Override action: 'to_geology', 'already_cleared', 'remove_canopy', or 'building'"
     )
     polygon: Optional[List[List[float]]] = Field(
         default=None, description="Override polygon vertices [[lon, lat], ...] in WGS84"
@@ -25,6 +41,9 @@ class ShadeOverride(BaseModel):
     )
     radius_m: Optional[float] = Field(
         default=None, gt=0.0, le=5000.0, description="Legacy circle radius in meters"
+    )
+    building: Optional[BuildingSpec] = Field(
+        default=None, description="Optional 3D building specification when type == 'building'"
     )
 
     @model_validator(mode="after")

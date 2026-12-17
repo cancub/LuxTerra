@@ -961,7 +961,8 @@ export class CostEstimatorPanel {
       : (this.context.polygon ? [this.context.polygon] : []);
     const overrides = (this.context.shadeOverrides || []).map((ov) => ({
       type: ov.type,
-      ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m })
+      ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m }),
+      ...(ov.building ? { building: ov.building } : {})
     }));
     const forestCoverType = this.siteConstraints?.ecoforestry?.cover_code || null;
 
