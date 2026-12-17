@@ -107,6 +107,7 @@ export class TimeScrubber {
     this.isPowerCurveHovered = false;
     this.isPowerCurveDragging = false;
     this.isPowerCurvePinned = false;
+    this.isPowerCurveEnabled = false;
     this.isHoverExpansionDisabled = false;
     this._hoverLeaveTimer = null;
 
@@ -240,7 +241,7 @@ export class TimeScrubber {
         clearTimeout(this._hoverLeaveTimer);
         this._hoverLeaveTimer = null;
       }
-      if (this.isHoverExpansionDisabled) return;
+      if (this.isHoverExpansionDisabled || !this.canExpandPowerCurve()) return;
       this.isPowerCurveHovered = true;
       this.syncPowerCurveDrawerState();
     });
@@ -255,6 +256,7 @@ export class TimeScrubber {
     });
 
     const startDrag = () => {
+      if (!this.canExpandPowerCurve()) return;
       this.isPowerCurveDragging = true;
       this.syncPowerCurveDrawerState();
     };
@@ -287,11 +289,31 @@ export class TimeScrubber {
     });
   }
 
+  canExpandPowerCurve() {
+    return Boolean(
+      this.isPowerCurveEnabled &&
+      Array.isArray(this.timeseries) &&
+      this.timeseries.length > 0
+    );
+  }
+
+  setPowerCurveEnabled(enabled) {
+    this.isPowerCurveEnabled = Boolean(enabled);
+    if (!this.isPowerCurveEnabled) {
+      this.isPowerCurveHovered = false;
+      this.isPowerCurveDragging = false;
+      this.isPowerCurvePinned = false;
+    }
+    this.syncPowerCurveDrawerState();
+  }
+
   togglePowerCurvePinned() {
+    if (!this.canExpandPowerCurve()) return;
     this.setPowerCurvePinned(!this.isPowerCurvePinned);
   }
 
   setPowerCurvePinned(pinned) {
+    if (pinned && !this.canExpandPowerCurve()) return;
     this.isPowerCurvePinned = Boolean(pinned);
     this.syncPowerCurveDrawerState();
   }
@@ -309,7 +331,7 @@ export class TimeScrubber {
   }
 
   syncPowerCurveDrawerState() {
-    const expanded = Boolean(
+    const expanded = this.canExpandPowerCurve() && Boolean(
       this.isPowerCurvePinned ||
       (!this.isHoverExpansionDisabled && this.isPowerCurveHovered) ||
       this.isPowerCurveDragging
@@ -366,6 +388,7 @@ export class TimeScrubber {
       this.slider.value = 0;
       this.timeReadout.textContent = '-- h --';
       this._updateTrackGradient();
+      this.syncPowerCurveDrawerState();
       return;
     }
 
@@ -382,6 +405,7 @@ export class TimeScrubber {
       : Math.floor(this.timeseries.length / 2);
 
     this.setStep(midIndex);
+    this.syncPowerCurveDrawerState();
   }
 
   setStep(index) {

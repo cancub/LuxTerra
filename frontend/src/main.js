@@ -610,7 +610,8 @@ if (appContainer) {
   let isPowerCardOpen = false;
 
   function syncPowerCurveVisibility() {
-    const showCurve = hasUserPanelArea();
+    const showCurve = hasUserPanelArea() && Boolean(currentSimulationData?.timeseries?.length);
+    timeScrubber?.setPowerCurveEnabled?.(showCurve);
     const curveMount = timeScrubber?.getPowerCurveMount?.();
     if (curveMount) {
       curveMount.style.display = showCurve ? '' : 'none';
