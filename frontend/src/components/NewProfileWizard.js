@@ -75,6 +75,8 @@ export class NewProfileWizard {
     this.canopyViewMode = 'potential'; // 'potential' | 'canopy'
     this.panelsViewMode = 'potential'; // 'potential' | 'shadows'
     this.homePinPlaced = false;
+    this.mobileGifOpen = false;
+    this._mobileGifStepKey = '';
     this._pauseOverlayEl = null;
 
     this._onMapClick = this._onMapClick.bind(this);
@@ -118,7 +120,7 @@ export class NewProfileWizard {
     this.isActive = false;
     this.selectionSubView = null;
     if (typeof document !== 'undefined' && document.body) {
-      document.body.classList.remove('wizard-active');
+      document.body.classList.remove('wizard-active', 'wizard-step-1');
     }
     this._detachMapClick();
     this._setMapCursor('');
@@ -798,11 +800,25 @@ export class NewProfileWizard {
       `;
     }
 
+    if (typeof document !== 'undefined' && document.body) {
+      document.body.classList.toggle('wizard-step-1', Boolean(this.isActive && this.step === 1));
+    }
+
+    const stepKey = `${this.step}:${this.subMode || ''}:${this.selectionSubView || ''}`;
+    if (this._mobileGifStepKey !== stepKey) {
+      this._mobileGifStepKey = stepKey;
+      this.mobileGifOpen = false;
+    }
+    const hasGif = bodyHtml.includes('wizard-gif-frame');
+
     this.container.innerHTML = `
-      <div class="wizard-card-body">
+      <div class="wizard-card-body ${this.mobileGifOpen ? 'mobile-gif-open' : ''}">
         <div class="wizard-header">
           <span class="wizard-step-pill">Step ${this.step} of ${TOTAL_STEPS}</span>
-          <button type="button" class="wizard-cancel-btn" title="Cancel new profile">Cancel</button>
+          <div class="wizard-header-actions">
+            ${hasGif ? `<button type="button" class="wizard-gif-toggle-btn" title="Toggle tutorial animation">${this.mobileGifOpen ? 'Hide tip' : '? How-to'}</button>` : ''}
+            <button type="button" class="wizard-cancel-btn" title="Cancel new profile">Cancel</button>
+          </div>
         </div>
         ${bodyHtml}
       </div>
@@ -812,6 +828,15 @@ export class NewProfileWizard {
   }
 
   _bindStepEvents() {
+    const gifToggleBtn = this.container.querySelector('.wizard-gif-toggle-btn');
+    if (gifToggleBtn) {
+      gifToggleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.mobileGifOpen = !this.mobileGifOpen;
+        this.render();
+      });
+    }
+
     const cancelBtn = this.container.querySelector('.wizard-cancel-btn');
     if (cancelBtn) {
       cancelBtn.addEventListener('click', (e) => {

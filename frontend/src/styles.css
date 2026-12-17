@@ -5123,3 +5123,109 @@ body.wizard-active .wand-preview-bar {
     display: none !important;
   }
 }
+
+/* ============================================================
+   Phase 3: Compact Bottom-Anchored Mobile New Profile Wizard
+   ============================================================ */
+.wizard-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wizard-gif-toggle-btn {
+  display: none;
+  background: rgba(15, 23, 42, 0.06);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  color: var(--text-secondary);
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.68rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+@media (max-width: 768px) {
+  /* Hide search bar during wizard Steps 2-6; keep it visible on Step 1 */
+  body.wizard-active:not(.wizard-step-1):not(.mobile-search-open) .town-search-mount {
+    display: none !important;
+  }
+
+  /* Anchor wizard card to bottom edge on mobile */
+  .shape-card[data-card-mode="wizard"] {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    bottom: max(8px, env(safe-area-inset-bottom)) !important;
+    top: auto !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: 48vh !important;
+    z-index: 45 !important;
+    border-radius: 18px !important;
+    padding: 10px 12px 12px !important;
+    overflow-y: auto !important;
+    box-shadow: 0 -8px 28px rgba(15, 23, 42, 0.22) !important;
+  }
+
+  .wizard-gif-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .wizard-card-body:not(.mobile-gif-open) .wizard-gif-frame {
+    display: none !important;
+  }
+
+  .wizard-card-body .wizard-gif-frame {
+    max-height: 120px;
+  }
+
+  .wizard-card-body .wizard-title {
+    font-size: 0.92rem !important;
+  }
+
+  .wizard-card-body .wizard-desc {
+    font-size: 0.74rem !important;
+    line-height: 1.3 !important;
+  }
+
+  /* Step 3 Site Selections Hub: horizontal scrollable chip strip above Done */
+  .wizard-card-body .selection-hub-list {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    gap: 6px !important;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+  }
+
+  .wizard-card-body .selection-hub-list::-webkit-scrollbar {
+    display: none;
+  }
+
+  .wizard-card-body .selection-hub-btn {
+    flex: 0 0 auto !important;
+    width: auto !important;
+    padding: 7px 10px !important;
+    border-radius: 999px !important;
+    gap: 5px !important;
+  }
+
+  .wizard-card-body .selection-hub-sub,
+  .wizard-card-body .selection-hub-chevron {
+    display: none !important;
+  }
+
+  .wizard-card-body .selection-hub-title {
+    white-space: nowrap;
+    font-size: 0.76rem !important;
+  }
+
+  /* Move top-right map controls up slightly on wizard Steps 2-6 */
+  body.wizard-active:not(.wizard-step-1) .top-right-controls {
+    top: 62px !important;
+  }
+}
