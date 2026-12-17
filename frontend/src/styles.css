@@ -4640,7 +4640,7 @@ body.wizard-active .wand-preview-bar {
   position: relative;
   width: 100%;
   height: 0;
-  opacity: 0;
+  visibility: hidden;
   overflow: hidden;
   pointer-events: none;
   /* Always locked 5px into .slider-container so there is never a gap mid-animation */
@@ -4648,7 +4648,7 @@ body.wizard-active .wand-preview-bar {
   z-index: 2;
   transition:
     height 0.56s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.40s ease;
+    visibility 0s linear 0.56s;
 }
 
 .scrubber-power-curve-drawer .scrubber-power-curve-mount {
@@ -4658,11 +4658,20 @@ body.wizard-active .wand-preview-bar {
   bottom: 0;
 }
 
+.scrubber-power-curve-drawer .sparkline-svg {
+  transform-origin: bottom center;
+  transform: scaleY(0);
+  transition: transform 0.56s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .scrubber-power-curve-drawer.is-expanded {
   height: 80px;
-  opacity: 1;
+  visibility: visible;
   pointer-events: auto;
   overflow: hidden;
+  transition:
+    height 0.56s cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 0s;
 }
 
 .scrubber-power-curve-drawer.is-expanded .sparkline-svg {
