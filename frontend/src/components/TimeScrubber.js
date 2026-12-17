@@ -186,6 +186,7 @@ export class TimeScrubber {
     this.hoverZone = this.element.querySelector('.scrubber-hover-zone');
     this.powerCurveDrawer = this.element.querySelector('.scrubber-power-curve-drawer');
     this.pinBadge = this.element.querySelector('.scrubber-pin-badge');
+    this.pinBadgeLabel = this.pinBadge?.querySelector('span') || null;
     this.powerCurveMount = this.element.querySelector('.scrubber-power-curve-mount');
     this.playbackMount = this.element.querySelector('.playback-inline-mount');
     this.speedMount = this.element.querySelector('.speed-inline-mount');
@@ -335,9 +336,7 @@ export class TimeScrubber {
 
     const onDoubleClick = (e) => {
       e.stopPropagation();
-      const isCoarsePointer = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        && window.matchMedia('(pointer: coarse)').matches;
-      if (isCoarsePointer || (Date.now() - this._lastTouchAt) < 700) {
+      if (this._isTouchDevice()) {
         return;
       }
       this.togglePowerCurvePinned();
@@ -346,7 +345,7 @@ export class TimeScrubber {
 
     this.pinBadge?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.setPowerCurvePinned(false);
+      this.togglePowerCurvePinned();
     });
   }
 
@@ -411,6 +410,12 @@ export class TimeScrubber {
     this.syncPowerCurveDrawerState();
   }
 
+  _isTouchDevice() {
+    const isCoarsePointer = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(pointer: coarse)').matches;
+    return Boolean(isCoarsePointer || (Date.now() - this._lastTouchAt) < 700);
+  }
+
   syncPowerCurveDrawerState() {
     const expanded = this.canExpandPowerCurve() && Boolean(
       this.isPowerCurvePinned ||
@@ -423,7 +428,17 @@ export class TimeScrubber {
       this.powerCurveDrawer.setAttribute('aria-hidden', String(!expanded));
     }
     if (this.pinBadge) {
-      this.pinBadge.style.display = this.isPowerCurvePinned ? 'inline-flex' : 'none';
+      this.pinBadge.style.display = expanded ? 'inline-flex' : 'none';
+      this.pinBadge.classList.toggle('is-hint', !this.isPowerCurvePinned);
+      const isTouch = this._isTouchDevice();
+      if (this.pinBadgeLabel) {
+        this.pinBadgeLabel.textContent = this.isPowerCurvePinned
+          ? 'Pinned'
+          : (isTouch ? 'Swipe up to pin' : 'Double-click to pin');
+      }
+      this.pinBadge.title = this.isPowerCurvePinned
+        ? (isTouch ? 'Pinned — swipe down or tap to unpin' : 'Pinned — click or double-click scrubber to unpin')
+        : 'Click to pin 24-hour power curve';
     }
   }
 
