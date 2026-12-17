@@ -1824,6 +1824,52 @@ input:focus, select:focus {
   font-weight: 700;
 }
 
+.overlap-merge-bar {
+  position: fixed;
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1060;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  width: min(360px, calc(100vw - 24px));
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+
+.overlap-merge-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.overlap-merge-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.25);
+  flex-shrink: 0;
+}
+
+.overlap-merge-desc {
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.overlap-merge-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
 .wand-expand-val {
   font-family: var(--font-mono);
   min-width: 36px;

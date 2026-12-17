@@ -21,6 +21,14 @@ import { captureShapeThumbnail, lookupShapeLocation } from '../utils/shapePrevie
 import { NewProfileWizard } from './NewProfileWizard.js';
 import { selectCanopyObject } from '../services/api.js';
 import { logTelemetryEvent, recordClientAction } from '../utils/telemetry.js';
+import {
+  findOverlappingOverrideGroup,
+  findOverlappingPanelGroup,
+  joinOverridesAtIndices,
+  joinPanelPolygonsAtIndices,
+  mergeOverlappingOverrides,
+  mergeOverlappingPanelPolygons,
+} from '../utils/polygonMerge.js';
 
 export const STORAGE_KEY = 'luxterra_saved_views';
 export const ACTIVE_VIEW_STORAGE_KEY = 'luxterra_active_view_id';
@@ -28,6 +36,64 @@ export const ACTIVE_VIEW_STORAGE_KEY = 'luxterra_active_view_id';
 export function filterLegacyPresets(views) {
   if (!Array.isArray(views)) return [];
   return views.filter(v => v && !v.isPreset && !v.id?.startsWith('preset_'));
+}
+
+/**
+ * Automatically merges overlapping same-type shade overrides and overlapping
+ * panel polygons across all saved profiles.
+ */
+export function migrateSavedViewsOverlaps(views) {
+  if (!Array.isArray(views)) return { views: [], changed: false };
+  let anyChanged = false;
+
+  const migrated = views.map((view) => {
+    if (!view || typeof view !== 'object') return view;
+    let nextView = view;
+    let viewChanged = false;
+
+    if (Array.isArray(view.shadeOverrides) && view.shadeOverrides.length > 1) {
+      const ovRes = mergeOverlappingOverrides(view.shadeOverrides);
+      if (ovRes.changed) {
+        nextView = { ...nextView, shadeOverrides: ovRes.overrides };
+        viewChanged = true;
+      }
+    }
+
+    if (Array.isArray(view.polygons) && view.polygons.length > 1) {
+      const polyRes = mergeOverlappingPanelPolygons(view.polygons);
+      if (polyRes.changed) {
+        const mergedPolys = polyRes.polygons;
+        let minLon = Infinity;
+        let minLat = Infinity;
+        let maxLon = -Infinity;
+        let maxLat = -Infinity;
+        let totalArea = 0;
+        for (const ring of mergedPolys) {
+          const dims = computePolygonDimensions(ring);
+          totalArea += dims.areaM2 || 0;
+          if (dims.bbox) {
+            minLon = Math.min(minLon, dims.bbox[0]);
+            minLat = Math.min(minLat, dims.bbox[1]);
+            maxLon = Math.max(maxLon, dims.bbox[2]);
+            maxLat = Math.max(maxLat, dims.bbox[3]);
+          }
+        }
+        nextView = {
+          ...nextView,
+          polygons: mergedPolys,
+          polygon: mergedPolys[0] || null,
+          bbox: Number.isFinite(minLon) ? [minLon, minLat, maxLon, maxLat] : nextView.bbox,
+          detail: totalArea > 0 ? `${Math.round(totalArea).toLocaleString('en-US')} m²` : nextView.detail
+        };
+        viewChanged = true;
+      }
+    }
+
+    if (viewChanged) anyChanged = true;
+    return nextView;
+  });
+
+  return { views: migrated, changed: anyChanged };
 }
 
 export function normalizePolygons(polygons) {
@@ -312,10 +378,11 @@ export class ShapeToolbar {
         const parsed = JSON.parse(stored);
         if (!Array.isArray(parsed)) return [];
         const filtered = filterLegacyPresets(parsed);
-        if (filtered.length !== parsed.length) {
-          this.saveToStorage(filtered);
+        const migrated = migrateSavedViewsOverlaps(filtered);
+        if (filtered.length !== parsed.length || migrated.changed) {
+          this.saveToStorage(migrated.views);
         }
-        return filtered;
+        return migrated.views;
       }
     } catch (e) {
       console.warn('Failed to parse saved shapes from localStorage:', e);
@@ -968,6 +1035,9 @@ export class ShapeToolbar {
           this.btnMoveShape.classList.toggle('btn-accent', Boolean(active));
         }
       };
+      this.boxDrawer.onPanelPolygonCommitted = (polyIndex) => {
+        this._checkAndPromptPanelOverlap(polyIndex);
+      };
     }
 
     // Mark Geology / Remove Canopy override buttons
@@ -1182,6 +1252,7 @@ export class ShapeToolbar {
 
   startNewBlankProfile() {
     this.closeWandPreviewAdjuster();
+    this.closeOverlapMergePrompt();
     this.isBlankEditSession = true;
     this.boxDrawer.clearSelection();
     this.setActiveViewId(null);
@@ -1729,6 +1800,9 @@ export class ShapeToolbar {
     this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
     this.newProfileWizard?.refresh?.();
 
+    const appendedIdx = this.currentOverrides.length - 1;
+    this._checkAndPromptOverrideOverlap(appendedIdx);
+
     const thumb = await captureShapeThumbnail(ov.bbox, ov.polygon, 100);
     if (thumb) {
       const target = this.currentOverrides.find((item) => item.id === newOverride.id);
@@ -1743,6 +1817,7 @@ export class ShapeToolbar {
   startOverrideDraw(type) {
     if (!this.boxDrawer || typeof this.boxDrawer.startPolygonOverride !== 'function') return;
     this.closeWandPreviewAdjuster();
+    this.closeOverlapMergePrompt();
     const started = this.boxDrawer.startPolygonOverride(
       type,
       async (ov) => {
@@ -1765,6 +1840,7 @@ export class ShapeToolbar {
   startOverrideObjectPick(type) {
     if (!this.boxDrawer || typeof this.boxDrawer.startObjectPickOverride !== 'function') return;
     this.closeWandPreviewAdjuster();
+    this.closeOverlapMergePrompt();
     this._wandPickAbort?.abort();
     const pickSeq = (this._wandPickSeq = (this._wandPickSeq || 0) + 1);
     const started = this.boxDrawer.startObjectPickOverride(type, async ({ type: ovType, lon, lat }) => {
@@ -1955,7 +2031,141 @@ export class ShapeToolbar {
     });
   }
 
+  closeOverlapMergePrompt() {
+    if (this._overlapMergeCleanup) {
+      this._overlapMergeCleanup();
+      this._overlapMergeCleanup = null;
+    }
+    this.boxDrawer?.setOverlapHighlightPolygons?.([]);
+  }
+
+  openOverlapMergePrompt({ count, typeLabel, rings, onJoin }) {
+    this.closeOverlapMergePrompt();
+    if (typeof document === 'undefined' || !document.body) return;
+
+    this.boxDrawer?.setOverlapHighlightPolygons?.(rings);
+
+    const bar = document.createElement('div');
+    bar.className = 'glass-panel overlap-merge-bar';
+    bar.setAttribute('role', 'dialog');
+    bar.setAttribute('aria-label', `Join overlapping ${typeLabel} areas`);
+    bar.innerHTML = `
+      <div class="overlap-merge-header">
+        <span class="overlap-merge-dot"></span>
+        <span>Overlapping ${typeLabel} Areas</span>
+      </div>
+      <div class="overlap-merge-desc">
+        ${count} selected ${typeLabel.toLowerCase()} areas overlap. Would you like to join them into a single shape?
+      </div>
+      <div class="overlap-merge-actions">
+        <button type="button" class="btn btn-sm overlap-merge-cancel">Keep Separate</button>
+        <button type="button" class="btn btn-sm btn-accent overlap-merge-confirm">Join Shapes</button>
+      </div>
+    `;
+    document.body.appendChild(bar);
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        this.closeOverlapMergePrompt();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    this._overlapMergeCleanup = () => {
+      window.removeEventListener('keydown', onKeyDown);
+      bar.remove();
+    };
+
+    bar.querySelector('.overlap-merge-confirm').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeOverlapMergePrompt();
+      onJoin();
+    });
+
+    bar.querySelector('.overlap-merge-cancel').addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeOverlapMergePrompt();
+    });
+  }
+
+  _checkAndPromptOverrideOverlap(targetIndex) {
+    const group = findOverlappingOverrideGroup(this.currentOverrides, targetIndex);
+    if (!group) return;
+
+    const typeLabel = group.type === 'to_geology'
+      ? 'Geology'
+      : group.type === 'already_cleared'
+        ? 'Already Cleared'
+        : 'Removed Canopy';
+
+    this.openOverlapMergePrompt({
+      count: group.indices.length,
+      typeLabel,
+      rings: group.rings,
+      onJoin: async () => {
+        const { overrides: mergedList, mergedOverride } = joinOverridesAtIndices(
+          this.currentOverrides,
+          group.indices
+        );
+        if (!mergedOverride) return;
+        this.currentOverrides = mergedList;
+        this.boxDrawer?.setShadeOverrides?.(this.currentOverrides);
+        this.renderOverrideList();
+        this.refreshModificationState();
+        this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
+        this.newProfileWizard?.refresh?.();
+        this.showToast(`Joined ${group.indices.length} ${typeLabel.toLowerCase()} areas into one shape`, 'success');
+
+        const thumb = await captureShapeThumbnail(mergedOverride.bbox, mergedOverride.polygon, 100);
+        if (thumb) {
+          const target = this.currentOverrides.find((item) => item.id === mergedOverride.id);
+          if (target) {
+            target.thumbnail = thumb;
+            this.renderOverrideList();
+            this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
+          }
+        }
+      }
+    });
+  }
+
+  _checkAndPromptPanelOverlap(targetIndex) {
+    const selection = this.boxDrawer?.getSelection?.();
+    const polys = Array.isArray(selection?.polygons) ? selection.polygons : [];
+    if (polys.length < 2) return;
+
+    const group = findOverlappingPanelGroup(polys, targetIndex);
+    if (!group) return;
+
+    this.openOverlapMergePrompt({
+      count: group.indices.length,
+      typeLabel: 'Panel',
+      rings: group.rings,
+      onJoin: () => {
+        const latestSel = this.boxDrawer?.getSelection?.();
+        const latestPolys = Array.isArray(latestSel?.polygons) ? latestSel.polygons : [];
+        const { polygons: mergedPolys, mergedPolygon } = joinPanelPolygonsAtIndices(
+          latestPolys,
+          group.indices
+        );
+        if (!mergedPolygon) return;
+        this.boxDrawer.setSelection({
+          polygons: mergedPolys,
+          polygon: mergedPolys[0] || null,
+          contextBbox: latestSel?.contextBbox || null,
+          contextPolygon: latestSel?.contextPolygon || null,
+          shapeType: 'polygon'
+        });
+        this.renderOverrideList();
+        this.refreshModificationState();
+        this.newProfileWizard?.refresh?.();
+        this.showToast(`Joined ${group.indices.length} panel areas into one shape`, 'success');
+      }
+    });
+  }
+
   deleteOverride(overrideId) {
+    this.closeOverlapMergePrompt();
     recordClientAction('override_delete');
     this.boxDrawer?.setHoveredOverrideId?.(null);
     this.currentOverrides = this.currentOverrides.filter((ov) => ov.id !== overrideId);
@@ -1967,6 +2177,7 @@ export class ShapeToolbar {
   }
 
   deletePanelArea(index) {
+    this.closeOverlapMergePrompt();
     recordClientAction('panel_area_delete');
     const selection = this.boxDrawer?.getSelection?.();
     const polys = selection?.polygons || [];

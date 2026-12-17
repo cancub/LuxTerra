@@ -25,6 +25,7 @@
     "@opentelemetry/sdk-trace-web": "^2.12.1",
     "@opentelemetry/semantic-conventions": "^1.45.0",
     "maplibre-gl": "^4.7.1",
+    "polygon-clipping": "^0.15.7",
     "web-vitals": "^6.2.3"
   },
   "devDependencies": {

@@ -55,6 +55,8 @@ export class BoxDrawer {
     this.currentContextBbox = null; // [minLon, minLat, maxLon, maxLat] enclosing the solar array
     this.currentContextPolygon = null;
     this.isEditingContext = false;
+    this.overlapHighlightPolygons = [];
+    this.onPanelPolygonCommitted = null;
 
     // Multi-point polygon drawing state
     this.points = []; // Array of [lon, lat]
@@ -432,6 +434,45 @@ export class BoxDrawer {
         });
       }
       this.renderOverrideCircles();
+
+      if (!this.map.getSource('draw-overlap-highlight-source')) {
+        this.map.addSource('draw-overlap-highlight-source', {
+          type: 'geojson',
+          data: { type: 'FeatureCollection', features: [] }
+        });
+
+        this.map.addLayer({
+          id: 'draw-overlap-highlight-fill',
+          type: 'fill',
+          source: 'draw-overlap-highlight-source',
+          paint: {
+            'fill-color': 'rgba(251, 191, 36, 0.30)'
+          }
+        });
+
+        this.map.addLayer({
+          id: 'draw-overlap-highlight-glow',
+          type: 'line',
+          source: 'draw-overlap-highlight-source',
+          paint: {
+            'line-color': '#fbbf24',
+            'line-width': 8,
+            'line-blur': 4,
+            'line-opacity': 0.55
+          }
+        });
+
+        this.map.addLayer({
+          id: 'draw-overlap-highlight-stroke',
+          type: 'line',
+          source: 'draw-overlap-highlight-source',
+          paint: {
+            'line-color': '#fef08a',
+            'line-width': 3
+          }
+        });
+      }
+      this.renderOverlapHighlight();
 
       if (this.currentPolygon) {
         this.renderFinalShape(this.currentPolygon, this.isClamped || false);
@@ -884,6 +925,31 @@ export class BoxDrawer {
     this.renderOverrideCircles();
   }
 
+  setOverlapHighlightPolygons(rings) {
+    this.overlapHighlightPolygons = Array.isArray(rings) ? rings.filter((r) => Array.isArray(r) && r.length >= 3) : [];
+    this.renderOverlapHighlight();
+  }
+
+  renderOverlapHighlight() {
+    const src = typeof this.map.getSource === 'function' ? this.map.getSource('draw-overlap-highlight-source') : null;
+    if (!src) return;
+    const features = (this.overlapHighlightPolygons || []).map((ring, idx) => {
+      const closed = ring.slice();
+      const first = closed[0];
+      const last = closed[closed.length - 1];
+      if (first[0] !== last[0] || first[1] !== last[1]) {
+        closed.push([first[0], first[1]]);
+      }
+      return {
+        type: 'Feature',
+        id: idx + 1,
+        properties: {},
+        geometry: { type: 'Polygon', coordinates: [closed] }
+      };
+    });
+    src.setData({ type: 'FeatureCollection', features });
+  }
+
   renderOverrideCircles() {
     const src = typeof this.map.getSource === 'function' ? this.map.getSource('draw-overrides-source') : null;
     if (!src) return;
@@ -1038,6 +1104,9 @@ export class BoxDrawer {
     this.updateHandles(this.currentPolygon, rectData.isClamped);
     this.notifyState();
     this.notifySelection();
+    if (this.currentPolygons.length > 1) {
+      this.onPanelPolygonCommitted?.(this.activePolygonIndex);
+    }
   }
 
   bindKeyboardEvents() {
@@ -1933,6 +2002,9 @@ export class BoxDrawer {
     this.stopDrawing();
     this.notifyState();
     this.notifySelection();
+    if (this.currentPolygons.length > 1) {
+      this.onPanelPolygonCommitted?.(this.activePolygonIndex);
+    }
   }
 
   getUniqueVertexCount() {
@@ -2018,6 +2090,9 @@ export class BoxDrawer {
     this.hideTooltip();
     this.notifyState();
     this.notifySelection();
+    if (this.currentPolygons.length > 1) {
+      this.onPanelPolygonCommitted?.(this.activePolygonIndex);
+    }
   }
 
   insertVertexAndStartDrag(segmentIndex, initialCoords) {
@@ -2343,6 +2418,9 @@ export class BoxDrawer {
     this.updateHandlesHoverVisibility(this.lastMousePoint);
     this.notifyState();
     this.notifySelection();
+    if (this.activeEditTarget !== 'context' && this.currentPolygons.length > 1) {
+      this.onPanelPolygonCommitted?.(this.activePolygonIndex);
+    }
   }
 
   renderFinalShape(coordinates, isClamped = false) {
@@ -2911,6 +2989,9 @@ export class BoxDrawer {
     this.createHandles();
     this.notifyState();
     this.notifySelection();
+    if (this.activeEditTarget !== 'context' && this.currentPolygons.length > 1) {
+      this.onPanelPolygonCommitted?.(this.activePolygonIndex);
+    }
   }
 
   _cancelShapeMove() {

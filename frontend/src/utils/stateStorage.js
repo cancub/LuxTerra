@@ -6,6 +6,11 @@
  */
 
 import { logTelemetryEvent } from './telemetry.js';
+import { computePolygonDimensions } from './geometry.js';
+import {
+  mergeOverlappingOverrides,
+  mergeOverlappingPanelPolygons
+} from './polygonMerge.js';
 
 export const APP_STATE_STORAGE_KEY = 'luxterra_app_state';
 
@@ -259,18 +264,62 @@ export function loadAppState(customStorage = null) {
       return defaultAppStateCopy();
     }
 
-    return {
+    let selection = validateSelection(parsed.selection);
+    let shadeOverrides = validateShadeOverrides(parsed.shadeOverrides);
+    let didMigrate = false;
+
+    if (selection && Array.isArray(selection.polygons) && selection.polygons.length > 1) {
+      const polyRes = mergeOverlappingPanelPolygons(selection.polygons);
+      if (polyRes.changed) {
+        let minLon = Infinity;
+        let minLat = Infinity;
+        let maxLon = -Infinity;
+        let maxLat = -Infinity;
+        for (const ring of polyRes.polygons) {
+          const dims = computePolygonDimensions(ring);
+          if (dims.bbox) {
+            minLon = Math.min(minLon, dims.bbox[0]);
+            minLat = Math.min(minLat, dims.bbox[1]);
+            maxLon = Math.max(maxLon, dims.bbox[2]);
+            maxLat = Math.max(maxLat, dims.bbox[3]);
+          }
+        }
+        selection = {
+          ...selection,
+          polygons: polyRes.polygons,
+          polygon: polyRes.polygons[0] || null,
+          bbox: Number.isFinite(minLon) ? [minLon, minLat, maxLon, maxLat] : selection.bbox
+        };
+        didMigrate = true;
+      }
+    }
+
+    if (shadeOverrides.length > 1) {
+      const ovRes = mergeOverlappingOverrides(shadeOverrides);
+      if (ovRes.changed) {
+        shadeOverrides = ovRes.overrides;
+        didMigrate = true;
+      }
+    }
+
+    const loaded = {
       version: parsed.version || 1,
       map: validateMapState(parsed.map),
       layer: isValidLayer(parsed.layer) ? parsed.layer : DEFAULT_APP_STATE.layer,
       satelliteLabels: typeof parsed.satelliteLabels === 'boolean' ? parsed.satelliteLabels : true,
-      selection: validateSelection(parsed.selection),
-      shadeOverrides: validateShadeOverrides(parsed.shadeOverrides),
+      selection,
+      shadeOverrides,
       date: isValidDate(parsed.date) ? parsed.date : DEFAULT_APP_STATE.date,
       cloudCover: typeof parsed.cloudCover === 'number' && Number.isFinite(parsed.cloudCover)
         ? Math.min(1.0, Math.max(0.0, parsed.cloudCover))
         : DEFAULT_APP_STATE.cloudCover
     };
+
+    if (didMigrate) {
+      saveAppState(loaded, storage);
+    }
+
+    return loaded;
   } catch (err) {
     console.warn('Failed to parse app state from localStorage:', err);
     logTelemetryEvent('WARN', 'Failed to parse app state from localStorage; falling back to defaults');
