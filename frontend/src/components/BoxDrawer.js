@@ -878,7 +878,9 @@ export class BoxDrawer {
       ? 'Mark Geology'
       : type === 'already_cleared'
         ? 'Already Cleared'
-        : 'Remove Canopy';
+        : type === 'shadow_border_cadastre'
+          ? 'Cadastre Lot'
+          : 'Remove Canopy';
     const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
     this.showTooltip(
       0,

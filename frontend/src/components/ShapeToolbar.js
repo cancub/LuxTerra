@@ -690,6 +690,13 @@ export class ShapeToolbar {
                   </svg>
                   <span class="replace-shadow-border-label">Replace Border</span>
                 </button>
+                <button class="btn btn-sm btn-cadastre-shadow-border" type="button" title="Click a location on the map to use its official Cadastre lot">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path>
+                    <circle cx="12" cy="10" r="3"></circle>
+                  </svg>
+                  <span>Use Cadastre Lot</span>
+                </button>
               </div>
               <div class="edit-subscreen-actions shape-panel-area-row" data-for="panels" style="display: none;">
                 <button class="btn btn-sm btn-add-panel-area" type="button" title="Draw a solar panel area (click &amp; drag for rectangle, or click points for custom polygon)">
@@ -866,6 +873,7 @@ export class ShapeToolbar {
     this.btnAddPanelArea = this.element.querySelector('.btn-add-panel-area');
     this.btnMoveShadowBorder = this.element.querySelector('.btn-move-shadow-border');
     this.btnReplaceShadowBorder = this.element.querySelector('.btn-replace-shadow-border');
+    this.btnCadastreShadowBorder = this.element.querySelector('.btn-cadastre-shadow-border');
     this.replaceShadowBorderLabel = this.element.querySelector('.replace-shadow-border-label');
     this.btnOverrideGeology = this.element.querySelector('.btn-override-geology');
     this.btnOverrideCleared = this.element.querySelector('.btn-override-cleared');
@@ -1058,6 +1066,38 @@ export class ShapeToolbar {
         this.refreshModificationState();
         this.renderOverrideList();
         this.showToast('Updated shadow border', 'info');
+      });
+    });
+
+    this.btnCadastreShadowBorder?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeDropdowns();
+      this.closeWandPreviewAdjuster();
+      if (this.boxDrawer?.isMoveMode) {
+        this.boxDrawer.stopMoveMode();
+      }
+      if (!this.boxDrawer || typeof this.boxDrawer.startObjectPickOverride !== 'function') return;
+      this.showToast('Click a location on the map to look up its Cadastre lot', 'info');
+      this.boxDrawer.startObjectPickOverride('shadow_border_cadastre', async ({ lon, lat }) => {
+        try {
+          const res = await fetch(`/api/site/cadastre?lon=${encodeURIComponent(lon)}&lat=${encodeURIComponent(lat)}`);
+          if (!res.ok) {
+            this.showToast('Could not fetch Cadastre lot for that location.', 'warning');
+            return;
+          }
+          const data = await res.json();
+          if (data?.detected && Array.isArray(data.simplified_polygon) && data.simplified_polygon.length >= 4) {
+            this.boxDrawer.setContextPolygon(data.simplified_polygon, true);
+            this.refreshModificationState();
+            this.renderOverrideList();
+            const lotStr = data.lot_number ? `Cadastre Lot ${data.lot_number}` : 'Cadastre parcel';
+            this.showToast(`Set shadow border to ${lotStr}`, 'info');
+          } else {
+            this.showToast('No Cadastre lot found there — try another spot or draw manually.', 'warning');
+          }
+        } catch (_) {
+          this.showToast('Failed to load Cadastre lot data.', 'warning');
+        }
       });
     });
 

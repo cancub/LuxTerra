@@ -4422,6 +4422,20 @@ body.wizard-active .wand-preview-bar {
   flex: 1 1 auto;
 }
 
+.shape-shadow-border-row {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.shape-shadow-border-row .btn {
+  flex: 1 1 calc(50% - 3px);
+  justify-content: center;
+}
+
+.shape-shadow-border-row .btn-cadastre-shadow-border {
+  flex: 1 1 100%;
+}
+
 .override-item-title {
   display: flex;
   flex-direction: column;
