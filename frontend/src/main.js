@@ -757,7 +757,12 @@ if (appContainer) {
     (stepIndex) => {
       timeScrubber.setStep(stepIndex);
     },
-    { speedContainer: timeScrubber.getSpeedMount() }
+    {
+      speedContainer: timeScrubber.getSpeedMount(),
+      onVisualProgress: (fracStep) => {
+        timeScrubber.setVisualStep(fracStep);
+      }
+    }
   );
 
   const pvConfigPanel = new PVConfigPanel(settingsMount, (newConfig) => {

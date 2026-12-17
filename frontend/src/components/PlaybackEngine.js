@@ -17,6 +17,7 @@ export class PlaybackEngine {
     this.container = container;
     this.speedContainer = options.speedContainer || null;
     this.onStep = onStep;
+    this.onVisualProgress = options.onVisualProgress || (() => {});
 
     this.isPlaying = false;
     this.hasSimulation = false;
@@ -190,6 +191,7 @@ export class PlaybackEngine {
         this.currentStep = nextStep;
         this.onStep(this.currentStep);
       }
+      this.onVisualProgress(this.fractionalStep);
 
       this.rafId = requestAnimationFrame(tick);
     };

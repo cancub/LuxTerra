@@ -1076,45 +1076,59 @@ input:focus, select:focus {
   border: none;
 }
 
+.timeline-thumb-visual {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #f59e0b;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.85), 0 2px 4px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%) scale(1);
+  pointer-events: none;
+  z-index: 2;
+  will-change: left, transform;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.slider-container.is-thumb-hovered .timeline-thumb-visual {
+  transform: translate(-50%, -50%) scale(1.22);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 1), 0 2px 6px rgba(0, 0, 0, 0.6);
+  background: #fbbf24;
+}
+
+.slider-container.is-thumb-dragging .timeline-thumb-visual {
+  transform: translate(-50%, -50%) scale(1.3);
+  background: #fbbf24;
+}
+
 .timeline-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #f59e0b;
-  border: 2px solid #ffffff;
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.85), 0 2px 4px rgba(0, 0, 0, 0.5);
+  background: transparent;
+  border: none;
+  opacity: 0;
   cursor: grab;
   margin-top: -5px;
-  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
-}
-
-.timeline-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.22);
-  box-shadow: 0 0 14px rgba(245, 158, 11, 1), 0 2px 6px rgba(0, 0, 0, 0.6);
-  background: #fbbf24;
 }
 
 .timeline-slider::-webkit-slider-thumb:active {
   cursor: grabbing;
-  transform: scale(1.3);
 }
 
 .timeline-slider::-moz-range-thumb {
   width: 18px;
   height: 18px;
   border-radius: 50%;
-  background: #f59e0b;
-  border: 2px solid #ffffff;
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.85), 0 2px 4px rgba(0, 0, 0, 0.5);
+  background: transparent;
+  border: none;
+  opacity: 0;
   cursor: grab;
-  transition: transform 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
-}
-
-.timeline-slider::-moz-range-thumb:hover {
-  transform: scale(1.22);
-  background: #fbbf24;
 }
 
 /* Sleek Custom Date Picker & Astronomical Presets */

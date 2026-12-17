@@ -141,7 +141,8 @@ export class TimeScrubber {
 
         <div class="slider-container" title="Drag to scrub · Double-click to pin 24-hour power curve" style="position: relative; width: 100%; height: 16px; display: flex; align-items: center;">
           <div class="sky-gradient-track" style="position: absolute; left: 0; right: 0; height: 8px; border-radius: 4px; background: linear-gradient(to right, #cbd5e1 0%, #cbd5e1 100%); pointer-events: none; z-index: 1; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.16);"></div>
-          <input type="range" class="timeline-slider" min="0" max="1439" value="720" style="width: calc(100% + 18px); margin: 0 -9px; height: 16px; z-index: 3; cursor: pointer;" />
+          <div class="timeline-thumb-visual" aria-hidden="true"></div>
+          <input type="range" class="timeline-slider" min="0" max="1439" step="any" value="720" style="width: calc(100% + 18px); margin: 0 -9px; height: 16px; z-index: 3; cursor: pointer;" />
         </div>
 
         <div class="timeline-ticks" style="display: flex; justify-content: space-between; font-size: 0.72rem; font-family: var(--font-mono); color: var(--text-secondary); font-weight: 500;">
@@ -193,6 +194,7 @@ export class TimeScrubber {
     this.timeReadout = this.element.querySelector('.time-readout');
     this.sliderContainer = this.element.querySelector('.slider-container');
     this.slider = this.element.querySelector('.timeline-slider');
+    this.thumbVisual = this.element.querySelector('.timeline-thumb-visual');
     this.skyTrack = this.element.querySelector('.sky-gradient-track');
     this.powerBtn = this.element.querySelector('.scrubber-power-btn');
     this.powerLabel = this.element.querySelector('.scrubber-power-label');
@@ -210,7 +212,10 @@ export class TimeScrubber {
     this._bindPowerCurveExpansionEvents();
 
     this.slider.addEventListener('input', (e) => {
-      this.currentIndex = parseInt(e.target.value, 10);
+      const rawVal = Number(e.target.value);
+      const maxIdx = Math.max(0, (this.timeseries?.length || 1) - 1);
+      this.currentIndex = Math.max(0, Math.min(maxIdx, Math.round(rawVal)));
+      this._updateThumbVisual(rawVal);
       this.updateDisplay();
       if (this.timeseries[this.currentIndex]) {
         this.onTimeChange(this.currentIndex, this.timeseries[this.currentIndex]);
@@ -509,6 +514,10 @@ export class TimeScrubber {
       this.powerCurveDrawer.classList.toggle('is-pinned', this.isPowerCurvePinned);
       this.powerCurveDrawer.setAttribute('aria-hidden', String(!expanded));
     }
+    if (this.sliderContainer) {
+      this.sliderContainer.classList.toggle('is-thumb-hovered', Boolean(!this.isHoverExpansionDisabled && this.isSliderHovered));
+      this.sliderContainer.classList.toggle('is-thumb-dragging', Boolean(this.isPowerCurveDragging));
+    }
     if (this.pinBadge) {
       const isInteractingWithSlider = (!this.isHoverExpansionDisabled && this.isSliderHovered) || this.isPowerCurveDragging;
       const showBadge = expanded && (this.isPowerCurvePinned || isInteractingWithSlider);
@@ -588,10 +597,28 @@ export class TimeScrubber {
     this.syncPowerCurveDrawerState();
   }
 
+  _updateThumbVisual(val) {
+    if (!this.thumbVisual || !this.slider) return;
+    const min = Number(this.slider.min || 0);
+    const max = Number(this.slider.max || 1439);
+    const num = Number.isFinite(Number(val)) ? Number(val) : 0;
+    const frac = max > min ? Math.max(0, Math.min(1, (num - min) / (max - min))) : 0;
+    this.thumbVisual.style.left = `${(frac * 100).toFixed(4)}%`;
+  }
+
+  setVisualStep(fractionalIndex) {
+    if (!this.slider || !this.timeseries || this.timeseries.length === 0) return;
+    const maxIdx = this.timeseries.length - 1;
+    const clamped = Math.max(0, Math.min(maxIdx, Number(fractionalIndex) || 0));
+    this.slider.value = clamped;
+    this._updateThumbVisual(clamped);
+  }
+
   setStep(index) {
     if (index < 0 || index >= this.timeseries.length) return;
     this.currentIndex = index;
     this.slider.value = index;
+    this._updateThumbVisual(index);
     this.updateDisplay();
     if (this.timeseries[index]) {
       this.onTimeChange(index, this.timeseries[index]);
