@@ -161,6 +161,15 @@ export class TimeScrubber {
             </button>
           `).join('')}
         </div>
+        <button type="button" class="btn btn-sm scrubber-date-btn" title="Choose simulation date" aria-haspopup="dialog" aria-expanded="false">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="18" rx="2" ry="2"></rect>
+            <line x1="16" y1="2" x2="16" y2="6"></line>
+            <line x1="8" y1="2" x2="8" y2="6"></line>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+          </svg>
+          <span class="scrubber-date-label">Jun 21</span>
+        </button>
       </div>
     `;
 
@@ -173,6 +182,7 @@ export class TimeScrubber {
     this.sliderContainer = this.element.querySelector('.slider-container');
     this.slider = this.element.querySelector('.timeline-slider');
     this.skyTrack = this.element.querySelector('.sky-gradient-track');
+    this.dateBtn = this.element.querySelector('.scrubber-date-btn');
     this.cloudIndicatorBtns = Array.from(this.element.querySelectorAll('.cloud-indicator-btn'));
 
     this.cloudIndicatorBtns.forEach((btn) => {
@@ -292,6 +302,10 @@ export class TimeScrubber {
 
   getPlaybackMount() {
     return this.playbackMount;
+  }
+
+  getDateButton() {
+    return this.dateBtn;
   }
 
   _updateTrackGradient() {

@@ -859,9 +859,38 @@ body, html {
 }
 
 #date-selector-mount {
-  display: flex;
+  display: none;
+}
+
+.date-selector-card {
+  display: none !important;
+}
+
+.date-selector-card.is-open,
+.date-selector-card.mobile-open {
+  display: flex !important;
+  position: fixed;
+  z-index: 1080;
+  box-shadow: 0 18px 42px rgba(15, 23, 42, 0.28);
+}
+
+.scrubber-date-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  white-space: nowrap;
   flex-shrink: 0;
-  pointer-events: auto;
+}
+
+.scrubber-date-btn.active {
+  background: var(--accent-sun, #ea580c);
+  border-color: var(--accent-sun, #ea580c);
+  color: #ffffff;
 }
 
 #timeline-scrubber-mount {

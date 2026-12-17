@@ -1231,6 +1231,7 @@ if (appContainer) {
     shapeToolbar?.refreshModificationState();
     triggerSimulation();
   });
+  dateSelector.attachTriggerButton(timeScrubber.getDateButton(), timeScrubber.element);
   dateSelector.setMobilePillButton(mobileDatePillBtn);
   if (mobileDatePillBtn) {
     mobileDatePillBtn.addEventListener('click', (e) => {

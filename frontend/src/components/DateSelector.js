@@ -89,7 +89,7 @@ export class DateSelector {
 
     this.wrapper.querySelector('.cal-mobile-close')?.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.closeMobilePopover();
+      this.closePopover();
     });
 
     this.renderCalendarDays();
@@ -103,44 +103,128 @@ export class DateSelector {
     return `${shortMonths[parts[1] - 1] || 'Jun'} ${parts[2]}`;
   }
 
+  _syncTriggerLabels() {
+    const shortDate = this.getFormattedShortDate();
+    if (this.mobilePillBtn) {
+      this.mobilePillBtn.textContent = `${shortDate} ▾`;
+    }
+    if (this.triggerBtn) {
+      const lbl = this.triggerBtn.querySelector('.scrubber-date-label');
+      if (lbl) {
+        lbl.textContent = shortDate;
+      } else {
+        this.triggerBtn.textContent = shortDate;
+      }
+    }
+  }
+
+  attachTriggerButton(btn, anchorEl = null) {
+    this.triggerBtn = btn || null;
+    this.anchorEl = anchorEl || btn || null;
+    this._syncTriggerLabels();
+    if (this.triggerBtn) {
+      this.triggerBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.togglePopover();
+      });
+    }
+  }
+
   setMobilePillButton(btn) {
-    if (this.wrapper.classList.contains('mobile-open')) {
-      this.closeMobilePopover();
+    if (this.wrapper.classList.contains('mobile-open') || this.wrapper.classList.contains('is-open')) {
+      this.closePopover();
     }
     this.mobilePillBtn = btn || null;
-    if (this.mobilePillBtn) {
-      this.mobilePillBtn.textContent = `${this.getFormattedShortDate()} ▾`;
+    this._syncTriggerLabels();
+  }
+
+  _positionPopover() {
+    if (!this.wrapper || typeof window === 'undefined') return;
+    const isSmallScreen = window.innerWidth <= 768 || window.innerHeight <= 500;
+    if (isSmallScreen) {
+      this.wrapper.style.left = '';
+      this.wrapper.style.right = '';
+      this.wrapper.style.bottom = '';
+      this.wrapper.style.top = '';
+      return;
+    }
+
+    const anchor = this.anchorEl || this.triggerBtn;
+    if (!anchor || typeof anchor.getBoundingClientRect !== 'function') return;
+    const rect = anchor.getBoundingClientRect();
+    const cardWidth = 280;
+    const bottomPx = Math.max(16, Math.round(window.innerHeight - rect.top + 10));
+    const preferredLeft = this.triggerBtn && typeof this.triggerBtn.getBoundingClientRect === 'function'
+      ? this.triggerBtn.getBoundingClientRect().right - cardWidth
+      : rect.right - cardWidth;
+    const clampedLeft = Math.max(12, Math.min(window.innerWidth - cardWidth - 12, Math.round(preferredLeft)));
+
+    this.wrapper.style.left = `${clampedLeft}px`;
+    this.wrapper.style.right = 'auto';
+    this.wrapper.style.bottom = `${bottomPx}px`;
+    this.wrapper.style.top = 'auto';
+  }
+
+  togglePopover() {
+    if (this.wrapper.classList.contains('is-open') || this.wrapper.classList.contains('mobile-open')) {
+      this.closePopover();
+    } else {
+      this.openPopover();
+    }
+  }
+
+  openPopover() {
+    if (this.wrapper.parentElement !== document.body) {
+      document.body.appendChild(this.wrapper);
+    }
+    this.wrapper.classList.add('is-open');
+    this.triggerBtn?.classList.add('active');
+    this.triggerBtn?.setAttribute('aria-expanded', 'true');
+    this.mobilePillBtn?.classList.add('active');
+    this._positionPopover();
+
+    if (!this._outsideClickHandler && typeof document !== 'undefined') {
+      this._outsideClickHandler = (e) => {
+        if (this.wrapper.contains(e.target)) return;
+        if (this.triggerBtn && this.triggerBtn.contains(e.target)) return;
+        if (this.mobilePillBtn && this.mobilePillBtn.contains(e.target)) return;
+        this.closePopover();
+      };
+      this._escapeHandler = (e) => {
+        if (e.key === 'Escape') {
+          this.closePopover();
+        }
+      };
+      document.addEventListener('pointerdown', this._outsideClickHandler, true);
+      window.addEventListener('keydown', this._escapeHandler);
+    }
+  }
+
+  closePopover() {
+    this.wrapper.classList.remove('is-open');
+    this.wrapper.classList.remove('mobile-open');
+    this.triggerBtn?.classList.remove('active');
+    this.triggerBtn?.setAttribute('aria-expanded', 'false');
+    this.mobilePillBtn?.classList.remove('active');
+    if (this._outsideClickHandler && typeof document !== 'undefined') {
+      document.removeEventListener('pointerdown', this._outsideClickHandler, true);
+      this._outsideClickHandler = null;
+    }
+    if (this._escapeHandler && typeof window !== 'undefined') {
+      window.removeEventListener('keydown', this._escapeHandler);
+      this._escapeHandler = null;
+    }
+    if (this.container && this.wrapper.parentElement !== this.container) {
+      this.container.appendChild(this.wrapper);
     }
   }
 
   toggleMobilePopover() {
-    if (!this._resizeBound && typeof window !== 'undefined') {
-      this._resizeBound = true;
-      window.addEventListener('resize', () => {
-        if (this.wrapper.classList.contains('mobile-open') && window.innerWidth > 768 && window.innerHeight > 500) {
-          this.closeMobilePopover();
-        }
-      });
-    }
-    const isOpen = this.wrapper.classList.contains('mobile-open');
-    if (isOpen) {
-      this.closeMobilePopover();
-    } else {
-      // Teleport to body while open so .bottom-dock's backdrop-filter doesn't trap fixed positioning
-      if (this.wrapper.parentElement !== document.body) {
-        document.body.appendChild(this.wrapper);
-      }
-      this.wrapper.classList.add('mobile-open');
-      this.mobilePillBtn?.classList.add('active');
-    }
+    this.togglePopover();
   }
 
   closeMobilePopover() {
-    this.wrapper.classList.remove('mobile-open');
-    this.mobilePillBtn?.classList.remove('active');
-    if (this.container && this.wrapper.parentElement !== this.container) {
-      this.container.appendChild(this.wrapper);
-    }
+    this.closePopover();
   }
 
   shiftMonth(delta) {
@@ -209,20 +293,19 @@ export class DateSelector {
   }
 
   setDate(newDate, triggerCallback = true) {
-    this.closeMobilePopover();
+    this.closePopover();
     const [y, m] = newDate.split('-').map(Number);
     this.viewYear = y;
     this.viewMonth = m - 1;
     if (this.currentDate === newDate) {
       this.renderCalendarDays();
+      this._syncTriggerLabels();
       return;
     }
     this.currentDate = newDate;
 
     this.renderCalendarDays();
-    if (this.mobilePillBtn) {
-      this.mobilePillBtn.textContent = `${this.getFormattedShortDate()} ▾`;
-    }
+    this._syncTriggerLabels();
 
     if (triggerCallback) {
       this.onDateChange(newDate);
