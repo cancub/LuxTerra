@@ -4704,7 +4704,25 @@ body.wizard-active .wand-preview-bar {
   font-family: inherit;
   cursor: pointer;
   box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
-  transition: background 0.15s ease, border-color 0.15s ease;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    opacity 0.25s ease,
+    visibility 0s linear 0.25s,
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.scrubber-pin-badge.is-visible {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity 0.25s ease,
+    visibility 0s linear 0s,
+    background 0.15s ease,
+    border-color 0.15s ease;
 }
 
 .scrubber-pin-badge:hover {
