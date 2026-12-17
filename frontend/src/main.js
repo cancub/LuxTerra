@@ -790,6 +790,22 @@ if (appContainer) {
     }
   );
 
+  const mobileEditBtn = timeScrubber.getMobileEditButton();
+  if (mobileEditBtn) {
+    mobileEditBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      shapeToolbar?.toggleMobileEdit?.();
+    });
+  }
+
+  const syncMapRotatedClass = () => {
+    const rotated = Math.abs(map.getBearing?.() || 0) > 0.5 || (map.getPitch?.() || 0) > 1;
+    document.body.classList.toggle('map-is-rotated', rotated);
+  };
+  map.on('rotate', syncMapRotatedClass);
+  map.on('pitch', syncMapRotatedClass);
+  syncMapRotatedClass();
+
   const pvConfigPanel = new PVConfigPanel(settingsMount, (newConfig) => {
     if (newConfig.potentialScale && newConfig.potentialScale !== currentPotentialScale) {
       currentPotentialScale = newConfig.potentialScale;

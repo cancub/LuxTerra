@@ -4964,3 +4964,162 @@ body.wizard-active .wand-preview-bar {
   border-color: rgba(234, 88, 12, 0.35);
   color: var(--accent-sun, #ea580c);
 }
+
+/* ============================================================
+   Phase 2: Unified Map-First Mobile Chrome (Option A Sheets)
+   ============================================================ */
+.mobile-profile-btn,
+.mobile-sheet-header,
+.scrubber-mobile-edit-btn {
+  display: none !important;
+}
+
+@media (max-width: 768px) {
+  /* Slim single-line top pill: swap Load/New for active profile chip when loaded */
+  body.has-active-shape .btn-load-shape,
+  body.has-active-shape .btn-new-shape,
+  body.has-active-shape #shape-toolbar-primary-mount .command-divider {
+    display: none !important;
+  }
+
+  body.has-active-shape .mobile-profile-btn {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 4px;
+    max-width: 140px;
+    padding: 0 10px !important;
+    height: 28px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.06);
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    color: var(--text-primary);
+  }
+
+  .mobile-profile-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Move top-right map controls up cleanly when search bar & edit card are hidden */
+  body.has-active-shape:not(.mobile-search-open) .top-right-controls {
+    top: 62px !important;
+  }
+
+  /* Compact 40x40 Layers button on mobile */
+  .layers-primary-btn.layer-toggle-btn {
+    width: 40px !important;
+    height: 40px !important;
+    min-width: 40px !important;
+    border-radius: 12px !important;
+    overflow: hidden;
+  }
+
+  .layers-primary-footer {
+    display: none !important;
+  }
+
+  /* Auto-hide compass unless map is rotated/pitched */
+  body:not(.map-is-rotated) .maplibregl-ctrl-compass {
+    display: none !important;
+  }
+
+  /* Hide Edit card at rest on mobile; open as bottom sheet via Edit button in dock */
+  .shape-card[data-card-mode="edit"]:not(.mobile-edit-expanded) {
+    display: none !important;
+  }
+
+  body.has-active-shape .scrubber-mobile-edit-btn {
+    display: inline-flex !important;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    padding: 0 10px !important;
+    font-size: 0.76rem;
+    font-weight: 600;
+    border-radius: 10px;
+  }
+
+  /* Bottom sheet presentation for Load, Settings, New, and expanded Edit */
+  .shape-card[data-card-mode="load"],
+  .shape-card[data-card-mode="settings"],
+  .shape-card[data-card-mode="new"],
+  .shape-card.mobile-edit-expanded {
+    position: fixed !important;
+    left: 8px !important;
+    right: 8px !important;
+    bottom: max(8px, env(safe-area-inset-bottom)) !important;
+    top: auto !important;
+    width: auto !important;
+    max-width: none !important;
+    max-height: 70vh !important;
+    z-index: 45 !important;
+    border-radius: 18px !important;
+    padding: 10px 12px 12px !important;
+    overflow-y: auto !important;
+    box-shadow: 0 -8px 32px rgba(15, 23, 42, 0.22) !important;
+  }
+
+  /* Mobile sheet header inside Load pane */
+  .mobile-sheet-header {
+    display: flex !important;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+
+  .mobile-sheet-handle {
+    width: 36px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(100, 116, 139, 0.45);
+    margin: 0 auto;
+  }
+
+  .mobile-sheet-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .mobile-sheet-title {
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .mobile-sheet-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* Hide bottom dock while a bottom sheet is open (one sheet at a time) */
+  body.mobile-sheet-open #bottom-dock {
+    display: none !important;
+  }
+
+  /* Compact 2x3 icon-tile grid for Edit hub inside the bottom sheet */
+  .shape-edit-pane.mobile-edit-expanded .edit-hub-list {
+    display: grid !important;
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 8px !important;
+  }
+
+  .shape-edit-pane.mobile-edit-expanded .selection-hub-btn {
+    padding: 9px 10px !important;
+    border-radius: 12px !important;
+  }
+
+  .shape-edit-pane.mobile-edit-expanded .selection-hub-title {
+    font-size: 0.78rem !important;
+  }
+
+  /* While actively drawing/moving on mobile, dim/hide bottom dock so ~90% map is open */
+  body.mobile-tool-active #bottom-dock {
+    display: none !important;
+  }
+}

@@ -181,6 +181,13 @@ export class TimeScrubber {
           </svg>
           <span class="scrubber-date-label">Jun 21</span>
         </button>
+        <button type="button" class="btn btn-sm scrubber-mobile-edit-btn" title="Edit site profile" aria-label="Edit site profile">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 20h9"></path>
+            <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+          </svg>
+          <span>Edit</span>
+        </button>
       </div>
     `;
 
@@ -199,6 +206,7 @@ export class TimeScrubber {
     this.powerBtn = this.element.querySelector('.scrubber-power-btn');
     this.powerLabel = this.element.querySelector('.scrubber-power-label');
     this.dateBtn = this.element.querySelector('.scrubber-date-btn');
+    this.mobileEditBtn = this.element.querySelector('.scrubber-mobile-edit-btn');
     this.cloudIndicatorBtns = Array.from(this.element.querySelectorAll('.cloud-indicator-btn'));
 
     this.cloudIndicatorBtns.forEach((btn) => {
@@ -559,6 +567,10 @@ export class TimeScrubber {
 
   getDateButton() {
     return this.dateBtn;
+  }
+
+  getMobileEditButton() {
+    return this.mobileEditBtn;
   }
 
   _updateTrackGradient() {

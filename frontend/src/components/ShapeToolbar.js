@@ -439,6 +439,7 @@ export class ShapeToolbar {
     this.primaryElement.className = 'shape-toolbar-primary';
     this.primaryElement.innerHTML = `
       <button class="command-nav-btn btn-load-shape" title="Load a saved shape">Load</button>
+      <button class="command-nav-btn mobile-profile-btn" type="button" title="Switch or create profile"><span class="mobile-profile-label">Load</span> <span aria-hidden="true">▾</span></button>
       <div class="command-divider"></div>
       <button class="command-nav-btn btn-new-shape" title="Draw a new solar area">New</button>
     `;
@@ -451,6 +452,16 @@ export class ShapeToolbar {
         <div class="shape-card-content">
           <!-- Load Mode -->
           <div class="shape-card-pane shape-load-pane" style="display: none;">
+            <div class="mobile-sheet-header">
+              <div class="mobile-sheet-handle" aria-hidden="true"></div>
+              <div class="mobile-sheet-title-row">
+                <span class="mobile-sheet-title">Saved Profiles</span>
+                <div class="mobile-sheet-actions">
+                  <button type="button" class="btn btn-sm btn-accent btn-mobile-sheet-new">+ New</button>
+                  <button type="button" class="btn btn-sm btn-square-icon btn-mobile-sheet-close" title="Close">✕</button>
+                </div>
+              </div>
+            </div>
             <div class="load-shape-list"></div>
           </div>
 
@@ -797,6 +808,8 @@ export class ShapeToolbar {
     `;
 
     this.btnLoadShape = this.primaryElement.querySelector('.btn-load-shape');
+    this.btnMobileProfile = this.primaryElement.querySelector('.mobile-profile-btn');
+    this.mobileProfileLabel = this.primaryElement.querySelector('.mobile-profile-label');
     this.btnNewShape = this.primaryElement.querySelector('.btn-new-shape');
 
     this.shapeCard = this.element.querySelector('.shape-card');
@@ -917,11 +930,46 @@ export class ShapeToolbar {
     this.container.appendChild(this.element);
   }
 
+  _syncMobileSheetClass() {
+    if (typeof document === 'undefined' || !document.body) return;
+    const isEditExpanded = Boolean(this.editPane?.classList.contains('mobile-edit-expanded'));
+    const isOpen = (
+      this.cardMode === 'load' ||
+      this.cardMode === 'settings' ||
+      this.cardMode === 'new' ||
+      (this.cardMode === 'edit' && isEditExpanded)
+    );
+    document.body.classList.toggle('mobile-sheet-open', isOpen);
+    if (this.shapeCard) {
+      this.shapeCard.dataset.cardMode = this.cardMode || '';
+    }
+  }
+
   collapseMobileEdit() {
     this.editPane?.classList.remove('mobile-edit-expanded');
     this.shapeCard?.classList.remove('mobile-edit-expanded');
     if (this.btnMobileEditExpand) {
       this.btnMobileEditExpand.setAttribute('aria-expanded', 'false');
+    }
+    this._syncMobileSheetClass();
+  }
+
+  expandMobileEdit() {
+    if (!this.hasActiveShape && !this.isBlankEditSession) return;
+    this.setCardMode('edit');
+    this.editPane?.classList.add('mobile-edit-expanded');
+    this.shapeCard?.classList.add('mobile-edit-expanded');
+    if (this.btnMobileEditExpand) {
+      this.btnMobileEditExpand.setAttribute('aria-expanded', 'true');
+    }
+    this._syncMobileSheetClass();
+  }
+
+  toggleMobileEdit() {
+    if (this.cardMode === 'edit' && this.editPane?.classList.contains('mobile-edit-expanded')) {
+      this.collapseMobileEdit();
+    } else {
+      this.expandMobileEdit();
     }
   }
 
@@ -945,6 +993,23 @@ export class ShapeToolbar {
       this.startNewBlankProfile();
     });
 
+    this.btnMobileProfile?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.btnLoadShape.click();
+    });
+
+    this.element.querySelector('.btn-mobile-sheet-new')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeDropdowns();
+      this.startNewBlankProfile();
+    });
+
+    this.element.querySelector('.btn-mobile-sheet-close')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setCardMode(this.hasActiveShape ? 'edit' : null);
+      this.collapseMobileEdit();
+    });
+
     if (this.settingsBtn) {
       this.settingsBtn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -966,6 +1031,10 @@ export class ShapeToolbar {
         this.hideThumbPreview();
         if (this.cardMode === 'load' || this.cardMode === 'new' || this.cardMode === 'settings') {
           this.setCardMode(this.hasActiveShape ? 'edit' : null);
+        } else if (this.cardMode === 'edit' && this.editPane?.classList.contains('mobile-edit-expanded')) {
+          if (!e.target.closest?.('.scrubber-mobile-edit-btn')) {
+            this.collapseMobileEdit();
+          }
         }
       }
     });
@@ -1107,6 +1176,7 @@ export class ShapeToolbar {
         const expanded = this.editPane?.classList.toggle('mobile-edit-expanded');
         this.shapeCard?.classList.toggle('mobile-edit-expanded', Boolean(expanded));
         this.btnMobileEditExpand.setAttribute('aria-expanded', String(Boolean(expanded)));
+        this._syncMobileSheetClass();
       });
     }
 
@@ -1441,6 +1511,7 @@ export class ShapeToolbar {
 
     const wasVisible = this.shapeCard.style.display !== 'none' && this.cardMode !== null;
     this.cardMode = mode;
+    this._syncMobileSheetClass();
 
     if (!mode) {
       this.shapeCard.classList.remove('is-visible');
@@ -1607,6 +1678,14 @@ export class ShapeToolbar {
       }
     }
 
+    if (typeof document !== 'undefined' && document.body) {
+      const toolActive = Boolean(state.isDrawingActive || this.boxDrawer?.isMoveMode);
+      document.body.classList.toggle('mobile-tool-active', toolActive);
+      if (toolActive && this.editPane?.classList.contains('mobile-edit-expanded')) {
+        this.collapseMobileEdit();
+      }
+    }
+
     this.latestDimensions = state.hasShape ? state.dimensions : null;
     this.renderOverrideList();
     this.refreshModificationState();
@@ -1620,8 +1699,10 @@ export class ShapeToolbar {
 
     if (activeView) {
       this.shapeNameInput.value = activeView.name;
+      if (this.mobileProfileLabel) this.mobileProfileLabel.textContent = activeView.name || 'Untitled';
     } else {
       this.shapeNameInput.value = '';
+      if (this.mobileProfileLabel) this.mobileProfileLabel.textContent = 'Untitled';
     }
   }
 
