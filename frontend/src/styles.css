@@ -4496,7 +4496,7 @@ body.wizard-active .wand-preview-bar {
   gap: 0;
   width: 100%;
   padding-top: 22px;
-  transition: padding-top 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: padding-top 0.56s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .scrubber-hover-zone:has(.scrubber-power-curve-drawer.is-expanded) {
@@ -4523,29 +4523,36 @@ body.wizard-active .wand-preview-bar {
 .scrubber-power-curve-drawer {
   position: relative;
   width: 100%;
-  max-height: 0;
+  height: 0;
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
   margin-bottom: 0;
   z-index: 2;
   transition:
-    max-height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.20s ease,
-    margin-bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+    height 0.56s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.40s ease,
+    margin-bottom 0.56s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.scrubber-power-curve-drawer .scrubber-power-curve-mount {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
 }
 
 .scrubber-power-curve-drawer .sparkline-svg {
   transform: scaleY(0);
   transform-origin: bottom center;
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.56s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .scrubber-power-curve-drawer.is-expanded {
-  max-height: 88px;
+  height: 80px;
   opacity: 1;
   pointer-events: auto;
-  overflow: visible;
+  overflow: hidden;
   /* Overlap 5px so SVG y=height paints cleanly over the top of the 8px scrubber track with zero seam */
   margin-bottom: -5px;
 }
