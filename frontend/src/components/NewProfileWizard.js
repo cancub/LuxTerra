@@ -98,6 +98,8 @@ export class NewProfileWizard {
 
     this.onSetHomePoint(null);
     this.onEnsureSatelliteBase();
+    this.onSetCloudCover(0);
+    void this.onSetDate('2026-12-21');
     if (typeof document !== 'undefined' && document.body) {
       document.body.classList.add('wizard-active');
     }

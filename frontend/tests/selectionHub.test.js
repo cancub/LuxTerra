@@ -151,3 +151,19 @@ test('NewProfileWizard Step 3 hub navigates across selection sub-screens and fil
   assert.match(container.innerHTML, /Step 4 of 6/);
   assert.match(container.innerHTML, /Pin Your House/);
 });
+
+test('NewProfileWizard.start shifts to winter solstice (2026-12-21) and sunny day (cloudCover=0)', () => {
+  const container = createMockContainer();
+  let activeDate = '2026-06-21';
+  let activeCloudCover = 0.55;
+  const wizard = new NewProfileWizard({
+    container,
+    map: null,
+    boxDrawer: { setVisibleOverrideType: () => {} },
+    onSetDate: async (d) => { activeDate = d; },
+    onSetCloudCover: (c) => { activeCloudCover = c; }
+  });
+  wizard.start();
+  assert.equal(activeDate, '2026-12-21');
+  assert.equal(activeCloudCover, 0);
+});
