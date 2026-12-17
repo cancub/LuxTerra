@@ -280,8 +280,66 @@ export class TimeScrubber {
       window.addEventListener('touchend', endDrag);
     }
 
+    this._lastTouchAt = 0;
+
+    let touchStartX = null;
+    let touchStartY = null;
+    let touchSwipeHandled = false;
+
+    const getTouchPoint = (e) => {
+      const t = e?.touches?.[0] || e?.changedTouches?.[0];
+      return t ? { x: t.clientX, y: t.clientY } : null;
+    };
+
+    const onTouchStartSwipe = (e) => {
+      this._lastTouchAt = Date.now();
+      const pt = getTouchPoint(e);
+      if (!pt) return;
+      touchStartX = pt.x;
+      touchStartY = pt.y;
+      touchSwipeHandled = false;
+    };
+
+    const onTouchMoveSwipe = (e) => {
+      this._lastTouchAt = Date.now();
+      if (touchStartY === null || touchSwipeHandled) return;
+      const pt = getTouchPoint(e);
+      if (!pt) return;
+      const dx = pt.x - touchStartX;
+      const dy = pt.y - touchStartY;
+      // Horizontal scrubbing cancels vertical swipe-to-pin detection
+      if (Math.abs(dx) > 12 && Math.abs(dx) >= Math.abs(dy)) {
+        touchStartY = null;
+        return;
+      }
+      if (dy <= -28 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        touchSwipeHandled = true;
+        this.setPowerCurvePinned(true);
+      } else if (this.isPowerCurvePinned && dy >= 28 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+        touchSwipeHandled = true;
+        this.setPowerCurvePinned(false);
+      }
+    };
+
+    const onTouchEndSwipe = () => {
+      this._lastTouchAt = Date.now();
+      touchStartX = null;
+      touchStartY = null;
+      touchSwipeHandled = false;
+    };
+
+    this.hoverZone?.addEventListener('touchstart', onTouchStartSwipe, { passive: true });
+    this.hoverZone?.addEventListener('touchmove', onTouchMoveSwipe, { passive: true });
+    this.hoverZone?.addEventListener('touchend', onTouchEndSwipe, { passive: true });
+    this.hoverZone?.addEventListener('touchcancel', onTouchEndSwipe, { passive: true });
+
     const onDoubleClick = (e) => {
       e.stopPropagation();
+      const isCoarsePointer = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        && window.matchMedia('(pointer: coarse)').matches;
+      if (isCoarsePointer || (Date.now() - this._lastTouchAt) < 700) {
+        return;
+      }
       this.togglePowerCurvePinned();
     };
     this.sliderContainer?.addEventListener('dblclick', onDoubleClick);

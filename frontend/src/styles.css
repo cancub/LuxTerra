@@ -2488,7 +2488,7 @@ input:focus, select:focus {
     display: none;
   }
 
-  .bottom-dock:not(.mobile-expanded) .scrubber-power-curve-mount {
+  .bottom-dock:not(.mobile-expanded) .scrubber-power-curve-drawer:not(.is-expanded) .scrubber-power-curve-mount {
     display: none;
   }
 
@@ -4596,6 +4596,7 @@ body.wizard-active .wand-preview-bar {
   gap: 0;
   width: 100%;
   padding-top: 7px;
+  touch-action: none;
 }
 
 .timeline-panel {
