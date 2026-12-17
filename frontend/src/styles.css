@@ -2964,7 +2964,10 @@ input:focus, select:focus {
   width: calc(100% - 8px);
   height: 100%;
   margin: 0;
-  background: transparent;
+  padding: 0;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
   cursor: pointer;
   outline: none;
   z-index: 2;
