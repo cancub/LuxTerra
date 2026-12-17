@@ -84,3 +84,51 @@ class CanopyObjectSelectResponse(BaseModel):
     max_height_m: float = 0.0
     mean_height_m: float = 0.0
     reason: Optional[str] = None
+
+
+class RoofPlane(BaseModel):
+    """Fitted planar roof facet z = a*x + b*y + c (meters above base DTM, x/y meters from centroid)."""
+    a: float
+    b: float
+    c: float
+    rmse_m: float
+    inlier_ratio: float
+    pixel_count: int
+    side: int = 0
+
+
+class RoofAnalyzeRequest(BaseModel):
+    """Request payload for LiDAR roof smoothness/planarity analysis of a selected footprint."""
+    polygon: List[List[float]] = Field(
+        ...,
+        min_length=3,
+        max_length=2000,
+        description="Closed or open ring of [lon, lat] vertices"
+    )
+    ridge_line: Optional[List[List[float]]] = Field(
+        None,
+        min_length=2,
+        max_length=20,
+        description="Optional user-drawn ridge polyline [[lon, lat], ...] for per-facet fitting"
+    )
+
+
+class RoofAnalyzeResponse(BaseModel):
+    """LiDAR roof smoothness verdict and fitted plane diagnostics."""
+    verdict: str = Field(..., description="'likely_roof' | 'uncertain' | 'likely_trees' | 'insufficient_data'")
+    model_type: str = Field(..., description="'single_plane' | 'gable_auto' | 'ridge_guided' | 'none'")
+    rmse_m: float = 0.0
+    inlier_ratio: float = 0.0
+    roughness_m: float = 0.0
+    normal_dispersion: float = 0.0
+    median_height_m: float = 0.0
+    p90_height_m: float = 0.0
+    max_height_m: float = 0.0
+    estimated_eave_m: float = 0.0
+    estimated_ridge_m: float = 0.0
+    pixel_count: int = 0
+    centroid_lon: float = 0.0
+    centroid_lat: float = 0.0
+    auto_ridge_azimuth_deg: Optional[float] = None
+    planes: List[RoofPlane] = Field(default_factory=list)
+    summary: str = ""

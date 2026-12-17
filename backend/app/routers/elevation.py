@@ -13,11 +13,14 @@ from ..schemas.elevation import (
     ElevationTileInfo,
     CanopyObjectSelectRequest,
     CanopyObjectSelectResponse,
+    RoofAnalyzeRequest,
+    RoofAnalyzeResponse,
 )
 from ..constants import TEST_LOCATION_PRESETS
 from ..interfaces.elevation_source import ElevationProvider
 from ..services.elevation.tile_cache import TileCacheManager
 from ..services.elevation.object_selector import select_canopy_object
+from ..services.elevation.roof_analyzer import analyze_roof_polygon
 from ..dependencies import get_tile_cache_manager, get_elevation_provider
 from ..telemetry import wand_selections_counter
 
@@ -123,4 +126,28 @@ def select_object(
         return CanopyObjectSelectResponse(
             found=False,
             reason=str(exc),
+        )
+
+
+@router.post(
+    "/analyze-roof",
+    response_model=RoofAnalyzeResponse,
+    summary="Analyze LiDAR Roof Smoothness",
+    description="Evaluates DSM/DTM planarity and roughness inside a selected footprint to distinguish scanned roofs from tree canopy.",
+)
+def analyze_roof(
+    request: RoofAnalyzeRequest,
+    elevation_provider: ElevationProvider = Depends(get_elevation_provider),
+) -> RoofAnalyzeResponse:
+    try:
+        return analyze_roof_polygon(
+            elevation_provider=elevation_provider,
+            polygon=request.polygon,
+            ridge_line=request.ridge_line,
+        )
+    except FileNotFoundError as exc:
+        return RoofAnalyzeResponse(
+            verdict="insufficient_data",
+            model_type="none",
+            summary=str(exc),
         )

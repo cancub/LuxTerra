@@ -21,7 +21,7 @@ import { captureShapeThumbnail, lookupShapeLocation } from '../utils/shapePrevie
 import { NewProfileWizard } from './NewProfileWizard.js';
 import { BuildingBuilderModal } from './BuildingBuilderModal.js';
 import { formatBuildingSummary, computeBuildingMetrics } from '../utils/buildingGeometry.js';
-import { selectCanopyObject } from '../services/api.js';
+import { selectCanopyObject, analyzeRoof } from '../services/api.js';
 import { logTelemetryEvent, recordClientAction } from '../utils/telemetry.js';
 import {
   findOverlappingOverrideGroup,
@@ -1499,6 +1499,7 @@ export class ShapeToolbar {
   startNewBlankProfile() {
     this.closeWandPreviewAdjuster();
     this.closeOverlapMergePrompt();
+    this.closeRoofAnalysisPrompt();
     this.setEditSubView(null);
     this.isBlankEditSession = true;
     this.boxDrawer.clearSelection();
@@ -1854,6 +1855,7 @@ export class ShapeToolbar {
     recordClientAction('shape_load');
     this.closeWandPreviewAdjuster();
     this.closeOverlapMergePrompt();
+    this.closeRoofAnalysisPrompt();
     this.setEditSubView(null);
     this.isBlankEditSession = false;
     this.setActiveViewId(view.id);
@@ -2041,6 +2043,7 @@ export class ShapeToolbar {
     if (!this.boxDrawer || typeof this.boxDrawer.startPolygonOverride !== 'function') return;
     this.closeWandPreviewAdjuster();
     this.closeOverlapMergePrompt();
+    this.closeRoofAnalysisPrompt();
     this.buildingBuilder?.close?.(false);
     this._clearOverrideButtonStates();
     this.showToast('Draw the building footprint on the ground', 'info');
@@ -2131,11 +2134,16 @@ export class ShapeToolbar {
     if (!this.boxDrawer || typeof this.boxDrawer.startPolygonOverride !== 'function') return;
     this.closeWandPreviewAdjuster();
     this.closeOverlapMergePrompt();
+    this.closeRoofAnalysisPrompt();
     const started = this.boxDrawer.startPolygonOverride(
       type,
       async (ov) => {
         this._clearOverrideButtonStates();
-        await this._appendOverrideAndCaptureThumb(ov);
+        if (type === 'building' && ov?.polygon) {
+          this.openRoofAnalysisPrompt({ ...ov, type: 'building' });
+        } else {
+          await this._appendOverrideAndCaptureThumb(ov);
+        }
       },
       () => this.startOverrideObjectPick(type)
     );
@@ -2147,6 +2155,8 @@ export class ShapeToolbar {
       this.btnOverrideCleared?.classList.add('active', 'btn-accent');
     } else if (started && type === 'remove_canopy') {
       this.btnOverrideCanopy?.classList.add('active', 'btn-accent');
+    } else if (started && type === 'building') {
+      this.btnBuildingCanopyShape?.classList.add('active', 'btn-accent');
     }
   }
 
@@ -2154,6 +2164,7 @@ export class ShapeToolbar {
     if (!this.boxDrawer || typeof this.boxDrawer.startObjectPickOverride !== 'function') return;
     this.closeWandPreviewAdjuster();
     this.closeOverlapMergePrompt();
+    this.closeRoofAnalysisPrompt();
     this._wandPickAbort?.abort();
     const pickSeq = (this._wandPickSeq = (this._wandPickSeq || 0) + 1);
     const started = this.boxDrawer.startObjectPickOverride(type, async ({ type: ovType, lon, lat }) => {
@@ -2336,14 +2347,165 @@ export class ShapeToolbar {
       };
       this.closeWandPreviewAdjuster();
       recordClientAction('wand_apply', { type });
-      await this._appendOverrideAndCaptureThumb(ov);
-      this.showToast(`Applied ${Math.round(currentRes.area_m2 || 0)} m² ${typeLabel.toLowerCase()} override`, 'success');
+      if (type === 'building') {
+        this.openRoofAnalysisPrompt(ov);
+      } else {
+        await this._appendOverrideAndCaptureThumb(ov);
+        this.showToast(`Applied ${Math.round(currentRes.area_m2 || 0)} m² ${typeLabel.toLowerCase()} override`, 'success');
+      }
     });
 
     cancelBtn.addEventListener('click', () => {
       recordClientAction('wand_cancel', { type });
       this.closeWandPreviewAdjuster();
     });
+  }
+
+  closeRoofAnalysisPrompt() {
+    if (this._roofAnalysisCleanup) {
+      this._roofAnalysisCleanup();
+      this._roofAnalysisCleanup = null;
+    }
+    this.boxDrawer?.setOverlapHighlightPolygons?.([]);
+  }
+
+  openRoofAnalysisPrompt(ov, ridgeLine = null) {
+    this.closeRoofAnalysisPrompt();
+    this.closeOverlapMergePrompt();
+    if (typeof document === 'undefined' || !document.body || !ov?.polygon) return;
+
+    this.boxDrawer?.setOverlapHighlightPolygons?.([ov.polygon]);
+    const abortCtrl = new AbortController();
+
+    const bar = document.createElement('div');
+    bar.className = 'glass-panel overlap-merge-bar roof-analysis-bar';
+    bar.setAttribute('role', 'dialog');
+    bar.setAttribute('aria-label', 'LiDAR Roof Smoothness Check');
+    bar.innerHTML = `
+      <div class="roof-analysis-header">
+        <span class="roof-verdict-badge is-loading">Checking…</span>
+        <span class="roof-analysis-title">LiDAR Roof Check</span>
+      </div>
+      <div class="roof-analysis-body">
+        <div class="roof-analysis-summary">Analyzing 1 m LiDAR surface smoothness and planarity…</div>
+      </div>
+      <div class="roof-analysis-actions">
+        <button type="button" class="btn btn-sm roof-btn-cancel">Cancel</button>
+      </div>
+    `;
+    document.body.appendChild(bar);
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        this.closeRoofAnalysisPrompt();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    this._roofAnalysisCleanup = () => {
+      abortCtrl.abort();
+      window.removeEventListener('keydown', onKeyDown);
+      bar.remove();
+    };
+
+    const bindCancel = () => {
+      bar.querySelector('.roof-btn-cancel')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.closeRoofAnalysisPrompt();
+      });
+    };
+    bindCancel();
+
+    const renderResult = (res) => {
+      if (abortCtrl.signal.aborted) return;
+      const verdict = res?.verdict || 'insufficient_data';
+      const badgeMap = {
+        likely_roof: { label: 'Likely Roof', cls: 'is-roof' },
+        uncertain: { label: 'Uncertain Surface', cls: 'is-uncertain' },
+        likely_trees: { label: 'Likely Trees', cls: 'is-trees' },
+        insufficient_data: { label: 'Insufficient Data', cls: 'is-neutral' },
+      };
+      const badgeInfo = badgeMap[verdict] || badgeMap.insufficient_data;
+      const modelLabel = res?.model_type === 'gable_auto'
+        ? 'Auto Gable'
+        : res?.model_type === 'ridge_guided'
+          ? 'Ridge-Guided'
+          : res?.model_type === 'single_plane'
+            ? 'Single Plane'
+            : '—';
+
+      const isRoof = verdict === 'likely_roof';
+      const isTrees = verdict === 'likely_trees' || verdict === 'insufficient_data';
+
+      bar.classList.remove('verdict-roof', 'verdict-uncertain', 'verdict-trees');
+      if (isRoof) bar.classList.add('verdict-roof');
+      else if (verdict === 'uncertain') bar.classList.add('verdict-uncertain');
+      else if (verdict === 'likely_trees') bar.classList.add('verdict-trees');
+
+      const statsHtml = res?.pixel_count > 0 && res?.model_type !== 'none'
+        ? `
+          <div class="roof-analysis-stats">
+            <div class="roof-stat"><span>RMSE</span><strong>${Number(res.rmse_m).toFixed(2)} m</strong></div>
+            <div class="roof-stat"><span>Inliers</span><strong>${Math.round(Number(res.inlier_ratio) * 100)}%</strong></div>
+            <div class="roof-stat"><span>Eave / Ridge</span><strong>${Number(res.estimated_eave_m).toFixed(1)} / ${Number(res.estimated_ridge_m).toFixed(1)} m</strong></div>
+            <div class="roof-stat"><span>Model</span><strong>${modelLabel}</strong></div>
+          </div>
+        `
+        : '';
+
+      bar.innerHTML = `
+        <div class="roof-analysis-header">
+          <span class="roof-verdict-badge ${badgeInfo.cls}">${badgeInfo.label}</span>
+          <span class="roof-analysis-title">LiDAR Roof Check</span>
+        </div>
+        <div class="roof-analysis-body">
+          <div class="roof-analysis-summary"></div>
+          ${statsHtml}
+        </div>
+        <div class="roof-analysis-actions">
+          ${isTrees ? `
+            <button type="button" class="btn btn-sm btn-accent roof-btn-simulate">Simulate Building Instead</button>
+            <button type="button" class="btn btn-sm roof-btn-convert">Convert Anyway</button>
+          ` : `
+            <button type="button" class="btn btn-sm ${isRoof ? 'btn-accent' : ''} roof-btn-convert">${isRoof ? 'Convert to Building' : 'Convert Anyway'}</button>
+            <button type="button" class="btn btn-sm ${!isRoof ? 'btn-accent' : ''} roof-btn-simulate">Simulate Instead</button>
+          `}
+          <button type="button" class="btn btn-sm roof-btn-cancel">Cancel</button>
+        </div>
+      `;
+      bar.querySelector('.roof-analysis-summary').textContent = res?.summary || 'Analysis complete.';
+
+      bar.querySelector('.roof-btn-convert')?.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        this.closeRoofAnalysisPrompt();
+        await this._appendOverrideAndCaptureThumb({
+          ...ov,
+          type: 'building',
+          building: { mode: 'from_canopy' },
+        });
+        this.showToast('Converted canopy selection to building', 'success');
+      });
+
+      bar.querySelector('.roof-btn-simulate')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.closeRoofAnalysisPrompt();
+        this.openBuildingBuilderForFootprint({ ...ov, type: 'building' });
+      });
+
+      bindCancel();
+    };
+
+    analyzeRoof(ov.polygon, { ridgeLine, signal: abortCtrl.signal })
+      .then(renderResult)
+      .catch((err) => {
+        if (err?.name === 'AbortError' || abortCtrl.signal.aborted) return;
+        console.error('Roof analysis failed:', err);
+        renderResult({
+          verdict: 'insufficient_data',
+          model_type: 'none',
+          summary: `Could not analyze LiDAR roof (${err.message}). You can still convert or simulate.`,
+        });
+      });
   }
 
   closeOverlapMergePrompt() {
@@ -2519,6 +2681,7 @@ export class ShapeToolbar {
     if (this.editSubView !== next) {
       this.closeWandPreviewAdjuster();
       this.closeOverlapMergePrompt();
+      this.closeRoofAnalysisPrompt();
       this.buildingBuilder?.close?.(true);
       if (this.boxDrawer?.isMoveMode) {
         this.boxDrawer.stopMoveMode();

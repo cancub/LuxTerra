@@ -230,3 +230,17 @@ export async function fetchSiteConstraints(payload, signal = null, timeoutMs = 1
 export async function runAnnualSimulation(payload, signal = null, timeoutMs = 45000) {
   return postJsonWithTimeout('/api/simulate/annual', payload, signal, timeoutMs, 'Annual simulation failed');
 }
+
+/**
+ * Analyze LiDAR DSM/DTM smoothness & planarity inside a footprint polygon to
+ * distinguish scanned building roofs from tree canopy.
+ */
+export async function analyzeRoof(polygon, options = {}) {
+  const payload = {
+    polygon,
+    ...(Array.isArray(options.ridgeLine) && options.ridgeLine.length >= 2
+      ? { ridge_line: options.ridgeLine }
+      : {}),
+  };
+  return postJsonWithTimeout('/api/elevation/analyze-roof', payload, options.signal || null, 15000, 'Roof analysis failed');
+}

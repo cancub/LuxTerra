@@ -4436,6 +4436,115 @@ body.wizard-active .wand-preview-bar {
   flex: 1 1 100%;
 }
 
+/* LiDAR Roof Smoothness Analysis Prompt */
+.roof-analysis-bar {
+  width: min(400px, calc(100vw - 24px));
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.roof-analysis-bar.verdict-roof {
+  border-color: rgba(22, 163, 74, 0.55);
+}
+
+.roof-analysis-bar.verdict-uncertain {
+  border-color: rgba(245, 158, 11, 0.6);
+}
+
+.roof-analysis-bar.verdict-trees {
+  border-color: rgba(220, 38, 38, 0.55);
+}
+
+.roof-analysis-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.roof-analysis-title {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.roof-verdict-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.roof-verdict-badge.is-loading,
+.roof-verdict-badge.is-neutral {
+  background: rgba(148, 163, 184, 0.2);
+  color: var(--text-secondary);
+}
+
+.roof-verdict-badge.is-roof {
+  background: rgba(22, 163, 74, 0.16);
+  color: #15803d;
+}
+
+.roof-verdict-badge.is-uncertain {
+  background: rgba(245, 158, 11, 0.18);
+  color: #b45309;
+}
+
+.roof-verdict-badge.is-trees {
+  background: rgba(220, 38, 38, 0.16);
+  color: #b91c1c;
+}
+
+.roof-analysis-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.roof-analysis-summary {
+  font-size: 0.76rem;
+  line-height: 1.4;
+  color: var(--text-primary);
+}
+
+.roof-analysis-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.roof-stat {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(15, 23, 42, 0.04);
+  font-size: 0.72rem;
+}
+
+.roof-stat span {
+  color: var(--text-secondary);
+}
+
+.roof-stat strong {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+}
+
+.roof-analysis-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.roof-analysis-actions .btn {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
 .override-item-title {
   display: flex;
   flex-direction: column;
