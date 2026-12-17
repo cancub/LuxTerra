@@ -228,6 +228,30 @@ def _apply_shade_overrides(
                 target_z = base_z + roof_h
                 dtm_sub[mask] = np.maximum(dtm_sub[mask], target_z[mask])
                 dsm_sub[mask] = dtm_sub[mask]
+            elif spec is not None and getattr(spec, "use_denoised_roof", False):
+                from .elevation.roof_analyzer import evaluate_denoised_roof_heights, _erode_mask_once, MIN_ERODED_PIXELS
+                ridge_xy = None
+                raw_ridge = getattr(spec, "ridge_line", None)
+                if raw_ridge and len(raw_ridge) >= 2:
+                    eroded = _erode_mask_once(mask)
+                    work_m = eroded if int(np.sum(eroded)) >= MIN_ERODED_PIXELS else mask
+                    wr, wc = np.nonzero(work_m)
+                    mean_x = b_min_x + (c0 + float(np.mean(wc)) + 0.5) * dx
+                    mean_y = b_max_y - (r0 + float(np.mean(wr)) + 0.5) * dy
+                    ridge_xy = []
+                    for pt in raw_ridge:
+                        rx, ry = transformer.transform(float(pt[0]), float(pt[1]))
+                        ridge_xy.append((rx - mean_x, ry - mean_y))
+                denoised_h = evaluate_denoised_roof_heights(
+                    dsm_sub, dtm_sub, mask, dx_m=dx, dy_m=dy, ridge_line_xy=ridge_xy
+                )
+                if denoised_h is not None:
+                    base_z = float(np.median(dtm_sub[mask]))
+                    target_z = base_z + denoised_h
+                    dtm_sub[mask] = np.maximum(dtm_sub[mask], target_z[mask])
+                    dsm_sub[mask] = dtm_sub[mask]
+                else:
+                    dtm_sub[mask] = np.maximum(dtm_sub[mask], dsm_sub[mask])
             else:
                 dtm_sub[mask] = np.maximum(dtm_sub[mask], dsm_sub[mask])
         elif ov.type in ("remove_canopy", "already_cleared"):

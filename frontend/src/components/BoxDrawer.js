@@ -3465,6 +3465,169 @@ export class BoxDrawer {
   hideTooltip() {
     this.tooltip.style.display = 'none';
   }
+
+  /**
+   * Lightweight interactive ridge-line polyline tool (2+ clicks, double-click/Enter
+   * or returned `finish()` to complete, Esc to cancel). Uses its own temporary
+   * MapLibre source/layers so existing polygon/rectangle drawing state is untouched.
+   */
+  startRidgeLineDraw(onComplete, onCancel, onPointsChange = null) {
+    this.stopRidgeLineDraw();
+    if (!this.map) return null;
+
+    const SOURCE_ID = 'luxterra-ridge-line-preview';
+    const LINE_LAYER_ID = 'luxterra-ridge-line-preview-stroke';
+    const PT_LAYER_ID = 'luxterra-ridge-line-preview-pts';
+    const pts = [];
+    let hoverPt = null;
+    const prevCursor = this.map.getCanvas?.()?.style?.cursor || '';
+
+    const ensureLayers = () => {
+      try {
+        if (!this.map.getSource(SOURCE_ID)) {
+          this.map.addSource(SOURCE_ID, {
+            type: 'geojson',
+            data: { type: 'FeatureCollection', features: [] },
+          });
+        }
+        if (!this.map.getLayer(LINE_LAYER_ID)) {
+          this.map.addLayer({
+            id: LINE_LAYER_ID,
+            type: 'line',
+            source: SOURCE_ID,
+            filter: ['==', '$type', 'LineString'],
+            paint: {
+              'line-color': '#ea580c',
+              'line-width': 3,
+              'line-dasharray': [2, 1.5],
+            },
+          });
+        }
+        if (!this.map.getLayer(PT_LAYER_ID)) {
+          this.map.addLayer({
+            id: PT_LAYER_ID,
+            type: 'circle',
+            source: SOURCE_ID,
+            filter: ['==', '$type', 'Point'],
+            paint: {
+              'circle-radius': 4.5,
+              'circle-color': '#ffffff',
+              'circle-stroke-color': '#ea580c',
+              'circle-stroke-width': 2,
+            },
+          });
+        }
+      } catch (_) {}
+    };
+
+    const render = () => {
+      const src = this.map.getSource?.(SOURCE_ID);
+      if (!src) return;
+      const features = [];
+      const lineCoords = hoverPt && pts.length >= 1 ? [...pts, hoverPt] : [...pts];
+      if (lineCoords.length >= 2) {
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: lineCoords },
+          properties: {},
+        });
+      }
+      pts.forEach((c) => {
+        features.push({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: c },
+          properties: {},
+        });
+      });
+      src.setData({ type: 'FeatureCollection', features });
+    };
+
+    ensureLayers();
+    if (this.map.getCanvas?.()) this.map.getCanvas().style.cursor = 'crosshair';
+    try { this.map.doubleClickZoom?.disable?.(); } catch (_) {}
+
+    const cleanup = () => {
+      this.map.off?.('click', onClick);
+      this.map.off?.('mousemove', onMove);
+      this.map.off?.('dblclick', onDblClick);
+      window.removeEventListener('keydown', onKeyDown, true);
+      try {
+        if (this.map.getLayer?.(PT_LAYER_ID)) this.map.removeLayer(PT_LAYER_ID);
+        if (this.map.getLayer?.(LINE_LAYER_ID)) this.map.removeLayer(LINE_LAYER_ID);
+        if (this.map.getSource?.(SOURCE_ID)) this.map.removeSource(SOURCE_ID);
+      } catch (_) {}
+      if (this.map.getCanvas?.()) this.map.getCanvas().style.cursor = prevCursor;
+      try { this.map.doubleClickZoom?.enable?.(); } catch (_) {}
+      this._ridgeLineCleanup = null;
+    };
+
+    const finish = () => {
+      if (pts.length < 2) return false;
+      const result = pts.map(([lo, la]) => [lo, la]);
+      cleanup();
+      onComplete?.(result);
+      return true;
+    };
+
+    const cancel = () => {
+      cleanup();
+      onCancel?.();
+    };
+
+    const onClick = (e) => {
+      if (!e?.lngLat) return;
+      const coord = [e.lngLat.lng, e.lngLat.lat];
+      // Deduplicate rapid double-click at identical location
+      const last = pts[pts.length - 1];
+      if (last && Math.hypot(last[0] - coord[0], last[1] - coord[1]) < 1e-7) return;
+      pts.push(coord);
+      render();
+      onPointsChange?.(pts.length);
+    };
+
+    const onMove = (e) => {
+      if (!e?.lngLat || pts.length === 0) return;
+      hoverPt = [e.lngLat.lng, e.lngLat.lat];
+      render();
+    };
+
+    const onDblClick = (e) => {
+      if (pts.length >= 2) {
+        e?.preventDefault?.();
+        finish();
+      }
+    };
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        cancel();
+      } else if (e.key === 'Enter' && pts.length >= 2) {
+        e.preventDefault();
+        e.stopPropagation();
+        finish();
+      } else if (e.key === 'Backspace' && pts.length > 0) {
+        e.preventDefault();
+        pts.pop();
+        render();
+        onPointsChange?.(pts.length);
+      }
+    };
+
+    this.map.on?.('click', onClick);
+    this.map.on?.('mousemove', onMove);
+    this.map.on?.('dblclick', onDblClick);
+    window.addEventListener('keydown', onKeyDown, true);
+    this._ridgeLineCleanup = cleanup;
+    return { finish, cancel };
+  }
+
+  stopRidgeLineDraw() {
+    if (this._ridgeLineCleanup) {
+      this._ridgeLineCleanup();
+      this._ridgeLineCleanup = null;
+    }
+  }
 }
 
 export { BoxDrawer as ShapeDrawer };

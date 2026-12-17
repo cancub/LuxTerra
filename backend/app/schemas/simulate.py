@@ -26,6 +26,12 @@ class BuildingSpec(BaseModel):
     ridge_azimuth_deg: float = Field(
         default=0.0, ge=0.0, le=360.0, description="Orientation of the roof ridge line in degrees clockwise from North"
     )
+    ridge_line: Optional[List[List[float]]] = Field(
+        default=None, max_length=20, description="Optional user-drawn ridge polyline [[lon, lat], ...] for scanned roof fitting"
+    )
+    use_denoised_roof: bool = Field(
+        default=False, description="When mode='from_canopy', bake clean fitted LiDAR roof planes instead of raw DSM"
+    )
 
 
 class ShadeOverride(BaseModel):

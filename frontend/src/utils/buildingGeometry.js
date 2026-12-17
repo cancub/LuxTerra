@@ -45,7 +45,7 @@ export function createDefaultBuildingSpec(overrides = {}) {
 
 export function formatBuildingSummary(spec) {
   if (!spec || spec.mode === 'from_canopy') {
-    return 'From LiDAR Canopy';
+    return spec?.use_denoised_roof ? 'From LiDAR Canopy (Denoised)' : 'From LiDAR Canopy';
   }
   const roofLabel = ROOF_TYPE_PRESETS.find((r) => r.id === spec.roof_type)?.label || 'Gable';
   const storeysStr = `${spec.storeys ?? 2}-storey`;

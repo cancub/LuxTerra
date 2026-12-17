@@ -225,7 +225,23 @@ function validateBuildingSpec(spec) {
   const ridge_azimuth_deg = Number.isFinite(Number(spec.ridge_azimuth_deg))
     ? ((Number(spec.ridge_azimuth_deg) % 360) + 360) % 360
     : 0;
-  return { mode, storeys, eave_height_m, roof_type, roof_pitch_deg, ridge_azimuth_deg };
+  const ridge_line = Array.isArray(spec.ridge_line)
+    ? spec.ridge_line
+        .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(Number(pt[0])) && Number.isFinite(Number(pt[1])))
+        .slice(0, 20)
+        .map((pt) => [Number(pt[0]), Number(pt[1])])
+    : null;
+  const use_denoised_roof = Boolean(spec.use_denoised_roof);
+  return {
+    mode,
+    storeys,
+    eave_height_m,
+    roof_type,
+    roof_pitch_deg,
+    ridge_azimuth_deg,
+    ...(ridge_line && ridge_line.length >= 2 ? { ridge_line } : {}),
+    ...(use_denoised_roof ? { use_denoised_roof: true } : {}),
+  };
 }
 
 function validateShadeOverrides(list) {

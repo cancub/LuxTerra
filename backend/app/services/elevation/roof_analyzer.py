@@ -138,6 +138,42 @@ def _compute_local_roughness(dsm: np.ndarray, mask: np.ndarray, dx_m: float, dy_
     return roughness_m, normal_dispersion
 
 
+def _partition_by_ridge_polyline(
+    x: np.ndarray,
+    y: np.ndarray,
+    ridge_xy: List[Tuple[float, float]],
+) -> np.ndarray:
+    """
+    Assign each local-metric point (x, y) to a facet ID based on the closest
+    segment of `ridge_xy` and which side of that segment it lies on.
+    Segment k yields -(k+1) or +(k+1), so a single 2-point ridge yields -1 / +1.
+    """
+    n = len(x)
+    best_dist_sq = np.full(n, np.inf, dtype=np.float64)
+    facet_ids = np.ones(n, dtype=np.int32)
+
+    for k in range(len(ridge_xy) - 1):
+        x0, y0 = float(ridge_xy[k][0]), float(ridge_xy[k][1])
+        x1, y1 = float(ridge_xy[k + 1][0]), float(ridge_xy[k + 1][1])
+        sdx = x1 - x0
+        sdy = y1 - y0
+        seg_len_sq = sdx * sdx + sdy * sdy
+        if seg_len_sq < 1e-8:
+            continue
+        t = np.clip(((x - x0) * sdx + (y - y0) * sdy) / seg_len_sq, 0.0, 1.0)
+        px = x0 + t * sdx
+        py = y0 + t * sdy
+        d_sq = (x - px) ** 2 + (y - py) ** 2
+        closer = d_sq < best_dist_sq
+        if np.any(closer):
+            cross = sdx * (y[closer] - y0) - sdy * (x[closer] - x0)
+            sign = np.where(cross < 0.0, -1, 1)
+            facet_ids[closer] = sign * (k + 1)
+            best_dist_sq[closer] = d_sq[closer]
+
+    return facet_ids
+
+
 def analyze_roof_from_arrays(
     dsm: np.ndarray,
     dtm: np.ndarray,
@@ -146,6 +182,7 @@ def analyze_roof_from_arrays(
     dy_m: float = 1.0,
     centroid_lon: float = 0.0,
     centroid_lat: float = 0.0,
+    ridge_line_xy: Optional[List[Tuple[float, float]]] = None,
 ) -> RoofAnalyzeResponse:
     """
     Analyze DSM/DTM planarity and smoothness inside a boolean footprint mask.
@@ -223,8 +260,40 @@ def analyze_roof_from_arrays(
     best_hat = single_hat
     best_az: Optional[float] = None
 
+    # Candidate 0: User-guided ridge polyline (when provided)
+    if ridge_line_xy and len(ridge_line_xy) >= 2:
+        facet_ids = _partition_by_ridge_polyline(x, y, ridge_line_xy)
+        unique_ids = [int(fid) for fid in np.unique(facet_ids)]
+        valid_ids = [fid for fid in unique_ids if int(np.sum(facet_ids == fid)) >= MIN_FACET_PIXELS]
+        if len(valid_ids) >= 2:
+            fitted: List[RoofPlane] = []
+            comb_hat = np.empty_like(z_rel)
+            fitted_map: Dict[int, RoofPlane] = {}
+            for fid in valid_ids:
+                sel = facet_ids == fid
+                plane, hat = _fit_plane_robust(x[sel], y[sel], z_rel[sel], side=fid)
+                fitted.append(plane)
+                fitted_map[fid] = plane
+                comb_hat[sel] = hat
+            # Assign any tiny leftover facets to the nearest valid facet plane (lowest residual)
+            for fid in unique_ids:
+                if fid in fitted_map:
+                    continue
+                sel = facet_ids == fid
+                best_p = max(fitted, key=lambda p: p.pixel_count)
+                comb_hat[sel] = best_p.a * x[sel] + best_p.b * y[sel] + best_p.c
+            resid = z_rel - comb_hat
+            best_model = "ridge_guided"
+            best_rmse = float(np.sqrt(np.mean(resid * resid)))
+            best_inlier = float(np.mean(np.abs(resid) <= INLIER_TOL_M))
+            best_planes = fitted
+            best_hat = comb_hat
+            sdx = float(ridge_line_xy[-1][0] - ridge_line_xy[0][0])
+            sdy = float(ridge_line_xy[-1][1] - ridge_line_xy[0][1])
+            if sdx * sdx + sdy * sdy > 1e-6:
+                best_az = round((math.degrees(math.atan2(sdx, sdy)) + 360.0) % 180.0, 1)
     # Candidate 2: Symmetric 2-plane Gable along PCA major & minor axes
-    if n >= MIN_FACET_PIXELS * 2:
+    elif n >= MIN_FACET_PIXELS * 2:
         cov = np.cov(x, y)
         eigvals, eigvecs = np.linalg.eigh(cov)
         major_idx = int(np.argmax(eigvals))
@@ -353,6 +422,18 @@ def analyze_roof_polygon(
         invert=True,
     )
 
+    ridge_xy: Optional[List[Tuple[float, float]]] = None
+    if ridge_line and len(ridge_line) >= 2 and np.any(mask):
+        eroded = _erode_mask_once(mask)
+        work_mask = eroded if int(np.sum(eroded)) >= MIN_ERODED_PIXELS else mask
+        rr, cc = np.nonzero(work_mask)
+        mean_x = b_min_x + (float(np.mean(cc)) + 0.5) * dx
+        mean_y = b_max_y - (float(np.mean(rr)) + 0.5) * dy
+        ridge_xy = []
+        for pt in ridge_line:
+            rx, ry = wgs_to_utm.transform(float(pt[0]), float(pt[1]))
+            ridge_xy.append((rx - mean_x, ry - mean_y))
+
     return analyze_roof_from_arrays(
         dsm=dsm,
         dtm=dtm,
@@ -361,4 +442,75 @@ def analyze_roof_polygon(
         dy_m=dy,
         centroid_lon=c_lon,
         centroid_lat=c_lat,
+        ridge_line_xy=ridge_xy,
     )
+
+
+def evaluate_denoised_roof_heights(
+    dsm: np.ndarray,
+    dtm: np.ndarray,
+    mask: np.ndarray,
+    dx_m: float = 1.0,
+    dy_m: float = 1.0,
+    ridge_line_xy: Optional[List[Tuple[float, float]]] = None,
+) -> Optional[np.ndarray]:
+    """
+    Fit planar roof facets (single plane, auto-gable, or ridge-guided) on `dsm`/`dtm`
+    and return a 2D array of clean roof heights (meters above `median(dtm[mask])`)
+    for all pixels inside `mask`. Returns None if fitting cannot produce a plane.
+    """
+    bool_mask = np.asarray(mask, dtype=bool)
+    if int(np.sum(bool_mask)) < MIN_TOTAL_PIXELS:
+        return None
+    res = analyze_roof_from_arrays(
+        dsm=dsm,
+        dtm=dtm,
+        mask=bool_mask,
+        dx_m=dx_m,
+        dy_m=dy_m,
+        ridge_line_xy=ridge_line_xy,
+    )
+    if not res.planes or res.model_type == "none":
+        return None
+
+    eroded = _erode_mask_once(bool_mask)
+    work_mask = eroded if int(np.sum(eroded)) >= MIN_ERODED_PIXELS else bool_mask
+    w_rows, w_cols = np.nonzero(work_mask)
+    mean_c = float(np.mean(w_cols))
+    mean_r = float(np.mean(w_rows))
+
+    rr, cc = np.nonzero(bool_mask)
+    x = (cc.astype(np.float64) - mean_c) * dx_m
+    y = (mean_r - rr.astype(np.float64)) * dy_m
+    z_out = np.zeros_like(dsm, dtype=np.float64)
+
+    if res.model_type == "single_plane" or len(res.planes) == 1:
+        p = res.planes[0]
+        vals = p.a * x + p.b * y + p.c
+    elif res.model_type == "ridge_guided" and ridge_line_xy and len(ridge_line_xy) >= 2:
+        facet_ids = _partition_by_ridge_polyline(x, y, ridge_line_xy)
+        plane_by_side = {p.side: p for p in res.planes}
+        fallback = max(res.planes, key=lambda p: p.pixel_count)
+        vals = np.empty_like(x)
+        for fid in np.unique(facet_ids):
+            sel = facet_ids == fid
+            p = plane_by_side.get(int(fid), fallback)
+            vals[sel] = p.a * x[sel] + p.b * y[sel] + p.c
+    else:
+        # gable_auto: split along auto_ridge_azimuth_deg
+        az_rad = math.radians(res.auto_ridge_azimuth_deg or 0.0)
+        ux, uy = math.sin(az_rad), math.cos(az_rad)
+        perp = -uy * x + ux * y
+        p_neg = next((p for p in res.planes if p.side < 0), res.planes[0])
+        p_pos = next((p for p in res.planes if p.side > 0), res.planes[-1])
+        vals = np.where(
+            perp < 0.0,
+            p_neg.a * x + p_neg.b * y + p_neg.c,
+            p_pos.a * x + p_pos.b * y + p_pos.c,
+        )
+
+    # Clamp extreme extrapolated heights on eroded border pixels
+    lo = max(1.0, res.estimated_eave_m - 1.5)
+    hi = min(35.0, res.estimated_ridge_m + 1.5)
+    z_out[bool_mask] = np.clip(vals, lo, hi)
+    return z_out

@@ -2362,6 +2362,7 @@ export class ShapeToolbar {
   }
 
   closeRoofAnalysisPrompt() {
+    this.boxDrawer?.stopRidgeLineDraw?.();
     if (this._roofAnalysisCleanup) {
       this._roofAnalysisCleanup();
       this._roofAnalysisCleanup = null;
@@ -2453,6 +2454,9 @@ export class ShapeToolbar {
         `
         : '';
 
+      const canDenoise = res?.pixel_count > 0 && res?.model_type !== 'none' && Array.isArray(res?.planes) && res.planes.length > 0;
+      const defaultDenoise = isRoof;
+
       bar.innerHTML = `
         <div class="roof-analysis-header">
           <span class="roof-verdict-badge ${badgeInfo.cls}">${badgeInfo.label}</span>
@@ -2461,6 +2465,12 @@ export class ShapeToolbar {
         <div class="roof-analysis-body">
           <div class="roof-analysis-summary"></div>
           ${statsHtml}
+          ${canDenoise ? `
+            <label class="roof-denoise-toggle" title="Bake the clean fitted roof plane(s) into shadow simulations instead of raw noisy LiDAR pixels">
+              <input type="checkbox" class="roof-denoise-checkbox" ${defaultDenoise ? 'checked' : ''} />
+              <span>Use denoised fitted roof planes</span>
+            </label>
+          ` : ''}
         </div>
         <div class="roof-analysis-actions">
           ${isTrees ? `
@@ -2470,6 +2480,7 @@ export class ShapeToolbar {
             <button type="button" class="btn btn-sm ${isRoof ? 'btn-accent' : ''} roof-btn-convert">${isRoof ? 'Convert to Building' : 'Convert Anyway'}</button>
             <button type="button" class="btn btn-sm ${!isRoof ? 'btn-accent' : ''} roof-btn-simulate">Simulate Instead</button>
           `}
+          <button type="button" class="btn btn-sm roof-btn-ridge" title="Draw the roof ridge line (2+ points) to re-check per-facet smoothness">${ridgeLine ? 'Redraw Ridge Line' : 'Mark Ridge Line'}</button>
           <button type="button" class="btn btn-sm roof-btn-cancel">Cancel</button>
         </div>
       `;
@@ -2477,13 +2488,62 @@ export class ShapeToolbar {
 
       bar.querySelector('.roof-btn-convert')?.addEventListener('click', async (e) => {
         e.stopPropagation();
+        const useDenoised = Boolean(bar.querySelector('.roof-denoise-checkbox')?.checked);
         this.closeRoofAnalysisPrompt();
         await this._appendOverrideAndCaptureThumb({
           ...ov,
           type: 'building',
-          building: { mode: 'from_canopy' },
+          building: {
+            mode: 'from_canopy',
+            ...(useDenoised ? { use_denoised_roof: true } : {}),
+            ...(ridgeLine && ridgeLine.length >= 2 ? { ridge_line: ridgeLine } : {}),
+          },
         });
-        this.showToast('Converted canopy selection to building', 'success');
+        this.showToast(
+          useDenoised ? 'Converted canopy to denoised building roof' : 'Converted canopy selection to building',
+          'success'
+        );
+      });
+
+      bar.querySelector('.roof-btn-ridge')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!this.boxDrawer || typeof this.boxDrawer.startRidgeLineDraw !== 'function') return;
+        bar.innerHTML = `
+          <div class="roof-analysis-header">
+            <span class="roof-verdict-badge is-uncertain">Draw Ridge</span>
+            <span class="roof-analysis-title">Mark Roof Ridge Line</span>
+          </div>
+          <div class="roof-analysis-body">
+            <div class="roof-analysis-summary">Click 2+ points along the roof ridge (extend for L-shaped roofs). Double-click, press Enter, or click Finish when done.</div>
+          </div>
+          <div class="roof-analysis-actions">
+            <button type="button" class="btn btn-sm btn-accent roof-btn-ridge-done" disabled>Finish Ridge (0 pts)</button>
+            <button type="button" class="btn btn-sm roof-btn-ridge-back">Cancel</button>
+          </div>
+        `;
+        const doneBtn = bar.querySelector('.roof-btn-ridge-done');
+        const handle = this.boxDrawer.startRidgeLineDraw(
+          (newRidge) => {
+            this.openRoofAnalysisPrompt(ov, newRidge);
+          },
+          () => {
+            renderResult(res);
+          },
+          (count) => {
+            if (doneBtn) {
+              doneBtn.disabled = count < 2;
+              doneBtn.textContent = count >= 2 ? `Finish Ridge (${count} pts)` : `Finish Ridge (${count}/2)`;
+            }
+          }
+        );
+        doneBtn?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          handle?.finish?.();
+        });
+        bar.querySelector('.roof-btn-ridge-back')?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          handle?.cancel?.();
+        });
       });
 
       bar.querySelector('.roof-btn-simulate')?.addEventListener('click', (e) => {
