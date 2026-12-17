@@ -32,6 +32,11 @@ export class PlaybackEngine {
     this.element.style.gap = '6px';
 
     this.element.innerHTML = `
+      <div class="speed-toggle-group" style="display: inline-flex; gap: 3px; align-items: center; height: 28px;">
+        <button class="glaze-nav-btn speed-btn ${this.speedPreset === 15 ? 'active' : ''}" data-speed="15" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">15 min/s</button>
+        <button class="glaze-nav-btn speed-btn ${this.speedPreset === 30 ? 'active' : ''}" data-speed="30" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">30 min/s</button>
+      </div>
+
       <button class="btn btn-sm btn-play" title="Play/Pause Simulation" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">
         <svg class="icon-play" width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
           <polygon points="5 3 19 12 5 21 5 3"></polygon>
@@ -41,11 +46,6 @@ export class PlaybackEngine {
           <rect x="14" y="4" width="4" height="16"></rect>
         </svg>
       </button>
-
-      <div class="speed-toggle-group" style="display: inline-flex; gap: 3px; align-items: center; height: 28px;">
-        <button class="glaze-nav-btn speed-btn ${this.speedPreset === 15 ? 'active' : ''}" data-speed="15" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">15 min/s</button>
-        <button class="glaze-nav-btn speed-btn ${this.speedPreset === 30 ? 'active' : ''}" data-speed="30" style="height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; padding: 0 10px;">30 min/s</button>
-      </div>
     `;
 
     this.playBtn = this.element.querySelector('.btn-play');
