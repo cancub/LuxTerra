@@ -1073,15 +1073,10 @@ export class SolarPanel3DLayer {
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     if (typeof gl.depthMask === 'function') gl.depthMask(true);
-    gl.enable(gl.BLEND);
-    if (typeof gl.blendFuncSeparate === 'function') {
-      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    } else {
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    }
     gl.disable(gl.CULL_FACE); // Two-sided viewing for tilted racking structures
 
-    // 1. Draw 3D Tilted Panel Faces (TRIANGLES)
+    // 1. Draw 3D Tilted Panel Faces (TRIANGLES) — strictly opaque physical panels
+    gl.disable(gl.BLEND);
     if (this.faceVertexCount > 0 && this.facePosBuffer && this.faceColorBuffer) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.facePosBuffer);
       gl.enableVertexAttribArray(this.aPosLocation);
@@ -1097,6 +1092,13 @@ export class SolarPanel3DLayer {
       gl.enableVertexAttribArray(this.aColorLocation);
       gl.vertexAttribPointer(this.aColorLocation, 4, gl.FLOAT, false, 7 * 4, 3 * 4);
       gl.drawArrays(gl.TRIANGLES, 0, this.faceVertexCount);
+    }
+
+    gl.enable(gl.BLEND);
+    if (typeof gl.blendFuncSeparate === 'function') {
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     }
 
     // 2. Draw Frames, Module Seams, and Mounting Posts (LINES)

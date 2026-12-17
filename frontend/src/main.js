@@ -173,21 +173,32 @@ if (appContainer) {
   const solarPanel3DLayer = new SolarPanel3DLayer();
   const building3DLayer = new Building3DLayer();
 
+  let isReordering3DLayers = false;
   const addSolarPanelLayer = () => {
-    const beforeId = map.getLayer('draw-box-stroke') ? 'draw-box-stroke' : undefined;
-    if (!map.getLayer(building3DLayer.id)) {
-      try {
-        map.addLayer(building3DLayer, beforeId);
-      } catch (err) {
-        console.warn('Failed to add Building3DLayer:', err);
+    if (isReordering3DLayers) return;
+    isReordering3DLayers = true;
+    try {
+      const beforeId = map.getLayer('draw-box-stroke') ? 'draw-box-stroke' : undefined;
+      if (!map.getLayer(building3DLayer.id)) {
+        try {
+          map.addLayer(building3DLayer, beforeId);
+        } catch (err) {
+          console.warn('Failed to add Building3DLayer:', err);
+        }
+      } else if (typeof map.moveLayer === 'function') {
+        try { map.moveLayer(building3DLayer.id, beforeId); } catch (_) {}
       }
-    }
-    if (!map.getLayer(solarPanel3DLayer.id)) {
-      try {
-        map.addLayer(solarPanel3DLayer, beforeId);
-      } catch (err) {
-        console.warn('Failed to add SolarPanel3DLayer:', err);
+      if (!map.getLayer(solarPanel3DLayer.id)) {
+        try {
+          map.addLayer(solarPanel3DLayer, beforeId);
+        } catch (err) {
+          console.warn('Failed to add SolarPanel3DLayer:', err);
+        }
+      } else if (typeof map.moveLayer === 'function') {
+        try { map.moveLayer(solarPanel3DLayer.id, beforeId); } catch (_) {}
       }
+    } finally {
+      isReordering3DLayers = false;
     }
   };
 
@@ -196,6 +207,7 @@ if (appContainer) {
   } else {
     map.once('load', addSolarPanelLayer);
   }
+  map.on('styledata', addSolarPanelLayer);
   map.on('style.load', addSolarPanelLayer);
 
   let currentBbox = null;

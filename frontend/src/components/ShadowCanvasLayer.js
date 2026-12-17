@@ -97,8 +97,10 @@ export class ShadowCanvasLayer {
       }
 
       if (!this.map.getLayer?.(this.layerId)) {
-        // Insert layer beneath labels/draw overlays if possible
-        const beforeId = this.map.getLayer?.('draw-box-fill') ? 'draw-box-fill' : undefined;
+        // Always insert ground shadows beneath 3D buildings, 3D solar panels, and draw overlays
+        const beforeId = ['building-3d-layer', 'solar-panel-3d-layer', 'draw-box-fill'].find(
+          (id) => Boolean(this.map.getLayer?.(id))
+        );
 
         this.map.addLayer(
           {
