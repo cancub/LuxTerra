@@ -148,3 +148,28 @@ def test_utm_crs_clamped_at_antimeridian():
     from backend.app.services.elevation.geo_utils import get_utm_crs_for_lon_lat
     assert get_utm_crs_for_lon_lat(180.0, 45.0) == "EPSG:32660"
     assert get_utm_crs_for_lon_lat(-180.0, -45.0) == "EPSG:32701"
+
+
+def test_simulate_request_allows_200k_shadow_region_context_bbox():
+    # ~420m x 420m (~176,400 m²) context_bbox + context_polygon with tiny inner bbox (no panels yet)
+    ctx_bbox = {
+        "min_lon": -70.0500,
+        "min_lat": 47.3350,
+        "max_lon": -70.0444,
+        "max_lat": 47.3388,
+    }
+    ctx_poly = [
+        [-70.0500, 47.3350],
+        [-70.0444, 47.3350],
+        [-70.0444, 47.3388],
+        [-70.0500, 47.3388],
+        [-70.0500, 47.3350],
+    ]
+    req = SimulateRequest.model_validate({
+        "bbox": {"min_lon": -70.0473, "min_lat": 47.3368, "max_lon": -70.0471, "max_lat": 47.3370},
+        "context_bbox": ctx_bbox,
+        "context_polygon": ctx_poly,
+        "date": "2026-06-21",
+    })
+    assert req.context_bbox.min_lon == -70.0500
+    assert req.context_polygon is not None

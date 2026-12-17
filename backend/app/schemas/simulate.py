@@ -115,34 +115,47 @@ class SimulateRequest(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def allow_enclosing_bbox_for_polygon(cls, data: Any) -> Any:
-        if isinstance(data, dict) and (
-            (isinstance(data.get("polygon"), list) and len(data["polygon"]) >= 3)
-            or (isinstance(data.get("polygons"), list) and any(isinstance(p, list) and len(p) >= 3 for p in data["polygons"]))
-        ):
-            raw_bbox = data.get("bbox")
-            if isinstance(raw_bbox, dict) and all(
+        if not isinstance(data, dict):
+            return data
+
+        def _normalize_unbounded_bbox(raw_bbox: Any) -> Optional[GeoBoundingBox]:
+            if not isinstance(raw_bbox, dict) or not all(
                 k in raw_bbox and raw_bbox[k] is not None
                 for k in ("min_lon", "min_lat", "max_lon", "max_lat")
             ):
-                try:
-                    f_w = float(raw_bbox["min_lon"])
-                    f_s = float(raw_bbox["min_lat"])
-                    f_e = float(raw_bbox["max_lon"])
-                    f_n = float(raw_bbox["max_lat"])
-                except (TypeError, ValueError) as exc:
-                    raise ValueError(f"Invalid bounding box coordinate: {exc}") from exc
+                return None
+            try:
+                f_w = float(raw_bbox["min_lon"])
+                f_s = float(raw_bbox["min_lat"])
+                f_e = float(raw_bbox["max_lon"])
+                f_n = float(raw_bbox["max_lat"])
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid bounding box coordinate: {exc}") from exc
 
-                if not all(math.isfinite(v) for v in (f_w, f_s, f_e, f_n)):
-                    raise ValueError("Bounding box coordinates must be finite numbers.")
+            if not all(math.isfinite(v) for v in (f_w, f_s, f_e, f_n)):
+                raise ValueError("Bounding box coordinates must be finite numbers.")
 
-                n_w, n_s, n_e, n_n = normalize_bbox(f_w, f_s, f_e, f_n)
-                if not (-180.0 <= n_w <= n_e <= 180.0 and -90.0 <= n_s <= n_n <= 90.0):
-                    raise ValueError("Bounding box coordinates out of WGS84 range.")
+            n_w, n_s, n_e, n_n = normalize_bbox(f_w, f_s, f_e, f_n)
+            if not (-180.0 <= n_w <= n_e <= 180.0 and -90.0 <= n_s <= n_n <= 90.0):
+                raise ValueError("Bounding box coordinates out of WGS84 range.")
 
-                data = dict(data)
-                data["bbox"] = GeoBoundingBox.model_construct(
-                    min_lon=n_w, min_lat=n_s, max_lon=n_e, max_lat=n_n
-                )
+            return GeoBoundingBox.model_construct(
+                min_lon=n_w, min_lat=n_s, max_lon=n_e, max_lat=n_n
+            )
+
+        has_poly = (
+            (isinstance(data.get("polygon"), list) and len(data["polygon"]) >= 3)
+            or (isinstance(data.get("polygons"), list) and any(isinstance(p, list) and len(p) >= 3 for p in data["polygons"]))
+        )
+        norm_bbox = _normalize_unbounded_bbox(data.get("bbox")) if has_poly else None
+        norm_ctx_bbox = _normalize_unbounded_bbox(data.get("context_bbox"))
+
+        if norm_bbox is not None or norm_ctx_bbox is not None:
+            data = dict(data)
+            if norm_bbox is not None:
+                data["bbox"] = norm_bbox
+            if norm_ctx_bbox is not None:
+                data["context_bbox"] = norm_ctx_bbox
         return data
 
     @field_validator("polygon", "context_polygon")
@@ -264,7 +277,7 @@ class SimulateRequest(BaseModel):
 
         est_pixels = eff_area / (self.resolution_m ** 2)
         est_frames = 1440.0 / self.time_step_minutes
-        if est_pixels * est_frames > 350_000_000:
+        if est_pixels * est_frames > 650_000_000:
             raise ValueError(
                 "Requested resolution and time step exceed the compute budget. Increase resolution_m or time_step_minutes."
             )
