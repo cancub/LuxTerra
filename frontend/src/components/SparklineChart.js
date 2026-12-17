@@ -1,23 +1,68 @@
 /**
  * SparklineChart Component
- * SVG 24-hour solar power generation curve with synchronized timeline playhead, click-to-seek,
- * clear-sky potential envelope comparison, visual tree canopy shading loss area,
- * collapsible card header, and collapsible vertically-stacked legend in the top-right corner.
+ * SVG 24-hour solar power generation curve designed to sit flush on top of TimeScrubber
+ * and morph upward from the scrubber bar with 4 stacked layers:
+ *   1. Actual Power (filled with the scrubber's horizontal white -> dark-orange power gradient)
+ *   2. Shade from Canopy (translucent green fill + dashed shell where non-zero)
+ *   3. Shade from Geology / Terrain & Buildings (translucent slate fill + dashed shell where non-zero)
+ *   4. Clear-Sky 100% Sunny Ceiling (dotted reference shell when cloud cover > 0%)
  */
+
+import { interpolatePowerColor } from './TimeScrubber.js';
+
+const LOSS_EPSILON_KW = 0.05;
+
+/**
+ * Builds an SVG path `d` string drawing only contiguous segments where `activeMask[i]` is true.
+ * Returns empty string if no segments are active.
+ */
+export function buildMaskedShellPath(coords, activeMask) {
+  if (!Array.isArray(coords) || coords.length < 2 || !Array.isArray(activeMask)) return '';
+  const segments = [];
+  let inRun = false;
+
+  for (let i = 0; i < coords.length; i++) {
+    const active = Boolean(activeMask[i]);
+    if (active) {
+      const [x, y] = coords[i];
+      if (!inRun) {
+        // Connect cleanly from previous point if available so shell meets the curve smoothly
+        if (i > 0) {
+          const [px, py] = coords[i - 1];
+          segments.push(`M ${px.toFixed(1)},${py.toFixed(1)} L ${x.toFixed(1)},${y.toFixed(1)}`);
+        } else {
+          segments.push(`M ${x.toFixed(1)},${y.toFixed(1)}`);
+        }
+        inRun = true;
+      } else {
+        segments.push(`L ${x.toFixed(1)},${y.toFixed(1)}`);
+      }
+    } else if (inRun) {
+      // Close smoothly down to the point where loss returns to zero
+      const [x, y] = coords[i];
+      segments.push(`L ${x.toFixed(1)},${y.toFixed(1)}`);
+      inRun = false;
+    }
+  }
+
+  return segments.join(' ');
+}
 
 export class SparklineChart {
   constructor(container, onSeek = () => {}) {
     this.container = container;
     this.onSeek = onSeek;
     this.timeseries = [];
+    this.clearSkyTimeseries = null;
     this.width = 520;
-    this.height = 76;
+    this.height = 80;
     this.maxPowerKw = 1.0;
     this.currentIndex = 0;
     this.currentScaleFactor = 1.0;
     this.isCollapsed = false;
     this.isLegendCollapsed = false;
     this.hasCanopyLoss = false;
+    this.hasGeologyLoss = false;
     this.render();
   }
 
@@ -28,63 +73,64 @@ export class SparklineChart {
     this.element.style.boxSizing = 'border-box';
     this.element.style.display = 'flex';
     this.element.style.flexDirection = 'column';
-    this.element.style.gap = '4px';
+    this.element.style.gap = '0';
     this.element.style.padding = '0';
     this.element.style.marginBottom = '0';
     this.element.style.borderBottom = 'none';
 
     this.element.innerHTML = `
-      <!-- Header hidden: power curve now expands directly from scrubber on hover/drag or double-click pin -->
+      <!-- Header hidden: power curve morphs directly out of the scrubber bar -->
       <div class="power-curve-header" style="display: none;">
         <button class="curve-collapse-btn" title="Toggle 24-Hour Power Curve"><svg class="curve-chevron-icon"></svg></button>
       </div>
 
-      <!-- Collapsible Card Body -->
+      <!-- Morphing Chart Body (baseline y=height sits flush on the scrubber bar) -->
       <div class="power-curve-body" style="display: flex; flex-direction: column; width: 100%;">
         <div class="sparkline-wrapper" style="width: 100%; position: relative; cursor: pointer;">
-          <svg class="sparkline-svg" viewBox="0 0 ${this.width} ${this.height}" style="width: 100%; height: ${this.height}px; display: block; overflow: visible;">
+          <svg class="sparkline-svg" viewBox="0 0 ${this.width} ${this.height}" preserveAspectRatio="none" style="width: 100%; height: ${this.height}px; display: block; overflow: visible;">
             <defs>
-              <linearGradient id="powerGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#0284c7" stop-opacity="0.45" />
-                <stop offset="100%" stop-color="#0284c7" stop-opacity="0.04" />
+              <linearGradient id="powerGradient" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="#cbd5e1" stop-opacity="0.2" />
+                <stop offset="50%" stop-color="#ea580c" stop-opacity="0.82" />
+                <stop offset="100%" stop-color="#cbd5e1" stop-opacity="0.2" />
               </linearGradient>
               <linearGradient id="canopyLossGradient" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="#059669" stop-opacity="0.28" />
-                <stop offset="100%" stop-color="#059669" stop-opacity="0.06" />
+                <stop offset="0%" stop-color="#10b981" stop-opacity="0.34" />
+                <stop offset="100%" stop-color="#059669" stop-opacity="0.14" />
+              </linearGradient>
+              <linearGradient id="geologyLossGradient" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#475569" stop-opacity="0.30" />
+                <stop offset="100%" stop-color="#334155" stop-opacity="0.12" />
               </linearGradient>
             </defs>
 
-            <!-- Baseline -->
-            <line x1="0" y1="${this.height - 4}" x2="${this.width}" y2="${this.height - 4}" stroke="rgba(15, 23, 42, 0.14)" stroke-width="1" />
+            <!-- Layer 3: Shade from Geology / Terrain & Buildings (top stacked layer) -->
+            <polygon class="geology-loss-area" points="" fill="url(#geologyLossGradient)" style="display: none;" />
+            <path class="geology-shell-line potential-line" d="" fill="none" stroke="#475569" stroke-width="1.4" stroke-dasharray="3,2.5" stroke-opacity="0.88" style="display: none;" />
 
-            <!-- Tree Canopy Shading Loss Area (between Potential and Actual) -->
+            <!-- Layer 2: Shade from Canopy (middle stacked layer) -->
             <polygon class="canopy-loss-area" points="" fill="url(#canopyLossGradient)" style="display: none;" />
+            <path class="canopy-shell-line" d="" fill="none" stroke="#059669" stroke-width="1.4" stroke-dasharray="3,2.5" stroke-opacity="0.90" style="display: none;" />
 
-            <!-- Clear-Sky Potential Curve (Dashed Amber Reference) -->
-            <polyline class="potential-line" points="" fill="none" stroke="#ea580c" stroke-width="1.5" stroke-dasharray="3,2" stroke-opacity="0.7" style="display: none;" />
-
-            <!-- Actual / Clear-Sky Envelope Area -->
+            <!-- Layer 1: Actual Power (bottom layer, horizontal scrubber gradient) -->
             <polygon class="chart-area" points="" fill="url(#powerGradient)" />
+            <polyline class="chart-line" points="" fill="none" stroke="#ea580c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
 
-            <!-- 100% Clear-Sky Reference Curve (Dotted Blue when clouded) -->
-            <polyline class="clear-sky-line" points="" fill="none" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="3,2" stroke-opacity="0.7" style="display: none;" />
+            <!-- Layer 4: 100% Sunny Clear-Sky Ceiling (dotted shell when cloud cover > 0%) -->
+            <polyline class="clear-sky-line" points="" fill="none" stroke="#0284c7" stroke-width="1.4" stroke-dasharray="2,3" stroke-opacity="0.78" style="display: none;" />
 
-            <!-- Actual Generated Power Line -->
-            <polyline class="chart-line" points="" fill="none" stroke="#0284c7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-
-            <!-- Playhead Vertical Drop Line (linking potential to actual) -->
-            <line class="playhead-drop-line" x1="0" y1="0" x2="0" y2="0" stroke="#059669" stroke-width="1.5" stroke-dasharray="2,2" style="display: none;" />
+            <!-- Playhead Vertical Drop Line -->
+            <line class="playhead-drop-line" x1="0" y1="0" x2="0" y2="0" stroke="#059669" stroke-width="1.4" stroke-dasharray="2,2" style="display: none;" />
 
             <!-- Playhead Line -->
-            <line class="playhead-line" x1="0" y1="0" x2="0" y2="${this.height}" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="2,2" style="display: none;" />
+            <line class="playhead-line" x1="0" y1="0" x2="0" y2="${this.height}" stroke="#ea580c" stroke-width="1.4" stroke-dasharray="2,2" stroke-opacity="0.8" style="display: none;" />
 
             <!-- Playhead Potential Dot -->
-            <circle class="playhead-potential-dot" cx="0" cy="0" r="2.5" fill="#ea580c" stroke="#ffffff" stroke-width="1" style="display: none;" />
+            <circle class="playhead-potential-dot" cx="0" cy="0" r="2.5" fill="#475569" stroke="#ffffff" stroke-width="1" style="display: none;" />
 
             <!-- Playhead Actual Dot -->
-            <circle class="playhead-dot" cx="0" cy="0" r="3.5" fill="#0284c7" stroke="#ffffff" stroke-width="1.5" style="display: none;" />
+            <circle class="playhead-dot" cx="0" cy="0" r="3.2" fill="#ea580c" stroke="#ffffff" stroke-width="1.4" style="display: none;" />
           </svg>
-
         </div>
       </div>
     `;
@@ -95,11 +141,14 @@ export class SparklineChart {
     this.curveChevron = this.element.querySelector('.curve-chevron-icon');
 
     this.svg = this.element.querySelector('.sparkline-svg');
+    this.powerGradientEl = this.element.querySelector('#powerGradient');
     this.area = this.element.querySelector('.chart-area');
     this.line = this.element.querySelector('.chart-line');
     this.clearSkyLine = this.element.querySelector('.clear-sky-line');
-    this.potentialLine = this.element.querySelector('.potential-line');
     this.canopyLossArea = this.element.querySelector('.canopy-loss-area');
+    this.canopyShellLine = this.element.querySelector('.canopy-shell-line');
+    this.geologyLossArea = this.element.querySelector('.geology-loss-area');
+    this.potentialLine = this.element.querySelector('.potential-line');
     this.playheadLine = this.element.querySelector('.playhead-line');
     this.playheadDot = this.element.querySelector('.playhead-dot');
     this.playheadPotentialDot = this.element.querySelector('.playhead-potential-dot');
@@ -132,19 +181,53 @@ export class SparklineChart {
     }
   }
 
+  _updateHorizontalPowerGradient(powers, maxUnimpededKw) {
+    if (!this.powerGradientEl || typeof this.powerGradientEl.innerHTML === 'undefined') return;
+    const n = this.timeseries.length;
+    if (n === 0) return;
+
+    const stopsCount = Math.max(2, Math.min(48, n));
+    const stopMarkup = [];
+    for (let k = 0; k < stopsCount; k++) {
+      const frac = stopsCount > 1 ? k / (stopsCount - 1) : 0;
+      const idx = Math.min(n - 1, Math.round(frac * (n - 1)));
+      const item = this.timeseries[idx];
+      const pct = (frac * 100).toFixed(1);
+
+      if (!item || item.is_daylight === false) {
+        stopMarkup.push(`<stop offset="${pct}%" stop-color="#cbd5e1" stop-opacity="0.18" />`);
+      } else {
+        const ratio = maxUnimpededKw > 1e-6 ? Math.max(0, Math.min(1, powers[idx] / maxUnimpededKw)) : 0;
+        const col = interpolatePowerColor(ratio);
+        const opacity = (0.45 + 0.40 * ratio).toFixed(2);
+        stopMarkup.push(`<stop offset="${pct}%" stop-color="${col}" stop-opacity="${opacity}" />`);
+      }
+    }
+    this.powerGradientEl.innerHTML = stopMarkup.join('');
+  }
+
   setData(timeseries, scaleFactor = 1.0, clearSkyTimeseries = null) {
     this.timeseries = timeseries || [];
-    this.clearSkyTimeseries = (Array.isArray(clearSkyTimeseries) && clearSkyTimeseries.length === this.timeseries.length)
-      ? clearSkyTimeseries
-      : null;
+    this.clearSkyTimeseries =
+      Array.isArray(clearSkyTimeseries) && clearSkyTimeseries.length === this.timeseries.length
+        ? clearSkyTimeseries
+        : null;
     this.currentScaleFactor = scaleFactor;
 
     if (this.timeseries.length === 0) {
       this.line.setAttribute('points', '');
       this.area.setAttribute('points', '');
       if (this.clearSkyLine) this.clearSkyLine.style.display = 'none';
-      if (this.potentialLine) this.potentialLine.style.display = 'none';
+      if (this.potentialLine) {
+        this.potentialLine.setAttribute('d', '');
+        this.potentialLine.style.display = 'none';
+      }
+      if (this.geologyLossArea) this.geologyLossArea.style.display = 'none';
       if (this.canopyLossArea) this.canopyLossArea.style.display = 'none';
+      if (this.canopyShellLine) {
+        this.canopyShellLine.setAttribute('d', '');
+        this.canopyShellLine.style.display = 'none';
+      }
       this.playheadLine.style.display = 'none';
       this.playheadDot.style.display = 'none';
       if (this.playheadPotentialDot) this.playheadPotentialDot.style.display = 'none';
@@ -152,99 +235,123 @@ export class SparklineChart {
       return;
     }
 
-    const powers = this.timeseries.map((d) => (d.power_kw || 0.0) * scaleFactor);
-    const potentials = this.timeseries.map((d) => {
+    const powers = this.timeseries.map((d) => Math.max(0, (d.power_kw || 0.0) * scaleFactor));
+    const potentials = this.timeseries.map((d, i) => {
       const rawPot = d.unshaded_power_kw !== undefined ? d.unshaded_power_kw : d.power_kw;
-      return (rawPot || 0.0) * scaleFactor;
+      return Math.max(powers[i], (rawPot || 0.0) * scaleFactor);
     });
-    const canopyLosses = this.timeseries.map((d) => (d.canopy_loss_kw || 0.0) * scaleFactor);
-    const selfLosses = this.timeseries.map((d) => (d.self_shading_loss_kw || 0.0) * scaleFactor);
+    const canopyLosses = this.timeseries.map((d) => Math.max(0, (d.canopy_loss_kw || 0.0) * scaleFactor));
 
-    const clearSkyPowers = this.clearSkyTimeseries
-      ? this.clearSkyTimeseries.map((d) => (d.power_kw || 0.0) * scaleFactor)
-      : null;
+    const canopyTopKws = potentials.map((pot, i) => Math.min(pot, powers[i] + canopyLosses[i]));
+    const geologyLosses = potentials.map((pot, i) => Math.max(0, pot - canopyTopKws[i]));
+
     const clearSkyPotentials = this.clearSkyTimeseries
       ? this.clearSkyTimeseries.map((d) => {
           const rawPot = d.unshaded_power_kw !== undefined ? d.unshaded_power_kw : d.power_kw;
-          return (rawPot || 0.0) * scaleFactor;
+          return Math.max(0, (rawPot || 0.0) * scaleFactor);
         })
       : [];
 
-    this.hasCanopyLoss = canopyLosses.some((loss) => loss > 0.05);
-    this.hasSelfShadeLoss = selfLosses.some((loss) => loss > 0.05);
-    const hasAnyLoss = this.hasCanopyLoss || this.hasSelfShadeLoss;
+    this.hasCanopyLoss = canopyLosses.some((loss) => loss > LOSS_EPSILON_KW);
+    this.hasGeologyLoss = geologyLosses.some((loss) => loss > LOSS_EPSILON_KW);
 
-    this.maxPowerKw = Math.max(1.0, ...potentials, ...powers, ...clearSkyPotentials, ...(clearSkyPowers || []));
+    const maxUnimpeded = Math.max(
+      0,
+      ...potentials,
+      ...clearSkyPotentials
+    );
+    this.maxPowerKw = Math.max(1.0, maxUnimpeded, ...powers);
+
+    // Sync Layer 1 horizontal fill gradient with the scrubber bar colors
+    this._updateHorizontalPowerGradient(powers, maxUnimpeded || this.maxPowerKw);
 
     const padTop = 6;
-    const padBottom = 6;
-    const usableH = this.height - padTop - padBottom;
+    const baseY = this.height; // Flush with the top edge of the scrubber bar!
+    const usableH = this.height - padTop;
     const n = this.timeseries.length;
 
-    const actualPoints = [];
-    const canopyTopPoints = [];
-    const potentialPoints = [];
-    const clearSkyPoints = clearSkyPowers ? [] : null;
+    const actualCoords = [];
+    const canopyTopCoords = [];
+    const potentialCoords = [];
+    const clearSkyCoords = this.clearSkyTimeseries ? [] : null;
+    const canopyActiveMask = [];
+    const geologyActiveMask = [];
 
     for (let i = 0; i < n; i++) {
       const x = (i / Math.max(1, n - 1)) * this.width;
 
-      const normYActual = powers[i] / this.maxPowerKw;
-      const yActual = this.height - padBottom - normYActual * usableH;
-      actualPoints.push(`${x.toFixed(1)},${yActual.toFixed(1)}`);
+      const yActual = baseY - (powers[i] / this.maxPowerKw) * usableH;
+      actualCoords.push([x, yActual]);
 
-      // Canopy top curve = actual power + canopy loss (canopy loss excluding geological shading)
-      const canopyTopKw = Math.min(potentials[i], powers[i] + canopyLosses[i]);
-      const normYCanopy = canopyTopKw / this.maxPowerKw;
-      const yCanopy = this.height - padBottom - normYCanopy * usableH;
-      canopyTopPoints.push(`${x.toFixed(1)},${yCanopy.toFixed(1)}`);
+      const yCanopy = baseY - (canopyTopKws[i] / this.maxPowerKw) * usableH;
+      canopyTopCoords.push([x, yCanopy]);
+      canopyActiveMask.push(canopyLosses[i] > LOSS_EPSILON_KW);
 
-      const normYPot = potentials[i] / this.maxPowerKw;
-      const yPot = this.height - padBottom - normYPot * usableH;
-      potentialPoints.push(`${x.toFixed(1)},${yPot.toFixed(1)}`);
+      const yPot = baseY - (potentials[i] / this.maxPowerKw) * usableH;
+      potentialCoords.push([x, yPot]);
+      geologyActiveMask.push(geologyLosses[i] > LOSS_EPSILON_KW);
 
-      if (clearSkyPoints) {
-        const normYClear = clearSkyPowers[i] / this.maxPowerKw;
-        const yClear = this.height - padBottom - normYClear * usableH;
-        clearSkyPoints.push(`${x.toFixed(1)},${yClear.toFixed(1)}`);
+      if (clearSkyCoords) {
+        const yClear = baseY - (clearSkyPotentials[i] / this.maxPowerKw) * usableH;
+        clearSkyCoords.push([x, yClear]);
       }
     }
 
-    const actualLineStr = actualPoints.join(' ');
+    const toPtsStr = (arr) => arr.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+    const actualLineStr = toPtsStr(actualCoords);
+    const canopyTopStr = toPtsStr(canopyTopCoords);
+    const potentialStr = toPtsStr(potentialCoords);
+
+    // Layer 1: Actual Power filled area + solid top stroke
     this.line.setAttribute('points', actualLineStr);
+    this.area.setAttribute('points', `0,${baseY} ${actualLineStr} ${this.width},${baseY}`);
 
-    // Keep the blue gradient anchored between the 100% clear-sky curve (when clouded) and the x-axis
-    const areaTopStr = clearSkyPoints ? clearSkyPoints.join(' ') : actualLineStr;
-    const actualAreaStr = `0,${this.height - 4} ${areaTopStr} ${this.width},${this.height - 4}`;
-    this.area.setAttribute('points', actualAreaStr);
-
-    if (this.clearSkyLine) {
-      if (clearSkyPoints) {
-        this.clearSkyLine.setAttribute('points', clearSkyPoints.join(' '));
-        this.clearSkyLine.style.display = 'block';
-      } else {
-        this.clearSkyLine.style.display = 'none';
-      }
-    }
-
-    // Potential clear-sky line
-    const potLineStr = potentialPoints.join(' ');
-    if (this.potentialLine) {
-      this.potentialLine.setAttribute('points', potLineStr);
-      this.potentialLine.style.display = hasAnyLoss ? 'block' : 'none';
-    }
-
-    // Canopy loss shaded area between canopy top and actual power (canopy - geological)
+    // Layer 2: Shade from Canopy (fill + dashed top shell only where canopy loss > 0)
     if (this.canopyLossArea) {
       if (this.hasCanopyLoss) {
-        // Canopy top forward + actual reversed
-        const reversedActual = [...actualPoints].reverse().join(' ');
-        const canopyTopLineStr = canopyTopPoints.join(' ');
-        const lossAreaStr = `${canopyTopLineStr} ${reversedActual}`;
-        this.canopyLossArea.setAttribute('points', lossAreaStr);
+        const reversedActual = toPtsStr([...actualCoords].reverse());
+        this.canopyLossArea.setAttribute('points', `${canopyTopStr} ${reversedActual}`);
         this.canopyLossArea.style.display = 'block';
       } else {
+        this.canopyLossArea.setAttribute('points', '');
         this.canopyLossArea.style.display = 'none';
+      }
+    }
+    if (this.canopyShellLine) {
+      const canopyPath = this.hasCanopyLoss ? buildMaskedShellPath(canopyTopCoords, canopyActiveMask) : '';
+      this.canopyShellLine.setAttribute('d', canopyPath);
+      this.canopyShellLine.style.display = canopyPath ? 'block' : 'none';
+    }
+
+    // Layer 3: Shade from Geology / Terrain & Buildings (fill + dashed top shell only where geo loss > 0)
+    if (this.geologyLossArea) {
+      if (this.hasGeologyLoss) {
+        const reversedCanopyTop = toPtsStr([...canopyTopCoords].reverse());
+        this.geologyLossArea.setAttribute('points', `${potentialStr} ${reversedCanopyTop}`);
+        this.geologyLossArea.style.display = 'block';
+      } else {
+        this.geologyLossArea.setAttribute('points', '');
+        this.geologyLossArea.style.display = 'none';
+      }
+    }
+    if (this.potentialLine) {
+      const geoPath = this.hasGeologyLoss ? buildMaskedShellPath(potentialCoords, geologyActiveMask) : '';
+      this.potentialLine.setAttribute('d', geoPath);
+      this.potentialLine.setAttribute('points', potentialStr);
+      this.potentialLine.style.display = geoPath ? 'block' : 'none';
+    }
+
+    // Layer 4: 100% Sunny Clear-Sky Ceiling (dotted shell when cloud cover > 0%)
+    if (this.clearSkyLine) {
+      const hasCloudDelta =
+        clearSkyCoords &&
+        clearSkyPotentials.some((cs, i) => cs - potentials[i] > LOSS_EPSILON_KW);
+      if (hasCloudDelta) {
+        this.clearSkyLine.setAttribute('points', toPtsStr(clearSkyCoords));
+        this.clearSkyLine.style.display = 'block';
+      } else {
+        this.clearSkyLine.setAttribute('points', '');
+        this.clearSkyLine.style.display = 'none';
       }
     }
 
@@ -261,20 +368,18 @@ export class SparklineChart {
 
     const x = (this.currentIndex / Math.max(1, n - 1)) * this.width;
     const m = this.timeseries[this.currentIndex];
-    const power = (m.power_kw || 0) * scaleFactor;
-    const potential = ((m.unshaded_power_kw !== undefined ? m.unshaded_power_kw : m.power_kw) || 0) * scaleFactor;
-    const canopyLoss = (m.canopy_loss_kw || 0) * scaleFactor;
-    const selfLoss = (m.self_shading_loss_kw || 0) * scaleFactor;
+    const power = Math.max(0, (m.power_kw || 0) * scaleFactor);
+    const potential = Math.max(
+      power,
+      ((m.unshaded_power_kw !== undefined ? m.unshaded_power_kw : m.power_kw) || 0) * scaleFactor
+    );
 
     const padTop = 6;
-    const padBottom = 6;
-    const usableH = this.height - padTop - padBottom;
+    const baseY = this.height;
+    const usableH = this.height - padTop;
 
-    const normY = power / this.maxPowerKw;
-    const yActual = this.height - padBottom - normY * usableH;
-
-    const normYPot = potential / this.maxPowerKw;
-    const yPot = this.height - padBottom - normYPot * usableH;
+    const yActual = baseY - (power / this.maxPowerKw) * usableH;
+    const yPot = baseY - (potential / this.maxPowerKw) * usableH;
 
     this.playheadLine.setAttribute('x1', x.toFixed(1));
     this.playheadLine.setAttribute('x2', x.toFixed(1));
@@ -282,7 +387,7 @@ export class SparklineChart {
     this.playheadDot.setAttribute('cx', x.toFixed(1));
     this.playheadDot.setAttribute('cy', yActual.toFixed(1));
 
-    if ((canopyLoss > 0.05 || selfLoss > 0.05) && this.playheadPotentialDot && this.playheadDropLine) {
+    if (potential - power > LOSS_EPSILON_KW && this.playheadPotentialDot && this.playheadDropLine) {
       this.playheadPotentialDot.style.display = 'block';
       this.playheadPotentialDot.setAttribute('cx', x.toFixed(1));
       this.playheadPotentialDot.setAttribute('cy', yPot.toFixed(1));

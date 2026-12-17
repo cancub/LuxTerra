@@ -365,7 +365,7 @@ test('PVConfigPanel: modal mode opens body expanded with hidden inner header', (
   assert.equal(panel.header.style.display, 'none');
 });
 
-test('SparklineChart: keeps 100% clear-sky dotted blue curve + gradient and drops solid line under clouds', () => {
+test('SparklineChart: keeps 100% clear-sky dotted ceiling and shades actual power + geology/canopy shells', () => {
   const container = createMockElement('div');
   const chart = new SparklineChart(container);
 
@@ -376,13 +376,20 @@ test('SparklineChart: keeps 100% clear-sky dotted blue curve + gradient and drop
   ];
   const overcast = [
     { power_kw: 0.0, unshaded_power_kw: 0.0, canopy_loss_kw: 0.0 },
-    { power_kw: 9.0, unshaded_power_kw: 9.0, canopy_loss_kw: 0.0 },
+    { power_kw: 9.0, unshaded_power_kw: 15.0, canopy_loss_kw: 2.0 },
     { power_kw: 0.0, unshaded_power_kw: 0.0, canopy_loss_kw: 0.0 }
   ];
 
   chart.setData(overcast, 1.0, clearSky);
   assert.equal(chart.maxPowerKw, 50.0);
+  // Layer 4: 100% sunny clear-sky dotted ceiling is shown above clouded day
   assert.equal(chart.clearSkyLine.style.display, 'block');
-  assert.ok(chart.area.getAttribute('points').includes(chart.clearSkyLine.getAttribute('points')));
+  // Layer 1: actual power area tracks actual power (not clear-sky ceiling)
+  assert.ok(chart.area.getAttribute('points').includes(chart.line.getAttribute('points')));
   assert.notEqual(chart.line.getAttribute('points'), chart.clearSkyLine.getAttribute('points'));
+  // Layer 2 (canopy) & Layer 3 (geology) dashed shells are drawn because both losses are non-zero
+  assert.equal(chart.canopyShellLine.style.display, 'block');
+  assert.ok(chart.canopyShellLine.getAttribute('d').startsWith('M '));
+  assert.equal(chart.potentialLine.style.display, 'block');
+  assert.ok(chart.potentialLine.getAttribute('d').startsWith('M '));
 });

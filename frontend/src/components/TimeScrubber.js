@@ -135,9 +135,9 @@ export class TimeScrubber {
           <div class="scrubber-power-curve-mount" id="scrubber-power-curve-mount" style="width: 100%;"></div>
         </div>
 
-        <div class="slider-container" title="Drag to scrub · Double-click to pin 24-hour power curve" style="position: relative; width: 100%; height: 18px; display: flex; align-items: center;">
+        <div class="slider-container" title="Drag to scrub · Double-click to pin 24-hour power curve" style="position: relative; width: 100%; height: 16px; display: flex; align-items: center; z-index: 2;">
           <div class="sky-gradient-track" style="position: absolute; left: 0; right: 0; height: 8px; border-radius: 4px; background: linear-gradient(to right, #cbd5e1 0%, #cbd5e1 100%); pointer-events: none; z-index: 1; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.16);"></div>
-          <input type="range" class="timeline-slider" min="0" max="1439" value="720" style="width: calc(100% + 18px); margin: 0 -9px; height: 18px; z-index: 2; cursor: pointer;" />
+          <input type="range" class="timeline-slider" min="0" max="1439" value="720" style="width: calc(100% + 18px); margin: 0 -9px; height: 16px; z-index: 3; cursor: pointer;" />
         </div>
 
         <div class="timeline-ticks" style="display: flex; justify-content: space-between; font-size: 0.72rem; font-family: var(--font-mono); color: var(--text-secondary); font-weight: 500;">

@@ -4452,14 +4452,18 @@ body.wizard-active .wand-preview-bar {
 }
 
 /* ============================================================
-   Hover / Drag-Expanding 24-Hour Power Curve Drawer
+   Hover / Drag-Expanding 24-Hour Power Curve Drawer (Flush Morph)
    ============================================================ */
 .scrubber-hover-zone {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
   width: 100%;
   padding-top: 2px;
+}
+
+.scrubber-hover-zone .timeline-ticks {
+  margin-top: 4px;
 }
 
 .scrubber-power-curve-drawer {
@@ -4470,14 +4474,34 @@ body.wizard-active .wand-preview-bar {
   overflow: hidden;
   pointer-events: none;
   margin-bottom: 0;
-  transition: max-height 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease, margin-bottom 0.18s ease;
+  z-index: 1;
+  transition:
+    max-height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.20s ease,
+    margin-bottom 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.scrubber-power-curve-drawer .sparkline-svg {
+  transform: scaleY(0);
+  transform-origin: bottom center;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .scrubber-power-curve-drawer.is-expanded {
-  max-height: 112px;
+  max-height: 84px;
   opacity: 1;
   pointer-events: auto;
-  margin-bottom: 4px;
+  /* Pull baseline down 4px so SVG y=height touches the top edge of the centered 8px scrubber track */
+  margin-bottom: -4px;
+}
+
+.scrubber-power-curve-drawer.is-expanded .sparkline-svg {
+  transform: scaleY(1);
+}
+
+.scrubber-hover-zone:has(.scrubber-power-curve-drawer.is-expanded) .sky-gradient-track {
+  border-top-left-radius: 0 !important;
+  border-top-right-radius: 0 !important;
 }
 
 .scrubber-pin-badge {
