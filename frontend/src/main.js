@@ -205,6 +205,7 @@ if (appContainer) {
   let currentContextPolygon = null;
   let rawSimulationData = null;
   let currentSimulationData = null;
+  let dateSelector = null;
   let currentCloudCover = savedState.cloudCover || 0.0;
   let currentChmBytes = null;
   let currentGeologyBytes = null;
@@ -1254,7 +1255,7 @@ if (appContainer) {
   }
 
   let shapeToolbar = null;
-  const dateSelector = new DateSelector(dateSelectorMount, savedState.date || '2026-06-21', () => {
+  dateSelector = new DateSelector(dateSelectorMount, savedState.date || '2026-06-21', () => {
     updateDateState(dateSelector.getDate());
     shapeToolbar?.refreshModificationState();
     triggerSimulation();
