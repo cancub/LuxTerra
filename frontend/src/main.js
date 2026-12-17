@@ -634,7 +634,11 @@ if (appContainer) {
     if (solarDashboard) {
       solarDashboard.setSimulationData(hasPanels ? effectiveData : null, scaleFactor);
     }
-    timeScrubber.updateTimeseriesInPlace(effectiveData.timeseries, effectiveData.daily_summary);
+    timeScrubber.updateTimeseriesInPlace(
+      effectiveData.timeseries,
+      effectiveData.daily_summary,
+      rawSimulationData?.timeseries || null
+    );
     const stepIdx = timeScrubber.currentIndex;
     const activeMetric = effectiveData.timeseries[stepIdx];
     if (activeMetric) {
@@ -907,7 +911,11 @@ if (appContainer) {
     solarDashboard.setSimulationData(hasPanels ? effectiveData : null, 1.0);
     syncMobileKpis();
     syncCostEstimatorContext(effectiveData);
-    timeScrubber.setTimeseries(effectiveData.timeseries, effectiveData.daily_summary);
+    timeScrubber.setTimeseries(
+      effectiveData.timeseries,
+      effectiveData.daily_summary,
+      rawSimulationData?.timeseries || null
+    );
     playbackEngine.setSimulationContext(effectiveData.timeseries.length, effectiveData.metadata.time_step_minutes);
     lastSimulationKey = simKey;
   }

@@ -1,0 +1,40 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  interpolatePowerColor,
+  computePowerTrackGradient
+} from '../src/components/TimeScrubber.js';
+
+test('interpolatePowerColor maps 0 -> white and 1 -> dark orange', () => {
+  assert.equal(interpolatePowerColor(0), 'rgb(255, 255, 255)');
+  assert.equal(interpolatePowerColor(0.5), 'rgb(251, 146, 60)');
+  assert.equal(interpolatePowerColor(1), 'rgb(234, 88, 12)');
+});
+
+test('computePowerTrackGradient shades daylight relative to clear-sky unimpeded peak', () => {
+  const clearSky = [
+    { is_daylight: false, power_kw: 0, unshaded_power_kw: 0 },
+    { is_daylight: true, power_kw: 5, unshaded_power_kw: 5 },
+    { is_daylight: true, power_kw: 10, unshaded_power_kw: 10 },
+    { is_daylight: true, power_kw: 5, unshaded_power_kw: 5 },
+    { is_daylight: false, power_kw: 0, unshaded_power_kw: 0 }
+  ];
+
+  // Unimpeded sunny day hits full dark orange at noon
+  const sunnyGrad = computePowerTrackGradient(clearSky, clearSky, 5);
+  assert.match(sunnyGrad, /#cbd5e1 0\.0%/);
+  assert.match(sunnyGrad, /rgb\(234, 88, 12\) 50\.0%/);
+
+  // Fully geology-blocked day (0 kW actual vs 10 kW unimpeded potential) renders white in daylight
+  const blocked = clearSky.map((d) => ({ ...d, power_kw: 0 }));
+  const blockedGrad = computePowerTrackGradient(blocked, clearSky, 5);
+  assert.match(blockedGrad, /rgb\(255, 255, 255\) 50\.0%/);
+  assert.doesNotMatch(blockedGrad, /rgb\(234, 88, 12\)/);
+
+  // Heavy cloud day (10% of clear-sky peak) stays close to white, not bright orange
+  const cloudy = clearSky.map((d) => ({ ...d, power_kw: d.power_kw * 0.1 }));
+  const cloudyGrad = computePowerTrackGradient(cloudy, clearSky, 5);
+  assert.doesNotMatch(cloudyGrad, /rgb\(234, 88, 12\)/);
+  assert.match(cloudyGrad, /rgb\(254, 233, 216\) 50\.0%/);
+});

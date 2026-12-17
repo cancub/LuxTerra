@@ -1,6 +1,7 @@
 /**
  * TimeScrubber Component
- * 24-hour timeline scrubber slider with sunrise/sunset markers and instantaneous solar geometry readout.
+ * 24-hour timeline scrubber slider with power-proportional track shading,
+ * hover/drag-expanding 24-hour power curve (double-click to pin), and playback/weather controls.
  */
 
 import { DEFAULT_TIMEZONE } from '../utils/stateStorage.js';
@@ -13,6 +14,84 @@ const TORONTO_TIME_FMT = new Intl.DateTimeFormat('fr-CA', {
   hour12: false
 });
 
+const NIGHT_COLOR = '#cbd5e1';
+
+/**
+ * Interpolates a daylight scrubber color from white (0 = fully blocked / zero output)
+ * through soft orange (0.5) to rich dark orange #ea580c (1.0 = full unimpeded sunny potential).
+ * @param {number} ratio Value in [0, 1]
+ * @returns {string} rgb(...) CSS color string
+ */
+export function interpolatePowerColor(ratio) {
+  const r = Math.max(0, Math.min(1, Number(ratio) || 0));
+  let c0, c1, t;
+  if (r <= 0.5) {
+    c0 = [255, 255, 255]; // #ffffff (no power / fully shaded or heavily overcast)
+    c1 = [251, 146, 60];  // #fb923c (moderate output)
+    t = r * 2;
+  } else {
+    c0 = [251, 146, 60];  // #fb923c
+    c1 = [234, 88, 12];   // #ea580c (full unimpeded sunny peak)
+    t = (r - 0.5) * 2;
+  }
+  const red = Math.round(c0[0] + (c1[0] - c0[0]) * t);
+  const green = Math.round(c0[1] + (c1[1] - c0[1]) * t);
+  const blue = Math.round(c0[2] + (c1[2] - c0[2]) * t);
+  return `rgb(${red}, ${green}, ${blue})`;
+}
+
+/**
+ * Builds a CSS linear-gradient string for the 24-hour scrubber track where
+ * daylight regions are shaded from white (blocked/cloudy) to dark orange (unimpeded sunny)
+ * relative to the day's peak unimpeded clear-sky incident potential.
+ */
+export function computePowerTrackGradient(timeseries, clearSkyTimeseries = null, sampleCount = 64) {
+  if (!Array.isArray(timeseries) || timeseries.length === 0) {
+    return `linear-gradient(to right, ${NIGHT_COLOR} 0%, ${NIGHT_COLOR} 100%)`;
+  }
+
+  const refSeries =
+    Array.isArray(clearSkyTimeseries) && clearSkyTimeseries.length === timeseries.length
+      ? clearSkyTimeseries
+      : timeseries;
+
+  let maxUnimpededKw = 0;
+  for (let i = 0; i < refSeries.length; i++) {
+    const item = refSeries[i];
+    if (!item) continue;
+    const pot =
+      item.unshaded_power_kw !== undefined && item.unshaded_power_kw !== null
+        ? Number(item.unshaded_power_kw)
+        : Number(item.power_kw || 0);
+    if (Number.isFinite(pot) && pot > maxUnimpededKw) {
+      maxUnimpededKw = pot;
+    }
+  }
+
+  const n = timeseries.length;
+  const stopsCount = Math.max(2, Math.min(sampleCount, n));
+  const stops = [];
+
+  for (let k = 0; k < stopsCount; k++) {
+    const frac = stopsCount > 1 ? k / (stopsCount - 1) : 0;
+    const idx = Math.min(n - 1, Math.round(frac * (n - 1)));
+    const item = timeseries[idx];
+    const pct = (frac * 100).toFixed(1);
+
+    if (!item || !item.is_daylight) {
+      stops.push(`${NIGHT_COLOR} ${pct}%`);
+    } else if (maxUnimpededKw <= 1e-6) {
+      stops.push(`${interpolatePowerColor(0)} ${pct}%`);
+    } else {
+      const actualKw = Math.max(0, Number(item.power_kw) || 0);
+      const ratio = Math.max(0, Math.min(1, actualKw / maxUnimpededKw));
+      stops.push(`${interpolatePowerColor(ratio)} ${pct}%`);
+    }
+  }
+
+  return `linear-gradient(to right, ${stops.join(', ')})`;
+}
+
 export class TimeScrubber {
   constructor(container, onTimeChange = () => {}, options = {}) {
     this.container = container;
@@ -21,8 +100,15 @@ export class TimeScrubber {
     this.onCloudCoverCommit = options.onCloudCoverCommit || (() => {});
     this.cloudCover = clampCloudCover(options.initialCloudCover || 0.0);
     this.timeseries = [];
+    this.clearSkyTimeseries = null;
     this.dailySummary = null;
     this.currentIndex = 0;
+
+    this.isPowerCurveHovered = false;
+    this.isPowerCurveDragging = false;
+    this.isPowerCurvePinned = false;
+    this._hoverLeaveTimer = null;
+
     this.render();
   }
 
@@ -38,7 +124,32 @@ export class TimeScrubber {
     this.element.style.boxSizing = 'border-box';
 
     this.element.innerHTML = `
-      <div class="scrubber-power-curve-mount" id="scrubber-power-curve-mount" style="width: 100%;"></div>
+      <div class="scrubber-hover-zone">
+        <div class="scrubber-power-curve-drawer" aria-hidden="true">
+          <button type="button" class="scrubber-pin-badge" title="Pinned — click or double-click scrubber to unpin" style="display: none;">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+              <path d="M16 3l5 5-3 3 1 5-2 2-4-4-5 5-1 1-1-1 5-5-4-4 2-2 5 1 3-3z"></path>
+            </svg>
+            <span>Pinned</span>
+          </button>
+          <div class="scrubber-power-curve-mount" id="scrubber-power-curve-mount" style="width: 100%;"></div>
+        </div>
+
+        <div class="slider-container" title="Drag to scrub · Double-click to pin 24-hour power curve" style="position: relative; width: 100%; height: 18px; display: flex; align-items: center;">
+          <div class="sky-gradient-track" style="position: absolute; left: 0; right: 0; height: 8px; border-radius: 4px; background: linear-gradient(to right, #cbd5e1 0%, #cbd5e1 100%); pointer-events: none; z-index: 1; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.16);"></div>
+          <input type="range" class="timeline-slider" min="0" max="1439" value="720" style="width: calc(100% + 18px); margin: 0 -9px; height: 18px; z-index: 2; cursor: pointer;" />
+        </div>
+
+        <div class="timeline-ticks" style="display: flex; justify-content: space-between; font-size: 0.72rem; font-family: var(--font-mono); color: var(--text-secondary); font-weight: 500;">
+          <span>00:00</span>
+          <span>04:00</span>
+          <span>08:00</span>
+          <span>12:00</span>
+          <span>16:00</span>
+          <span>20:00</span>
+          <span>24:00</span>
+        </div>
+      </div>
 
       <div class="timeline-header" style="display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px 14px; font-size: 0.85rem;">
         <span class="time-readout" style="font-family: var(--font-mono); font-size: 1.15rem; font-weight: 700; color: var(--accent-sun);">12:00</span>
@@ -51,26 +162,15 @@ export class TimeScrubber {
           `).join('')}
         </div>
       </div>
-
-      <div class="slider-container" style="position: relative; width: 100%; height: 16px; display: flex; align-items: center;">
-        <div class="sky-gradient-track" style="position: absolute; left: 0; right: 0; height: 8px; border-radius: 4px; background: linear-gradient(to right, #cbd5e1 0%, #cbd5e1 18%, #f59e0b 28%, #ea580c 50%, #f59e0b 72%, #cbd5e1 82%, #cbd5e1 100%); pointer-events: none; z-index: 1; box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.16);"></div>
-        <input type="range" class="timeline-slider" min="0" max="1439" value="720" style="width: calc(100% + 18px); margin: 0 -9px; height: 16px; z-index: 2; cursor: pointer;" />
-      </div>
-
-      <div class="timeline-ticks" style="display: flex; justify-content: space-between; font-size: 0.72rem; font-family: var(--font-mono); color: var(--text-secondary); font-weight: 500;">
-        <span>00:00</span>
-        <span>04:00</span>
-        <span>08:00</span>
-        <span>12:00</span>
-        <span>16:00</span>
-        <span>20:00</span>
-        <span>24:00</span>
-      </div>
     `;
 
+    this.hoverZone = this.element.querySelector('.scrubber-hover-zone');
+    this.powerCurveDrawer = this.element.querySelector('.scrubber-power-curve-drawer');
+    this.pinBadge = this.element.querySelector('.scrubber-pin-badge');
     this.powerCurveMount = this.element.querySelector('.scrubber-power-curve-mount');
     this.playbackMount = this.element.querySelector('.playback-inline-mount');
     this.timeReadout = this.element.querySelector('.time-readout');
+    this.sliderContainer = this.element.querySelector('.slider-container');
     this.slider = this.element.querySelector('.timeline-slider');
     this.skyTrack = this.element.querySelector('.sky-gradient-track');
     this.cloudIndicatorBtns = Array.from(this.element.querySelectorAll('.cloud-indicator-btn'));
@@ -83,6 +183,8 @@ export class TimeScrubber {
     });
     this.updateCloudUI();
 
+    this._bindPowerCurveExpansionEvents();
+
     this.slider.addEventListener('input', (e) => {
       this.currentIndex = parseInt(e.target.value, 10);
       this.updateDisplay();
@@ -91,20 +193,97 @@ export class TimeScrubber {
       }
     });
 
-    window.addEventListener('keydown', (e) => {
-      const tag = document.activeElement?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) {
-        return; // Don't intercept when user is typing in an input
-      }
-      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-        if (!this.timeseries || this.timeseries.length === 0) return;
-        e.preventDefault();
-        const delta = e.key === 'ArrowRight' ? 1 : -1;
-        this.setStep(this.currentIndex + delta);
-      }
-    });
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('keydown', (e) => {
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || document.activeElement?.isContentEditable) {
+          return; // Don't intercept when user is typing in an input
+        }
+        if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+          if (!this.timeseries || this.timeseries.length === 0) return;
+          e.preventDefault();
+          const delta = e.key === 'ArrowRight' ? 1 : -1;
+          this.setStep(this.currentIndex + delta);
+        }
+      });
+    }
 
     this.container.appendChild(this.element);
+  }
+
+  _bindPowerCurveExpansionEvents() {
+    if (!this.hoverZone || !this.slider) return;
+
+    this.hoverZone.addEventListener('mouseenter', () => {
+      if (this._hoverLeaveTimer) {
+        clearTimeout(this._hoverLeaveTimer);
+        this._hoverLeaveTimer = null;
+      }
+      this.isPowerCurveHovered = true;
+      this.syncPowerCurveDrawerState();
+    });
+
+    this.hoverZone.addEventListener('mouseleave', () => {
+      if (this._hoverLeaveTimer) clearTimeout(this._hoverLeaveTimer);
+      this._hoverLeaveTimer = setTimeout(() => {
+        this._hoverLeaveTimer = null;
+        this.isPowerCurveHovered = false;
+        this.syncPowerCurveDrawerState();
+      }, 150);
+    });
+
+    const startDrag = () => {
+      this.isPowerCurveDragging = true;
+      this.syncPowerCurveDrawerState();
+    };
+    const endDrag = () => {
+      if (!this.isPowerCurveDragging) return;
+      this.isPowerCurveDragging = false;
+      this.syncPowerCurveDrawerState();
+    };
+
+    this.slider.addEventListener('pointerdown', startDrag);
+    this.slider.addEventListener('mousedown', startDrag);
+    this.slider.addEventListener('touchstart', startDrag, { passive: true });
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('pointerup', endDrag);
+      window.addEventListener('pointercancel', endDrag);
+      window.addEventListener('mouseup', endDrag);
+      window.addEventListener('touchend', endDrag);
+    }
+
+    const onDoubleClick = (e) => {
+      e.stopPropagation();
+      this.togglePowerCurvePinned();
+    };
+    this.sliderContainer?.addEventListener('dblclick', onDoubleClick);
+
+    this.pinBadge?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.setPowerCurvePinned(false);
+    });
+  }
+
+  togglePowerCurvePinned() {
+    this.setPowerCurvePinned(!this.isPowerCurvePinned);
+  }
+
+  setPowerCurvePinned(pinned) {
+    this.isPowerCurvePinned = Boolean(pinned);
+    this.syncPowerCurveDrawerState();
+  }
+
+  syncPowerCurveDrawerState() {
+    const expanded = Boolean(this.isPowerCurvePinned || this.isPowerCurveHovered || this.isPowerCurveDragging);
+    if (this.powerCurveDrawer) {
+      this.powerCurveDrawer.classList.toggle('is-expanded', expanded);
+      this.powerCurveDrawer.classList.toggle('is-pinned', this.isPowerCurvePinned);
+      this.powerCurveDrawer.setAttribute('aria-hidden', String(!expanded));
+    }
+    if (this.pinBadge) {
+      this.pinBadge.style.display = this.isPowerCurvePinned ? 'inline-flex' : 'none';
+    }
   }
 
   getPowerCurveMount() {
@@ -115,8 +294,14 @@ export class TimeScrubber {
     return this.playbackMount;
   }
 
-  setTimeseries(timeseries, dailySummary) {
+  _updateTrackGradient() {
+    if (!this.skyTrack) return;
+    this.skyTrack.style.background = computePowerTrackGradient(this.timeseries, this.clearSkyTimeseries);
+  }
+
+  setTimeseries(timeseries, dailySummary, clearSkyTimeseries = null) {
     this.timeseries = timeseries || [];
+    this.clearSkyTimeseries = clearSkyTimeseries || null;
     this.dailySummary = dailySummary || null;
 
     if (this.timeseries.length === 0) {
@@ -124,45 +309,12 @@ export class TimeScrubber {
       this.slider.max = 0;
       this.slider.value = 0;
       this.timeReadout.textContent = '-- h --';
+      this._updateTrackGradient();
       return;
     }
 
     this.slider.max = this.timeseries.length - 1;
-    
-    // Position sunrise/sunset markers and compute soft sky gradient
-    if (this.dailySummary && this.dailySummary.sunrise_time && this.dailySummary.sunset_time) {
-      const sunriseDt = new Date(this.dailySummary.sunrise_time);
-      const sunsetDt = new Date(this.dailySummary.sunset_time);
-
-      const firstDt = new Date(this.timeseries[0].timestamp);
-      const lastDt = new Date(this.timeseries[this.timeseries.length - 1].timestamp);
-      const totalSpan = lastDt.getTime() - firstDt.getTime();
-
-      if (totalSpan > 0 && this.skyTrack) {
-        const sunrisePct = Math.max(0, Math.min(100, ((sunriseDt.getTime() - firstDt.getTime()) / totalSpan) * 100));
-        const sunsetPct = Math.max(0, Math.min(100, ((sunsetDt.getTime() - firstDt.getTime()) / totalSpan) * 100));
-        
-        const dawnStart = Math.max(0, (sunrisePct - 7)).toFixed(1);
-        const dawnPeak = sunrisePct.toFixed(1);
-        const morningSky = Math.min(100, (sunrisePct + 6)).toFixed(1);
-        const noonPct = ((sunrisePct + sunsetPct) / 2).toFixed(1);
-        const afternoonSky = Math.max(0, (sunsetPct - 6)).toFixed(1);
-        const duskPeak = sunsetPct.toFixed(1);
-        const duskEnd = Math.min(100, (sunsetPct + 7)).toFixed(1);
-
-        this.skyTrack.style.background = `linear-gradient(to right,
-          #cbd5e1 0%,
-          #cbd5e1 ${dawnStart}%,
-          #f59e0b ${dawnPeak}%,
-          #fb923c ${morningSky}%,
-          #ea580c ${noonPct}%,
-          #fb923c ${afternoonSky}%,
-          #f59e0b ${duskPeak}%,
-          #cbd5e1 ${duskEnd}%,
-          #cbd5e1 100%
-        )`;
-      }
-    }
+    this._updateTrackGradient();
 
     // Default to solar noon or middle daylight step
     const daylightIndices = this.timeseries
@@ -218,9 +370,13 @@ export class TimeScrubber {
     }
   }
 
-  updateTimeseriesInPlace(timeseries, dailySummary) {
+  updateTimeseriesInPlace(timeseries, dailySummary, clearSkyTimeseries = null) {
     this.timeseries = timeseries || [];
+    if (clearSkyTimeseries !== undefined) {
+      this.clearSkyTimeseries = clearSkyTimeseries;
+    }
     this.dailySummary = dailySummary || null;
+    this._updateTrackGradient();
     if (this.timeseries.length > 0) {
       this.currentIndex = Math.min(this.currentIndex, this.timeseries.length - 1);
       this.slider.max = this.timeseries.length - 1;

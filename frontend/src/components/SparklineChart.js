@@ -29,24 +29,14 @@ export class SparklineChart {
     this.element.style.display = 'flex';
     this.element.style.flexDirection = 'column';
     this.element.style.gap = '4px';
-    this.element.style.padding = '0 0 8px 0';
-    this.element.style.marginBottom = '6px';
-    this.element.style.borderBottom = '1px solid rgba(15, 23, 42, 0.08)';
+    this.element.style.padding = '0';
+    this.element.style.marginBottom = '0';
+    this.element.style.borderBottom = 'none';
 
     this.element.innerHTML = `
-      <!-- Collapsible Card Header -->
-      <div class="power-curve-header" style="display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none;">
-        <span style="font-weight: 700; font-size: 0.74rem; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--accent-solar); flex-shrink: 0;">
-            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
-          </svg>
-          <span style="text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-muted); font-size: 0.70rem;">24-Hour Power Curve</span>
-        </span>
-        <button class="curve-collapse-btn" title="Toggle 24-Hour Power Curve" style="background: rgba(15, 23, 42, 0.06); border: 1px solid var(--border-card); border-radius: 4px; color: var(--text-primary); cursor: pointer; display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; padding: 0;">
-          <svg class="curve-chevron-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="transition: transform 0.2s ease;">
-            <polyline points="18 15 12 9 6 15"></polyline>
-          </svg>
-        </button>
+      <!-- Header hidden: power curve now expands directly from scrubber on hover/drag or double-click pin -->
+      <div class="power-curve-header" style="display: none;">
+        <button class="curve-collapse-btn" title="Toggle 24-Hour Power Curve"><svg class="curve-chevron-icon"></svg></button>
       </div>
 
       <!-- Collapsible Card Body -->
