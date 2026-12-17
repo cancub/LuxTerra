@@ -879,12 +879,19 @@ body, html {
   align-items: center;
   gap: 5px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0 10px;
   font-size: 0.74rem;
   font-weight: 600;
   font-family: var(--font-mono);
+  background: rgba(15, 23, 42, 0.04);
+  border: 1px solid var(--border-card);
+  color: var(--text-primary);
   white-space: nowrap;
   flex-shrink: 0;
+}
+
+.scrubber-date-btn:hover {
+  background: rgba(15, 23, 42, 0.08);
 }
 
 .scrubber-date-btn.active {
@@ -4503,7 +4510,7 @@ body.wizard-active .wand-preview-bar {
   overflow: hidden;
   pointer-events: none;
   margin-bottom: 0;
-  z-index: 1;
+  z-index: 2;
   transition:
     max-height 0.28s cubic-bezier(0.22, 1, 0.36, 1),
     opacity 0.20s ease,
@@ -4517,10 +4524,11 @@ body.wizard-active .wand-preview-bar {
 }
 
 .scrubber-power-curve-drawer.is-expanded {
-  max-height: 84px;
+  max-height: 88px;
   opacity: 1;
   pointer-events: auto;
-  /* Overlap 5px so SVG y=height merges cleanly into the top of the 8px scrubber track with zero subpixel seam */
+  overflow: visible;
+  /* Overlap 5px so SVG y=height paints cleanly over the top of the 8px scrubber track with zero seam */
   margin-bottom: -5px;
 }
 
@@ -4536,22 +4544,24 @@ body.wizard-active .wand-preview-bar {
 
 .scrubber-pin-badge {
   position: absolute;
-  top: 4px;
-  right: 6px;
+  top: 2px;
+  right: 2px;
   z-index: 4;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  border: 1px solid rgba(234, 88, 12, 0.35);
-  background: rgba(255, 247, 237, 0.92);
+  border: 1px solid rgba(234, 88, 12, 0.32);
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(8px);
   color: var(--accent-sun, #ea580c);
   font-size: 0.66rem;
   font-weight: 700;
   font-family: inherit;
   cursor: pointer;
-  transition: background 0.15s ease;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .scrubber-pin-badge:hover {

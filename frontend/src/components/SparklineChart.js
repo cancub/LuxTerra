@@ -94,10 +94,10 @@ export class SparklineChart {
                 <stop offset="50%" stop-color="#ea580c" stop-opacity="1" />
                 <stop offset="100%" stop-color="#cbd5e1" stop-opacity="0" />
               </linearGradient>
-              <linearGradient id="powerLineGradient" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#ea580c" stop-opacity="0" />
-                <stop offset="50%" stop-color="#ea580c" stop-opacity="1" />
-                <stop offset="100%" stop-color="#ea580c" stop-opacity="0" />
+              <linearGradient id="curveGlassSheen" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.24" />
+                <stop offset="65%" stop-color="#ffffff" stop-opacity="0.06" />
+                <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
               </linearGradient>
               <linearGradient id="canopyLossGradient" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stop-color="#10b981" stop-opacity="0.34" />
@@ -117,9 +117,10 @@ export class SparklineChart {
             <polygon class="canopy-loss-area" points="" fill="url(#canopyLossGradient)" style="display: none;" />
             <path class="canopy-shell-line" d="" fill="none" stroke="#059669" stroke-width="1.4" stroke-dasharray="3,2.5" stroke-opacity="0.90" style="display: none;" />
 
-            <!-- Layer 1: Actual Power (bottom layer, seamless 100%-opaque horizontal scrubber gradient) -->
+            <!-- Layer 1: Actual Power (bottom layer, seamless horizontal scrubber gradient + subtle glass sheen) -->
             <polygon class="chart-area" points="" fill="url(#powerGradient)" />
-            <polyline class="chart-line" points="" fill="none" stroke="url(#powerLineGradient)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+            <polygon class="chart-area-sheen" points="" fill="url(#curveGlassSheen)" />
+            <path class="chart-line" d="" fill="none" stroke="#ea580c" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="display: none;" />
 
             <!-- Layer 4: 100% Sunny Clear-Sky Ceiling (dotted shell when cloud cover > 0%) -->
             <polyline class="clear-sky-line" points="" fill="none" stroke="#0284c7" stroke-width="1.4" stroke-dasharray="2,3" stroke-opacity="0.78" style="display: none;" />
@@ -147,8 +148,8 @@ export class SparklineChart {
 
     this.svg = this.element.querySelector('.sparkline-svg');
     this.powerGradientEl = this.element.querySelector('#powerGradient');
-    this.powerLineGradientEl = this.element.querySelector('#powerLineGradient');
     this.area = this.element.querySelector('.chart-area');
+    this.areaSheen = this.element.querySelector('.chart-area-sheen');
     this.line = this.element.querySelector('.chart-line');
     this.clearSkyLine = this.element.querySelector('.clear-sky-line');
     this.canopyLossArea = this.element.querySelector('.canopy-loss-area');
@@ -194,7 +195,6 @@ export class SparklineChart {
 
     const stopsCount = Math.max(2, Math.min(64, n));
     const fillStops = [];
-    const lineStops = [];
     for (let k = 0; k < stopsCount; k++) {
       const frac = stopsCount > 1 ? k / (stopsCount - 1) : 0;
       const idx = Math.min(n - 1, Math.round(frac * (n - 1)));
@@ -203,20 +203,13 @@ export class SparklineChart {
 
       if (!item || item.is_daylight === false) {
         fillStops.push(`<stop offset="${pct}%" stop-color="#cbd5e1" stop-opacity="0" />`);
-        lineStops.push(`<stop offset="${pct}%" stop-color="#cbd5e1" stop-opacity="0" />`);
       } else {
         const ratio = maxUnimpededKw > 1e-6 ? Math.max(0, Math.min(1, powers[idx] / maxUnimpededKw)) : 0;
         const col = interpolatePowerColor(ratio);
-        // Full opacity matches the opaque scrubber track below with zero visible seam
         fillStops.push(`<stop offset="${pct}%" stop-color="${col}" stop-opacity="1" />`);
-        const lineOp = powers[idx] > LOSS_EPSILON_KW ? '0.95' : '0';
-        lineStops.push(`<stop offset="${pct}%" stop-color="#ea580c" stop-opacity="${lineOp}" />`);
       }
     }
     this.powerGradientEl.innerHTML = fillStops.join('');
-    if (this.powerLineGradientEl && typeof this.powerLineGradientEl.innerHTML !== 'undefined') {
-      this.powerLineGradientEl.innerHTML = lineStops.join('');
-    }
   }
 
   setData(timeseries, scaleFactor = 1.0, clearSkyTimeseries = null) {
@@ -228,8 +221,11 @@ export class SparklineChart {
     this.currentScaleFactor = scaleFactor;
 
     if (this.timeseries.length === 0) {
+      this.line.setAttribute('d', '');
       this.line.setAttribute('points', '');
+      this.line.style.display = 'none';
       this.area.setAttribute('points', '');
+      if (this.areaSheen) this.areaSheen.setAttribute('points', '');
       if (this.clearSkyLine) this.clearSkyLine.style.display = 'none';
       if (this.potentialLine) {
         this.potentialLine.setAttribute('d', '');
@@ -287,6 +283,7 @@ export class SparklineChart {
     const canopyTopCoords = [];
     const potentialCoords = [];
     const clearSkyCoords = this.clearSkyTimeseries ? [] : null;
+    const actualActiveMask = [];
     const canopyActiveMask = [];
     const geologyActiveMask = [];
 
@@ -295,6 +292,7 @@ export class SparklineChart {
 
       const yActual = baseY - (powers[i] / this.maxPowerKw) * usableH;
       actualCoords.push([x, yActual]);
+      actualActiveMask.push(powers[i] > LOSS_EPSILON_KW);
 
       const yCanopy = baseY - (canopyTopKws[i] / this.maxPowerKw) * usableH;
       canopyTopCoords.push([x, yCanopy]);
@@ -315,9 +313,16 @@ export class SparklineChart {
     const canopyTopStr = toPtsStr(canopyTopCoords);
     const potentialStr = toPtsStr(potentialCoords);
 
-    // Layer 1: Actual Power filled area + solid top stroke
+    // Layer 1: Actual Power filled area + masked solid top stroke (omits flat zero/night line)
+    const actualPath = buildMaskedShellPath(actualCoords, actualActiveMask);
+    this.line.setAttribute('d', actualPath);
     this.line.setAttribute('points', actualLineStr);
-    this.area.setAttribute('points', `0,${baseY} ${actualLineStr} ${this.width},${baseY}`);
+    this.line.style.display = actualPath ? 'block' : 'none';
+    const areaPts = `0,${baseY} ${actualLineStr} ${this.width},${baseY}`;
+    this.area.setAttribute('points', areaPts);
+    if (this.areaSheen) {
+      this.areaSheen.setAttribute('points', areaPts);
+    }
 
     // Layer 2: Shade from Canopy (fill + dashed top shell only where canopy loss > 0)
     if (this.canopyLossArea) {
