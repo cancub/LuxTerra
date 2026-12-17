@@ -65,6 +65,7 @@ function createMockContainer() {
 test('NewProfileWizard Step 3 hub navigates across selection sub-screens and filters items by type', () => {
   const container = createMockContainer();
   const visibleTypes = [];
+  const hoveredTypes = [];
   const overlayHistory = [];
   const overrides = [
     { id: 'geo1', type: 'to_geology', label: 'Geology', thumbnail: null, areaM2: 120 },
@@ -78,6 +79,7 @@ test('NewProfileWizard Step 3 hub navigates across selection sub-screens and fil
     boxDrawer: {
       isDrawingActive: false,
       setVisibleOverrideType: (t) => visibleTypes.push(t),
+      setHoveredSelectionType: (t) => hoveredTypes.push(t),
       setHoveredOverrideId: () => {}
     },
     onSetOverlays: (ov) => overlayHistory.push(ov),
@@ -105,6 +107,16 @@ test('NewProfileWizard Step 3 hub navigates across selection sub-screens and fil
   assert.match(container.innerHTML, /data-open-subview="already_cleared"/);
   assert.match(container.innerHTML, /data-open-subview="remove_canopy"/);
   assert.match(container.innerHTML, /data-open-subview="panels"/);
+
+  // Hovering a hub button highlights all locations of that type on the map
+  container._trigger('open:remove_canopy:mouseenter');
+  assert.equal(hoveredTypes[hoveredTypes.length - 1], 'remove_canopy');
+  container._trigger('open:remove_canopy:mouseleave');
+  assert.equal(hoveredTypes[hoveredTypes.length - 1], null);
+  container._trigger('open:panels:mouseenter');
+  assert.equal(hoveredTypes[hoveredTypes.length - 1], 'panels');
+  container._trigger('open:panels:mouseleave');
+  assert.equal(hoveredTypes[hoveredTypes.length - 1], null);
 
   // Drill into Clear Canopy
   container._trigger('open:remove_canopy:click');

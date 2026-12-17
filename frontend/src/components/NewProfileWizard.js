@@ -122,6 +122,7 @@ export class NewProfileWizard {
     this.onCloseWandAdjuster();
     this.boxDrawer?.setVisibleOverrideType?.(null);
     this.boxDrawer?.setHoveredOverrideId?.(null);
+    this.boxDrawer?.setHoveredSelectionType?.(null);
     if (this.boxDrawer?.isDrawingActive) {
       this.boxDrawer.cancelDrawing({ preserveHistory: false });
     }
@@ -321,6 +322,7 @@ export class NewProfileWizard {
   _stopActiveSelectionTools() {
     this.onCloseWandAdjuster();
     this.boxDrawer?.setHoveredOverrideId?.(null);
+    this.boxDrawer?.setHoveredSelectionType?.(null);
     if (this.boxDrawer?.isDrawingActive) {
       this.boxDrawer.cancelDrawing({ preserveHistory: false });
     }
@@ -792,9 +794,18 @@ export class NewProfileWizard {
 
     // Step 3 Hub navigation buttons
     this.container.querySelectorAll('[data-open-subview]').forEach((btn) => {
+      const subView = btn.getAttribute('data-open-subview');
+      btn.addEventListener('mouseenter', () => {
+        if (subView) {
+          this.boxDrawer?.setHoveredSelectionType?.(subView);
+        }
+      });
+      btn.addEventListener('mouseleave', () => {
+        this.boxDrawer?.setHoveredSelectionType?.(null);
+      });
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const subView = btn.getAttribute('data-open-subview');
+        this.boxDrawer?.setHoveredSelectionType?.(null);
         if (subView) {
           this._openSelectionSubView(subView);
         }

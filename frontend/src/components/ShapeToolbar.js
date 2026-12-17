@@ -1125,9 +1125,18 @@ export class ShapeToolbar {
 
     // Mark Geology / Remove Canopy override buttons
     this.editHubButtons.forEach((btn) => {
+      const sub = btn.getAttribute('data-edit-subview');
+      btn.addEventListener('mouseenter', () => {
+        if (sub) {
+          this.boxDrawer?.setHoveredSelectionType?.(sub);
+        }
+      });
+      btn.addEventListener('mouseleave', () => {
+        this.boxDrawer?.setHoveredSelectionType?.(null);
+      });
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        const sub = btn.getAttribute('data-edit-subview');
+        this.boxDrawer?.setHoveredSelectionType?.(null);
         if (sub) {
           this.setEditSubView(sub);
         }
@@ -2309,6 +2318,7 @@ export class ShapeToolbar {
       }
       this._clearOverrideButtonStates();
       this.boxDrawer?.setHoveredOverrideId?.(null);
+      this.boxDrawer?.setHoveredSelectionType?.(null);
     }
 
     this.editSubView = next;

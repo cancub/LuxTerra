@@ -57,6 +57,7 @@ export class BoxDrawer {
     this.isEditingContext = false;
     this.overlapHighlightPolygons = [];
     this.visibleOverrideType = null;
+    this.hoveredSelectionType = null;
     this.onPanelPolygonCommitted = null;
 
     // Multi-point polygon drawing state
@@ -933,6 +934,14 @@ export class BoxDrawer {
     this.renderOverrideCircles();
   }
 
+  setHoveredSelectionType(type) {
+    const next = type || null;
+    if (this.hoveredSelectionType === next) return;
+    this.hoveredSelectionType = next;
+    this.renderOverrideCircles();
+    this.renderOverlapHighlight();
+  }
+
   setOverlapHighlightPolygons(rings) {
     this.overlapHighlightPolygons = Array.isArray(rings) ? rings.filter((r) => Array.isArray(r) && r.length >= 3) : [];
     this.renderOverlapHighlight();
@@ -941,7 +950,11 @@ export class BoxDrawer {
   renderOverlapHighlight() {
     const src = typeof this.map.getSource === 'function' ? this.map.getSource('draw-overlap-highlight-source') : null;
     if (!src) return;
-    const features = (this.overlapHighlightPolygons || []).map((ring, idx) => {
+    let rings = this.overlapHighlightPolygons || [];
+    if (rings.length === 0 && this.hoveredSelectionType === 'panels') {
+      rings = this._getActivePolygonsList();
+    }
+    const features = rings.map((ring, idx) => {
       const closed = ring.slice();
       const first = closed[0];
       const last = closed[closed.length - 1];
@@ -965,6 +978,7 @@ export class BoxDrawer {
       if (!ov) return false;
       if (this.hoveredOverrideId && ov.id === this.hoveredOverrideId) return true;
       if (this.visibleOverrideType && ov.type === this.visibleOverrideType) return true;
+      if (this.hoveredSelectionType && ov.type === this.hoveredSelectionType) return true;
       return false;
     });
     const features = visibleOverrides
