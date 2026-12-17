@@ -1250,6 +1250,10 @@ if (appContainer) {
     updateDateState(dateSelector.getDate());
     shapeToolbar?.refreshModificationState();
     triggerSimulation();
+  }, {
+    onOpenChange: (isOpen) => {
+      timeScrubber?.setHoverExpansionDisabled?.(isOpen);
+    }
   });
   dateSelector.attachTriggerButton(timeScrubber.getDateButton(), timeScrubber.element);
   dateSelector.setMobilePillButton(mobileDatePillBtn);

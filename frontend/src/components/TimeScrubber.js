@@ -107,6 +107,7 @@ export class TimeScrubber {
     this.isPowerCurveHovered = false;
     this.isPowerCurveDragging = false;
     this.isPowerCurvePinned = false;
+    this.isHoverExpansionDisabled = false;
     this._hoverLeaveTimer = null;
 
     this.render();
@@ -239,6 +240,7 @@ export class TimeScrubber {
         clearTimeout(this._hoverLeaveTimer);
         this._hoverLeaveTimer = null;
       }
+      if (this.isHoverExpansionDisabled) return;
       this.isPowerCurveHovered = true;
       this.syncPowerCurveDrawerState();
     });
@@ -294,8 +296,24 @@ export class TimeScrubber {
     this.syncPowerCurveDrawerState();
   }
 
+  setHoverExpansionDisabled(disabled) {
+    this.isHoverExpansionDisabled = Boolean(disabled);
+    if (this.isHoverExpansionDisabled) {
+      if (this._hoverLeaveTimer) {
+        clearTimeout(this._hoverLeaveTimer);
+        this._hoverLeaveTimer = null;
+      }
+      this.isPowerCurveHovered = false;
+    }
+    this.syncPowerCurveDrawerState();
+  }
+
   syncPowerCurveDrawerState() {
-    const expanded = Boolean(this.isPowerCurvePinned || this.isPowerCurveHovered || this.isPowerCurveDragging);
+    const expanded = Boolean(
+      this.isPowerCurvePinned ||
+      (!this.isHoverExpansionDisabled && this.isPowerCurveHovered) ||
+      this.isPowerCurveDragging
+    );
     if (this.powerCurveDrawer) {
       this.powerCurveDrawer.classList.toggle('is-expanded', expanded);
       this.powerCurveDrawer.classList.toggle('is-pinned', this.isPowerCurvePinned);

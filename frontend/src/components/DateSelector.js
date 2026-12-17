@@ -4,10 +4,11 @@
  */
 
 export class DateSelector {
-  constructor(container, initialDate = '2026-06-21', onDateChange = () => {}) {
+  constructor(container, initialDate = '2026-06-21', onDateChange = () => {}, options = {}) {
     this.container = container;
     this.currentDate = initialDate; // YYYY-MM-DD
     this.onDateChange = onDateChange;
+    this.onOpenChange = options.onOpenChange || (() => {});
 
     // View state for the calendar
     const [y, m] = initialDate.split('-').map(Number);
@@ -182,6 +183,7 @@ export class DateSelector {
     this.triggerBtn?.setAttribute('aria-expanded', 'true');
     this.mobilePillBtn?.classList.add('active');
     this._positionPopover();
+    this.onOpenChange(true);
 
     if (!this._outsideClickHandler && typeof document !== 'undefined') {
       this._outsideClickHandler = (e) => {
@@ -217,6 +219,7 @@ export class DateSelector {
     if (this.container && this.wrapper.parentElement !== this.container) {
       this.container.appendChild(this.wrapper);
     }
+    this.onOpenChange(false);
   }
 
   toggleMobilePopover() {
