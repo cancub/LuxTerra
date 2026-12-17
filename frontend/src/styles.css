@@ -4727,9 +4727,9 @@ body.wizard-active .wand-preview-bar {
 
 .scrubber-pin-badge {
   position: absolute;
-  top: 2px;
-  right: 2px;
-  z-index: 4;
+  top: 10px;
+  right: 16px;
+  z-index: 5;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -4759,7 +4759,7 @@ body.wizard-active .wand-preview-bar {
   visibility: visible;
   pointer-events: auto;
   transition:
-    opacity 0.25s ease,
+    opacity 0.32s ease 0.08s,
     visibility 0s linear 0s,
     background 0.15s ease,
     border-color 0.15s ease;

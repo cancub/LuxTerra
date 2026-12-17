@@ -128,14 +128,14 @@ export class TimeScrubber {
 
     this.element.innerHTML = `
       <span class="time-readout scrubber-time-readout" style="font-family: var(--font-mono); font-size: 1.05rem; font-weight: 700; color: var(--accent-sun);">12:00</span>
+      <button type="button" class="scrubber-pin-badge" title="Click to pin 24-hour power curve">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" stroke="none">
+          <path d="M16 3l5 5-3 3 1 5-2 2-4-4-5 5-1 1-1-1 5-5-4-4 2-2 5 1 3-3z"></path>
+        </svg>
+        <span>Pinned</span>
+      </button>
       <div class="scrubber-hover-zone">
         <div class="scrubber-power-curve-drawer" aria-hidden="true">
-          <button type="button" class="scrubber-pin-badge" title="Click to pin 24-hour power curve">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" stroke="none">
-              <path d="M16 3l5 5-3 3 1 5-2 2-4-4-5 5-1 1-1-1 5-5-4-4 2-2 5 1 3-3z"></path>
-            </svg>
-            <span>Pinned</span>
-          </button>
           <div class="scrubber-power-curve-mount" id="scrubber-power-curve-mount" style="width: 100%;"></div>
         </div>
 
@@ -240,7 +240,7 @@ export class TimeScrubber {
   _bindPowerCurveExpansionEvents() {
     if (!this.hoverZone || !this.slider) return;
 
-    this.hoverZone.addEventListener('mouseenter', () => {
+    const onHoverEnter = () => {
       if (this._hoverLeaveTimer) {
         clearTimeout(this._hoverLeaveTimer);
         this._hoverLeaveTimer = null;
@@ -248,16 +248,21 @@ export class TimeScrubber {
       if (this.isHoverExpansionDisabled || !this.canExpandPowerCurve()) return;
       this.isPowerCurveHovered = true;
       this.syncPowerCurveDrawerState();
-    });
+    };
 
-    this.hoverZone.addEventListener('mouseleave', () => {
+    const onHoverLeave = () => {
       if (this._hoverLeaveTimer) clearTimeout(this._hoverLeaveTimer);
       this._hoverLeaveTimer = setTimeout(() => {
         this._hoverLeaveTimer = null;
         this.isPowerCurveHovered = false;
         this.syncPowerCurveDrawerState();
       }, 150);
-    });
+    };
+
+    this.hoverZone.addEventListener('mouseenter', onHoverEnter);
+    this.hoverZone.addEventListener('mouseleave', onHoverLeave);
+    this.pinBadge?.addEventListener('mouseenter', onHoverEnter);
+    this.pinBadge?.addEventListener('mouseleave', onHoverLeave);
 
     const startDrag = () => {
       if (!this.canExpandPowerCurve()) return;
