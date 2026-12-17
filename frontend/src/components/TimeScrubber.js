@@ -240,7 +240,13 @@ export class TimeScrubber {
   _bindPowerCurveExpansionEvents() {
     if (!this.hoverZone || !this.slider) return;
 
+    this._lastTouchAt = 0;
+    this.isSliderHovered = false;
+
+    const isRecentTouch = () => (Date.now() - this._lastTouchAt) < 700;
+
     const onHoverEnter = () => {
+      if (isRecentTouch()) return;
       if (this._hoverLeaveTimer) {
         clearTimeout(this._hoverLeaveTimer);
         this._hoverLeaveTimer = null;
@@ -255,14 +261,37 @@ export class TimeScrubber {
       this._hoverLeaveTimer = setTimeout(() => {
         this._hoverLeaveTimer = null;
         this.isPowerCurveHovered = false;
+        this.isSliderHovered = false;
         this.syncPowerCurveDrawerState();
       }, 150);
+    };
+
+    const onSliderEnter = () => {
+      if (isRecentTouch()) return;
+      if (this._sliderLeaveTimer) {
+        clearTimeout(this._sliderLeaveTimer);
+        this._sliderLeaveTimer = null;
+      }
+      if (this.isHoverExpansionDisabled || !this.canExpandPowerCurve()) return;
+      this.isSliderHovered = true;
+      this.syncPowerCurveDrawerState();
+    };
+
+    const onSliderLeave = () => {
+      if (this._sliderLeaveTimer) clearTimeout(this._sliderLeaveTimer);
+      this._sliderLeaveTimer = setTimeout(() => {
+        this._sliderLeaveTimer = null;
+        this.isSliderHovered = false;
+        this.syncPowerCurveDrawerState();
+      }, 100);
     };
 
     this.hoverZone.addEventListener('mouseenter', onHoverEnter);
     this.hoverZone.addEventListener('mouseleave', onHoverLeave);
     this.pinBadge?.addEventListener('mouseenter', onHoverEnter);
     this.pinBadge?.addEventListener('mouseleave', onHoverLeave);
+    this.sliderContainer?.addEventListener('mouseenter', onSliderEnter);
+    this.sliderContainer?.addEventListener('mouseleave', onSliderLeave);
 
     const startDrag = () => {
       if (!this.canExpandPowerCurve()) return;
@@ -271,6 +300,22 @@ export class TimeScrubber {
     };
     const endDrag = () => {
       if (!this.isPowerCurveDragging) return;
+      this.isPowerCurveDragging = false;
+      try {
+        if (this.sliderContainer && !this.sliderContainer.matches(':hover')) {
+          this.isSliderHovered = false;
+        }
+        if (this.hoverZone && !this.hoverZone.matches(':hover')) {
+          this.isPowerCurveHovered = false;
+        }
+      } catch (_) {}
+      this.syncPowerCurveDrawerState();
+    };
+
+    const clearHoverStates = () => {
+      if (!this.isPowerCurveHovered && !this.isSliderHovered && !this.isPowerCurveDragging) return;
+      this.isPowerCurveHovered = false;
+      this.isSliderHovered = false;
       this.isPowerCurveDragging = false;
       this.syncPowerCurveDrawerState();
     };
@@ -284,9 +329,15 @@ export class TimeScrubber {
       window.addEventListener('pointercancel', endDrag);
       window.addEventListener('mouseup', endDrag);
       window.addEventListener('touchend', endDrag);
+      window.addEventListener('blur', clearHoverStates);
     }
-
-    this._lastTouchAt = 0;
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('pointerdown', (e) => {
+        if (this.element && !this.element.contains(e.target)) {
+          clearHoverStates();
+        }
+      });
+    }
 
     let touchStartX = null;
     let touchStartY = null;
@@ -386,6 +437,7 @@ export class TimeScrubber {
     this.isPowerCurveEnabled = Boolean(enabled);
     if (!this.isPowerCurveEnabled) {
       this.isPowerCurveHovered = false;
+      this.isSliderHovered = false;
       this.isPowerCurveDragging = false;
       this.isPowerCurvePinned = false;
     }
@@ -411,6 +463,7 @@ export class TimeScrubber {
         this._hoverLeaveTimer = null;
       }
       this.isPowerCurveHovered = false;
+      this.isSliderHovered = false;
     }
     this.syncPowerCurveDrawerState();
   }
@@ -433,8 +486,8 @@ export class TimeScrubber {
       this.powerCurveDrawer.setAttribute('aria-hidden', String(!expanded));
     }
     if (this.pinBadge) {
-      const isInteracting = (!this.isHoverExpansionDisabled && this.isPowerCurveHovered) || this.isPowerCurveDragging;
-      const showBadge = expanded && (this.isPowerCurvePinned || isInteracting);
+      const isInteractingWithSlider = (!this.isHoverExpansionDisabled && this.isSliderHovered) || this.isPowerCurveDragging;
+      const showBadge = expanded && (this.isPowerCurvePinned || isInteractingWithSlider);
       this.pinBadge.classList.toggle('is-visible', showBadge);
       this.pinBadge.classList.toggle('is-hint', !this.isPowerCurvePinned);
       const isTouch = this._isTouchDevice();
