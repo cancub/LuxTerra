@@ -120,8 +120,8 @@ if (appContainer) {
           </div>
         </div>
       </div>
-      <div class="energy-metrics-mount" id="energy-metrics-mount"></div>
       <div class="timeline-cluster" id="timeline-cluster">
+        <div class="energy-metrics-mount" id="energy-metrics-mount"></div>
         <div id="timeline-scrubber-mount" style="width: 100%; display: flex; justify-content: center;"></div>
       </div>
       <div id="date-selector-mount"></div>

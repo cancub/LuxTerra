@@ -560,6 +560,9 @@ body, html {
   flex-direction: column;
   width: 280px;
   flex-shrink: 0;
+  position: absolute;
+  right: calc(100% + 16px);
+  bottom: 0;
 }
 
 /* Shade Master Section & Expandable Contributions */
@@ -671,6 +674,7 @@ body, html {
 }
 
 .timeline-cluster {
+  position: relative;
   pointer-events: auto;
   display: flex;
   flex-direction: column;
@@ -688,6 +692,9 @@ body, html {
     gap: 8px;
   }
   .energy-metrics-mount {
+    position: static;
+    right: auto;
+    bottom: auto;
     width: 100%;
     max-width: 660px;
   }
