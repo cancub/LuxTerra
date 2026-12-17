@@ -266,23 +266,46 @@ export class TimeScrubber {
       }, 150);
     };
 
-    const onSliderEnter = () => {
+    const isPointerOverThumb = (e) => {
+      if (!this.sliderContainer || !this.slider || !Number.isFinite(e?.clientX)) return false;
+      const rect = this.sliderContainer.getBoundingClientRect();
+      if (!rect || rect.width <= 0) return false;
+      const min = Number(this.slider.min || 0);
+      const max = Number(this.slider.max || 1439);
+      const val = Number(this.slider.value || 0);
+      const frac = max > min ? Math.max(0, Math.min(1, (val - min) / (max - min))) : 0;
+      const thumbCenterX = rect.left + frac * rect.width;
+      return Math.abs(e.clientX - thumbCenterX) <= 16;
+    };
+
+    const onSliderMove = (e) => {
       if (isRecentTouch()) return;
       if (this._sliderLeaveTimer) {
         clearTimeout(this._sliderLeaveTimer);
         this._sliderLeaveTimer = null;
       }
-      if (this.isHoverExpansionDisabled || !this.canExpandPowerCurve()) return;
-      this.isSliderHovered = true;
-      this.syncPowerCurveDrawerState();
+      if (this.isHoverExpansionDisabled || !this.canExpandPowerCurve()) {
+        if (this.isSliderHovered) {
+          this.isSliderHovered = false;
+          this.syncPowerCurveDrawerState();
+        }
+        return;
+      }
+      const nextHovered = isPointerOverThumb(e);
+      if (nextHovered !== this.isSliderHovered) {
+        this.isSliderHovered = nextHovered;
+        this.syncPowerCurveDrawerState();
+      }
     };
 
     const onSliderLeave = () => {
       if (this._sliderLeaveTimer) clearTimeout(this._sliderLeaveTimer);
       this._sliderLeaveTimer = setTimeout(() => {
         this._sliderLeaveTimer = null;
-        this.isSliderHovered = false;
-        this.syncPowerCurveDrawerState();
+        if (this.isSliderHovered) {
+          this.isSliderHovered = false;
+          this.syncPowerCurveDrawerState();
+        }
       }, 100);
     };
 
@@ -290,7 +313,8 @@ export class TimeScrubber {
     this.hoverZone.addEventListener('mouseleave', onHoverLeave);
     this.pinBadge?.addEventListener('mouseenter', onHoverEnter);
     this.pinBadge?.addEventListener('mouseleave', onHoverLeave);
-    this.sliderContainer?.addEventListener('mouseenter', onSliderEnter);
+    this.sliderContainer?.addEventListener('mouseenter', onSliderMove);
+    this.sliderContainer?.addEventListener('mousemove', onSliderMove);
     this.sliderContainer?.addEventListener('mouseleave', onSliderLeave);
 
     const startDrag = () => {
