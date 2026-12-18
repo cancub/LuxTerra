@@ -244,3 +244,59 @@ export async function analyzeRoof(polygon, options = {}) {
   };
   return postJsonWithTimeout('/api/elevation/analyze-roof', payload, options.signal || null, 15000, 'Roof analysis failed');
 }
+
+/**
+ * Merge local device profiles/state into the backend session linked to the user's email.
+ */
+export async function mergeEmailSession(payload) {
+  const res = await fetch('/api/profiles/merge', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
+ * Save or update a single profile in the user's email-linked backend session.
+ */
+export async function upsertEmailProfile(profile) {
+  if (!profile?.id) return null;
+  const res = await fetch(`/api/profiles/${encodeURIComponent(profile.id)}`, {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(profile),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
+ * Delete a profile from the user's email-linked backend session.
+ */
+export async function deleteEmailProfile(profileId) {
+  if (!profileId) return null;
+  const res = await fetch(`/api/profiles/${encodeURIComponent(profileId)}`, {
+    method: 'DELETE',
+    credentials: 'same-origin',
+  });
+  if (!res.ok && res.status !== 404) throw new Error(`HTTP ${res.status}`);
+  return res.ok ? res.json() : null;
+}
+
+/**
+ * Persist active profile ID and/or app state in the user's email-linked backend session.
+ */
+export async function updateEmailSessionState(payload) {
+  const res = await fetch('/api/profiles/state', {
+    method: 'PUT',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload || {}),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}

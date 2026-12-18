@@ -21,7 +21,14 @@ import { captureShapeThumbnail, lookupShapeLocation } from '../utils/shapePrevie
 import { NewProfileWizard } from './NewProfileWizard.js';
 import { BuildingBuilderModal } from './BuildingBuilderModal.js';
 import { formatBuildingSummary, computeBuildingMetrics } from '../utils/buildingGeometry.js';
-import { selectCanopyObject, analyzeRoof } from '../services/api.js';
+import {
+  selectCanopyObject,
+  analyzeRoof,
+  mergeEmailSession,
+  upsertEmailProfile,
+  deleteEmailProfile,
+  updateEmailSessionState,
+} from '../services/api.js';
 import { logTelemetryEvent, recordClientAction } from '../utils/telemetry.js';
 import {
   findOverlappingOverrideGroup,
@@ -289,6 +296,8 @@ export class ShapeToolbar {
     this.showToast = showToast || console.log;
 
     this.savedViews = this.loadSavedViews();
+    this.sessionEmail = null;
+    this._hasSyncedEmailSession = false;
     this.activeViewId = null;
     this.loadedShapeSnapshot = null;
     this.loadedViewSnapshot = null;
@@ -326,6 +335,44 @@ export class ShapeToolbar {
       // Ignore storage errors
     }
     this.syncShapeNameInput();
+    if (this._hasSyncedEmailSession) {
+      void updateEmailSessionState({ active_view_id: this.activeViewId }).catch(() => {});
+    }
+  }
+
+  async syncEmailSession(appState = null) {
+    try {
+      const res = await mergeEmailSession({
+        profiles: Array.isArray(this.savedViews) ? this.savedViews : [],
+        active_view_id: this.activeViewId || null,
+        app_state: appState || null,
+      });
+      this._hasSyncedEmailSession = true;
+      if (res?.email) {
+        this.sessionEmail = res.email;
+        const sheetTitle = this.element?.querySelector('.mobile-sheet-title');
+        if (sheetTitle && res.email !== 'local@localhost') {
+          sheetTitle.textContent = `Profiles · ${res.email}`;
+        }
+      }
+      if (Array.isArray(res?.profiles)) {
+        this.savedViews = res.profiles;
+        this.saveToStorage(this.savedViews);
+        this.renderSavedList();
+      }
+      if (res?.active_view_id && !this.hasActiveShape && !this.isBlankEditSession) {
+        const target = this.savedViews.find((v) => v.id === res.active_view_id);
+        if (target) {
+          this.loadView(target);
+        }
+      } else {
+        this.syncShapeNameInput();
+      }
+      return res;
+    } catch (err) {
+      console.warn('Email session sync skipped:', err);
+      return null;
+    }
   }
 
   restoreActiveViewContext() {
@@ -1820,11 +1867,13 @@ export class ShapeToolbar {
       trenchWaypoints: Array.isArray(siteExtras.trenchWaypoints) ? siteExtras.trenchWaypoints : [],
       frontEdgeIndex: siteExtras.frontEdgeIndex ?? null,
       date,
-      createdAt: new Date().toISOString()
+      createdAt: Date.now(),
+      updatedAt: Date.now()
     };
 
     this.savedViews.unshift(newView);
     this.saveToStorage(this.savedViews);
+    void upsertEmailProfile(newView).catch(() => {});
     recordClientAction('shape_save', { mode: 'new' });
     this.setActiveViewId(newView.id);
     this.loadedShapeSnapshot = this.getCurrentShapeSnapshot();
@@ -1871,10 +1920,12 @@ export class ShapeToolbar {
         : (this.savedViews[idx].trenchWaypoints || []),
       frontEdgeIndex: siteExtras.frontEdgeIndex !== undefined
         ? siteExtras.frontEdgeIndex
-        : (this.savedViews[idx].frontEdgeIndex ?? null)
+        : (this.savedViews[idx].frontEdgeIndex ?? null),
+      updatedAt: Date.now()
     };
 
     this.saveToStorage(this.savedViews);
+    void upsertEmailProfile(this.savedViews[idx]).catch(() => {});
     recordClientAction('shape_save', { mode: 'update' });
     this.loadedShapeSnapshot = this.getCurrentShapeSnapshot();
     this.loadedOverridesSnapshot = this.cloneOverrides(this.currentOverrides);
@@ -1902,10 +1953,12 @@ export class ShapeToolbar {
       zoom: camera.zoom,
       pitch: camera.pitch,
       bearing: camera.bearing,
-      date
+      date,
+      updatedAt: Date.now()
     };
 
     this.saveToStorage(this.savedViews);
+    void upsertEmailProfile(this.savedViews[idx]).catch(() => {});
     recordClientAction('shape_save', { mode: 'update' });
     this.loadedViewSnapshot = camera;
     this.loadedDateSnapshot = date || null;
@@ -1921,10 +1974,12 @@ export class ShapeToolbar {
     const date = this.dateSelector ? this.dateSelector.getDate() : this.savedViews[idx].date;
     this.savedViews[idx] = {
       ...this.savedViews[idx],
-      date
+      date,
+      updatedAt: Date.now()
     };
 
     this.saveToStorage(this.savedViews);
+    void upsertEmailProfile(this.savedViews[idx]).catch(() => {});
     recordClientAction('shape_save', { mode: 'update' });
     this.loadedDateSnapshot = date || null;
     this.renderSavedList();
@@ -2001,8 +2056,12 @@ export class ShapeToolbar {
       changed = true;
     }
     if (changed) {
+      this.savedViews[idx].updatedAt = Date.now();
       this.saveToStorage(this.savedViews);
       this.renderSavedList();
+      if (this._hasSyncedEmailSession) {
+        void upsertEmailProfile(this.savedViews[idx]).catch(() => {});
+      }
     }
   }
 
@@ -3226,6 +3285,7 @@ export class ShapeToolbar {
       this.refreshModificationState();
     }
     this.saveToStorage(this.savedViews);
+    void deleteEmailProfile(id).catch(() => {});
     this.renderSavedList();
     if (deleted) {
       this.showToast(`Removed saved shape "${deleted.name}"`, 'info');

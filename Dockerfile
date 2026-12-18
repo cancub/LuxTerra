@@ -27,7 +27,7 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY backend/app/ ./backend/app/
 COPY scripts/ ./scripts/
-RUN mkdir -p data/dtm data/dsm
+RUN mkdir -p data/dtm data/dsm data/profiles
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
 EXPOSE 8000

@@ -50,6 +50,7 @@ data/dsm/*.TIF
 data/dsm/*.tiff
 data/dsm/*.TIFF
 data/dsm/tmp/
+data/profiles/
 *.vrt
 
 # Local cluster & deployment overrides

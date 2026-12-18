@@ -1,0 +1,112 @@
+"""
+FastAPI router for email-linked user sessions and saved site profiles.
+"""
+
+from typing import Any, Dict, List, Optional
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from ..services.profile_store import ProfileStore, get_profile_store
+
+
+router = APIRouter(prefix="/api/profiles", tags=["Profiles"])
+
+
+def get_request_email(request: Request) -> str:
+    """
+    Resolve the authenticated user's email from Traefik / oauth2-proxy headers,
+    falling back to 'local@localhost' for local unauthenticated development.
+    """
+    for header in ("X-Auth-Request-Email", "X-Forwarded-Email", "X-Auth-Request-User"):
+        val = request.headers.get(header)
+        if val and val.strip():
+            return val.strip().lower()
+    return "local@localhost"
+
+
+class SessionMergeRequest(BaseModel):
+    profiles: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+    active_view_id: Optional[str] = None
+    app_state: Optional[Dict[str, Any]] = None
+
+
+class SessionStateUpdateRequest(BaseModel):
+    active_view_id: Optional[str] = None
+    app_state: Optional[Dict[str, Any]] = None
+
+
+class SessionResponse(BaseModel):
+    email: str
+    profiles: List[Dict[str, Any]] = Field(default_factory=list)
+    active_view_id: Optional[str] = None
+    app_state: Optional[Dict[str, Any]] = None
+
+
+@router.get("", response_model=SessionResponse, summary="Get Email-Linked Session & Profiles")
+def get_profiles_session(
+    request: Request,
+    store: ProfileStore = Depends(get_profile_store),
+) -> SessionResponse:
+    email = get_request_email(request)
+    return SessionResponse(**store.get_session(email))
+
+
+@router.post("/merge", response_model=SessionResponse, summary="Merge Device Session into Email Session")
+def merge_profiles_session(
+    payload: SessionMergeRequest,
+    request: Request,
+    store: ProfileStore = Depends(get_profile_store),
+) -> SessionResponse:
+    email = get_request_email(request)
+    merged = store.merge_session(
+        email=email,
+        incoming_profiles=payload.profiles,
+        incoming_active_view_id=payload.active_view_id,
+        incoming_app_state=payload.app_state,
+    )
+    return SessionResponse(**merged)
+
+
+@router.put("/state", response_model=SessionResponse, summary="Update Active Profile & App State")
+def update_session_state(
+    payload: SessionStateUpdateRequest,
+    request: Request,
+    store: ProfileStore = Depends(get_profile_store),
+) -> SessionResponse:
+    email = get_request_email(request)
+    fields_set = payload.model_fields_set
+    updated = store.update_state(
+        email=email,
+        active_view_id=payload.active_view_id,
+        has_active_view_id="active_view_id" in fields_set,
+        app_state=payload.app_state,
+        has_app_state="app_state" in fields_set,
+    )
+    return SessionResponse(**updated)
+
+
+@router.put("/{profile_id}", summary="Upsert Saved Site Profile")
+def upsert_profile(
+    profile_id: str,
+    profile: Dict[str, Any],
+    request: Request,
+    store: ProfileStore = Depends(get_profile_store),
+) -> Dict[str, Any]:
+    email = get_request_email(request)
+    clean = dict(profile)
+    clean["id"] = profile_id
+    saved = store.upsert_profile(email, clean)
+    return {"email": email, "profile": saved}
+
+
+@router.delete("/{profile_id}", summary="Delete Saved Site Profile")
+def delete_profile(
+    profile_id: str,
+    request: Request,
+    store: ProfileStore = Depends(get_profile_store),
+) -> Dict[str, Any]:
+    email = get_request_email(request)
+    deleted = store.delete_profile(email, profile_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Profile not found.")
+    return {"email": email, "deleted": True, "id": profile_id}

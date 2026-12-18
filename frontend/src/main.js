@@ -169,6 +169,9 @@ if (appContainer) {
   const dateSelectorMount = document.getElementById('date-selector-mount');
   const timelineScrubberMount = document.getElementById('timeline-scrubber-mount');
   const energyMetricsMount = document.getElementById('energy-metrics-mount');
+  // Link & merge device profiles with the user's email-backed session
+  void shapeToolbar.syncEmailSession(savedState);
+
   const costEstimatorBtn = document.getElementById('cost-estimator-btn');
   const settingsCogBtn = document.getElementById('settings-cog-btn');
   let costEstimatorPanel = null;

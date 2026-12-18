@@ -16,6 +16,7 @@ from .routers.simulate import router as simulate_router
 from .routers.elevation import router as elevation_router
 from .routers.telemetry import router as telemetry_router
 from .routers.site import router as site_router, close_site_http_client
+from .routers.profiles import router as profiles_router
 from .telemetry import init_telemetry, shutdown_telemetry
 
 cfg = get_config()
@@ -50,6 +51,7 @@ app.include_router(simulate_router)
 app.include_router(elevation_router)
 app.include_router(telemetry_router)
 app.include_router(site_router)
+app.include_router(profiles_router)
 
 
 @lru_cache(maxsize=1)
