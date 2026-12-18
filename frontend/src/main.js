@@ -1082,7 +1082,12 @@ if (appContainer) {
       effectiveData.daily_summary,
       rawSimulationData?.timeseries || null
     );
-    playbackEngine.setSimulationContext(effectiveData.timeseries.length, effectiveData.metadata.time_step_minutes);
+    playbackEngine.setSimulationContext(
+      effectiveData.timeseries.length,
+      effectiveData.metadata.time_step_minutes,
+      timeScrubber.windowStartIdx,
+      timeScrubber.windowEndIdx
+    );
     lastSimulationKey = simKey;
   }
 

@@ -14,7 +14,52 @@ const TORONTO_TIME_FMT = new Intl.DateTimeFormat('fr-CA', {
   hour12: false
 });
 
+const TORONTO_TICK_FMT = new Intl.DateTimeFormat('en-CA', {
+  timeZone: DEFAULT_TIMEZONE,
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false
+});
+
 const NIGHT_COLOR = '#cbd5e1';
+
+/**
+ * Computes the [startIdx, endIdx] slice of a timeseries covering sunup to sundown
+ * plus a dawn/dusk ambient twilight margin on each side.
+ * @param {Array} timeseries
+ * @param {number} twilightPadMinutes
+ * @returns {{ startIdx: number, endIdx: number }}
+ */
+export function computeDaylightWindow(timeseries, twilightPadMinutes = 30) {
+  if (!Array.isArray(timeseries) || timeseries.length === 0) {
+    return { startIdx: 0, endIdx: 0 };
+  }
+  const n = timeseries.length;
+  let firstDayIdx = -1;
+  let lastDayIdx = -1;
+  for (let i = 0; i < n; i++) {
+    if (timeseries[i]?.is_daylight) {
+      if (firstDayIdx === -1) firstDayIdx = i;
+      lastDayIdx = i;
+    }
+  }
+  if (firstDayIdx === -1) {
+    return { startIdx: 0, endIdx: n - 1 };
+  }
+
+  let stepMinutes = 15;
+  if (n >= 2 && timeseries[0]?.timestamp && timeseries[1]?.timestamp) {
+    const dtMin = (new Date(timeseries[1].timestamp) - new Date(timeseries[0].timestamp)) / 60000;
+    if (Number.isFinite(dtMin) && dtMin > 0) {
+      stepMinutes = dtMin;
+    }
+  }
+  const padSteps = Math.max(1, Math.round(twilightPadMinutes / stepMinutes));
+  return {
+    startIdx: Math.max(0, firstDayIdx - padSteps),
+    endIdx: Math.min(n - 1, lastDayIdx + padSteps)
+  };
+}
 
 /**
  * Interpolates a daylight scrubber color from white (0 = fully blocked / zero output)
@@ -45,7 +90,7 @@ export function interpolatePowerColor(ratio) {
  * daylight regions are shaded from white (blocked/cloudy) to dark orange (unimpeded sunny)
  * relative to the day's peak unimpeded clear-sky incident potential.
  */
-export function computePowerTrackGradient(timeseries, clearSkyTimeseries = null, sampleCount = 64) {
+export function computePowerTrackGradient(timeseries, clearSkyTimeseries = null, sampleCount = 64, startIdx = null, endIdx = null) {
   if (!Array.isArray(timeseries) || timeseries.length === 0) {
     return `linear-gradient(to right, ${NIGHT_COLOR} 0%, ${NIGHT_COLOR} 100%)`;
   }
@@ -69,12 +114,16 @@ export function computePowerTrackGradient(timeseries, clearSkyTimeseries = null,
   }
 
   const n = timeseries.length;
-  const stopsCount = Math.max(2, Math.min(sampleCount, n));
+  const win = (startIdx === null || endIdx === null)
+    ? computeDaylightWindow(timeseries)
+    : { startIdx: Math.max(0, startIdx), endIdx: Math.min(n - 1, endIdx) };
+  const span = Math.max(0, win.endIdx - win.startIdx);
+  const stopsCount = Math.max(2, Math.min(sampleCount, span + 1));
   const stops = [];
 
   for (let k = 0; k < stopsCount; k++) {
     const frac = stopsCount > 1 ? k / (stopsCount - 1) : 0;
-    const idx = Math.min(n - 1, Math.round(frac * (n - 1)));
+    const idx = Math.min(win.endIdx, Math.round(win.startIdx + frac * span));
     const item = timeseries[idx];
     const pct = (frac * 100).toFixed(1);
 
@@ -103,6 +152,8 @@ export class TimeScrubber {
     this.clearSkyTimeseries = null;
     this.dailySummary = null;
     this.currentIndex = 0;
+    this.windowStartIdx = 0;
+    this.windowEndIdx = 0;
 
     this.isPowerCurveHovered = false;
     this.isPowerCurveDragging = false;
@@ -203,6 +254,7 @@ export class TimeScrubber {
     this.slider = this.element.querySelector('.timeline-slider');
     this.thumbVisual = this.element.querySelector('.timeline-thumb-visual');
     this.skyTrack = this.element.querySelector('.sky-gradient-track');
+    this.ticksEl = this.element.querySelector('.timeline-ticks');
     this.powerBtn = this.element.querySelector('.scrubber-power-btn');
     this.powerLabel = this.element.querySelector('.scrubber-power-label');
     this.dateBtn = this.element.querySelector('.scrubber-date-btn');
@@ -221,8 +273,9 @@ export class TimeScrubber {
 
     this.slider.addEventListener('input', (e) => {
       const rawVal = Number(e.target.value);
-      const maxIdx = Math.max(0, (this.timeseries?.length || 1) - 1);
-      this.currentIndex = Math.max(0, Math.min(maxIdx, Math.round(rawVal)));
+      const minIdx = this.windowStartIdx;
+      const maxIdx = Math.max(minIdx, this.windowEndIdx);
+      this.currentIndex = Math.max(minIdx, Math.min(maxIdx, Math.round(rawVal)));
       this._updateThumbVisual(rawVal);
       this.updateDisplay();
       if (this.timeseries[this.currentIndex]) {
@@ -575,7 +628,32 @@ export class TimeScrubber {
 
   _updateTrackGradient() {
     if (!this.skyTrack) return;
-    this.skyTrack.style.background = computePowerTrackGradient(this.timeseries, this.clearSkyTimeseries);
+    this.skyTrack.style.background = computePowerTrackGradient(
+      this.timeseries,
+      this.clearSkyTimeseries,
+      64,
+      this.windowStartIdx,
+      this.windowEndIdx
+    );
+  }
+
+  _updateTimelineTicks() {
+    if (!this.ticksEl) return;
+    if (!Array.isArray(this.timeseries) || this.timeseries.length === 0) {
+      this.ticksEl.innerHTML = '<span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>';
+      return;
+    }
+    const startIdx = this.windowStartIdx;
+    const endIdx = Math.max(startIdx, this.windowEndIdx);
+    const span = endIdx - startIdx;
+    const tickCount = 5;
+    const labels = [];
+    for (let k = 0; k < tickCount; k++) {
+      const idx = Math.min(endIdx, Math.round(startIdx + (k / (tickCount - 1)) * span));
+      const ts = this.timeseries[idx]?.timestamp;
+      labels.push(ts ? `<span>${TORONTO_TICK_FMT.format(new Date(ts))}</span>` : '<span>--:--</span>');
+    }
+    this.ticksEl.innerHTML = labels.join('');
   }
 
   setTimeseries(timeseries, dailySummary, clearSkyTimeseries = null) {
@@ -585,16 +663,25 @@ export class TimeScrubber {
 
     if (this.timeseries.length === 0) {
       this.currentIndex = 0;
+      this.windowStartIdx = 0;
+      this.windowEndIdx = 0;
+      this.slider.min = 0;
       this.slider.max = 0;
       this.slider.value = 0;
       this.timeReadout.textContent = '-- h --';
       this._updateTrackGradient();
+      this._updateTimelineTicks();
       this.syncPowerCurveDrawerState();
       return;
     }
 
-    this.slider.max = this.timeseries.length - 1;
+    const win = computeDaylightWindow(this.timeseries);
+    this.windowStartIdx = win.startIdx;
+    this.windowEndIdx = win.endIdx;
+    this.slider.min = this.windowStartIdx;
+    this.slider.max = this.windowEndIdx;
     this._updateTrackGradient();
+    this._updateTimelineTicks();
 
     // Default to solar noon or middle daylight step
     const daylightIndices = this.timeseries
@@ -603,7 +690,7 @@ export class TimeScrubber {
 
     const midIndex = daylightIndices.length > 0
       ? daylightIndices[Math.floor(daylightIndices.length / 2)]
-      : Math.floor(this.timeseries.length / 2);
+      : Math.floor((this.windowStartIdx + this.windowEndIdx) / 2);
 
     this.setStep(midIndex);
     this.syncPowerCurveDrawerState();
@@ -613,27 +700,31 @@ export class TimeScrubber {
     if (!this.thumbVisual || !this.slider) return;
     const min = Number(this.slider.min || 0);
     const max = Number(this.slider.max || 1439);
-    const num = Number.isFinite(Number(val)) ? Number(val) : 0;
+    const num = Number.isFinite(Number(val)) ? Number(val) : min;
     const frac = max > min ? Math.max(0, Math.min(1, (num - min) / (max - min))) : 0;
     this.thumbVisual.style.left = `${(frac * 100).toFixed(4)}%`;
   }
 
   setVisualStep(fractionalIndex) {
     if (!this.slider || !this.timeseries || this.timeseries.length === 0) return;
-    const maxIdx = this.timeseries.length - 1;
-    const clamped = Math.max(0, Math.min(maxIdx, Number(fractionalIndex) || 0));
+    const minIdx = this.windowStartIdx;
+    const maxIdx = Math.max(minIdx, this.windowEndIdx);
+    const clamped = Math.max(minIdx, Math.min(maxIdx, Number(fractionalIndex) || minIdx));
     this.slider.value = clamped;
     this._updateThumbVisual(clamped);
   }
 
   setStep(index) {
-    if (index < 0 || index >= this.timeseries.length) return;
-    this.currentIndex = index;
-    this.slider.value = index;
-    this._updateThumbVisual(index);
+    if (!this.timeseries || this.timeseries.length === 0) return;
+    const minIdx = this.windowStartIdx;
+    const maxIdx = Math.max(minIdx, this.windowEndIdx);
+    const clamped = Math.max(minIdx, Math.min(maxIdx, index));
+    this.currentIndex = clamped;
+    this.slider.value = clamped;
+    this._updateThumbVisual(clamped);
     this.updateDisplay();
-    if (this.timeseries[index]) {
-      this.onTimeChange(index, this.timeseries[index]);
+    if (this.timeseries[clamped]) {
+      this.onTimeChange(clamped, this.timeseries[clamped]);
     }
   }
 
@@ -675,12 +766,21 @@ export class TimeScrubber {
       this.clearSkyTimeseries = clearSkyTimeseries;
     }
     this.dailySummary = dailySummary || null;
-    this._updateTrackGradient();
     if (this.timeseries.length > 0) {
-      this.currentIndex = Math.min(this.currentIndex, this.timeseries.length - 1);
-      this.slider.max = this.timeseries.length - 1;
+      const win = computeDaylightWindow(this.timeseries);
+      this.windowStartIdx = win.startIdx;
+      this.windowEndIdx = win.endIdx;
+      this.slider.min = this.windowStartIdx;
+      this.slider.max = this.windowEndIdx;
+      this.currentIndex = Math.max(this.windowStartIdx, Math.min(this.windowEndIdx, this.currentIndex));
       this.slider.value = this.currentIndex;
+      this._updateThumbVisual(this.currentIndex);
+      this._updateTrackGradient();
+      this._updateTimelineTicks();
       this.updateDisplay();
+    } else {
+      this._updateTrackGradient();
+      this._updateTimelineTicks();
     }
   }
 

@@ -24,6 +24,8 @@ export class PlaybackEngine {
     this.speedPreset = MIN_SPEED_MIN_PER_SEC; // continuous 15..60 min/s
     this.stepMinutes = 1;
     this.totalSteps = 1440;
+    this.startStep = 0;
+    this.endStep = 1439;
     this.currentStep = 0;
     this.fractionalStep = 0;
     this.lastFrameTime = 0;
@@ -139,10 +141,14 @@ export class PlaybackEngine {
     }
   }
 
-  setSimulationContext(totalSteps, stepMinutes = 1) {
+  setSimulationContext(totalSteps, stepMinutes = 1, startStep = 0, endStep = null) {
     this.hasSimulation = totalSteps > 0;
     this.totalSteps = totalSteps > 0 ? totalSteps : 1440;
     this.stepMinutes = stepMinutes > 0 ? stepMinutes : 1;
+    this.startStep = Math.max(0, Math.min(this.totalSteps - 1, Number(startStep) || 0));
+    this.endStep = Number.isFinite(Number(endStep))
+      ? Math.max(this.startStep, Math.min(this.totalSteps - 1, Number(endStep)))
+      : Math.max(0, this.totalSteps - 1);
   }
 
   setCurrentStep(stepIndex) {
@@ -169,7 +175,7 @@ export class PlaybackEngine {
     this.playBtn.classList.add('btn-primary');
 
     this.lastFrameTime = performance.now();
-    this.fractionalStep = this.currentStep;
+    this.fractionalStep = Math.max(this.startStep, Math.min(this.endStep, this.currentStep));
 
     const tick = (now) => {
       if (!this.isPlaying) return;
@@ -181,9 +187,10 @@ export class PlaybackEngine {
       const stepsPerSec = this.speedPreset / this.stepMinutes;
       this.fractionalStep += deltaSec * stepsPerSec;
 
-      if (this.fractionalStep >= this.totalSteps) {
-        // Loop around smoothly while preserving sub-step remainder
-        this.fractionalStep = this.fractionalStep % this.totalSteps;
+      const span = Math.max(1, this.endStep - this.startStep + 1);
+      if (this.fractionalStep >= this.endStep + 1) {
+        // Loop around smoothly within daylight window while preserving sub-step remainder
+        this.fractionalStep = this.startStep + ((this.fractionalStep - this.startStep) % span);
       }
 
       const nextStep = Math.floor(this.fractionalStep);

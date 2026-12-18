@@ -8,7 +8,7 @@
  *   4. Clear-Sky 100% Sunny Ceiling (dotted reference shell when cloud cover > 0%)
  */
 
-import { interpolatePowerColor } from './TimeScrubber.js';
+import { interpolatePowerColor, computeDaylightWindow } from './TimeScrubber.js';
 
 const LOSS_EPSILON_KW = 0.05;
 
@@ -58,6 +58,8 @@ export class SparklineChart {
     this.height = 80;
     this.maxPowerKw = 1.0;
     this.currentIndex = 0;
+    this.windowStartIdx = 0;
+    this.windowEndIdx = 0;
     this.currentScaleFactor = 1.0;
     this.isCollapsed = false;
     this.isLegendCollapsed = false;
@@ -171,7 +173,8 @@ export class SparklineChart {
       if (rect.width <= 0) return;
       const clickX = e.clientX - rect.left;
       const pct = Math.max(0, Math.min(1, clickX / rect.width));
-      const targetIndex = Math.round(pct * (this.timeseries.length - 1));
+      const span = Math.max(0, this.windowEndIdx - this.windowStartIdx);
+      const targetIndex = Math.round(this.windowStartIdx + pct * span);
       this.onSeek(targetIndex);
     });
 
@@ -193,11 +196,14 @@ export class SparklineChart {
     const n = this.timeseries.length;
     if (n === 0) return;
 
-    const stopsCount = Math.max(2, Math.min(64, n));
+    const startIdx = Math.max(0, this.windowStartIdx);
+    const endIdx = Math.min(n - 1, Math.max(startIdx, this.windowEndIdx));
+    const span = Math.max(0, endIdx - startIdx);
+    const stopsCount = Math.max(2, Math.min(64, span + 1));
     const fillStops = [];
     for (let k = 0; k < stopsCount; k++) {
       const frac = stopsCount > 1 ? k / (stopsCount - 1) : 0;
-      const idx = Math.min(n - 1, Math.round(frac * (n - 1)));
+      const idx = Math.min(endIdx, Math.round(startIdx + frac * span));
       const item = this.timeseries[idx];
       const pct = (frac * 100).toFixed(1);
 
@@ -221,6 +227,8 @@ export class SparklineChart {
     this.currentScaleFactor = scaleFactor;
 
     if (this.timeseries.length === 0) {
+      this.windowStartIdx = 0;
+      this.windowEndIdx = 0;
       this.line.setAttribute('d', '');
       this.line.setAttribute('points', '');
       this.line.style.display = 'none';
@@ -271,13 +279,17 @@ export class SparklineChart {
     );
     this.maxPowerKw = Math.max(1.0, maxUnimpeded, ...powers);
 
+    const win = computeDaylightWindow(this.timeseries);
+    this.windowStartIdx = win.startIdx;
+    this.windowEndIdx = win.endIdx;
+    const span = Math.max(1, this.windowEndIdx - this.windowStartIdx);
+
     // Sync Layer 1 horizontal fill gradient with the scrubber bar colors
     this._updateHorizontalPowerGradient(powers, maxUnimpeded || this.maxPowerKw);
 
     const padTop = 6;
     const baseY = this.height; // Flush with the top edge of the scrubber bar!
     const usableH = this.height - padTop;
-    const n = this.timeseries.length;
 
     const actualCoords = [];
     const canopyTopCoords = [];
@@ -287,8 +299,8 @@ export class SparklineChart {
     const canopyActiveMask = [];
     const geologyActiveMask = [];
 
-    for (let i = 0; i < n; i++) {
-      const x = (i / Math.max(1, n - 1)) * this.width;
+    for (let i = this.windowStartIdx; i <= this.windowEndIdx; i++) {
+      const x = ((i - this.windowStartIdx) / span) * this.width;
 
       const yActual = baseY - (powers[i] / this.maxPowerKw) * usableH;
       actualCoords.push([x, yActual]);
@@ -380,11 +392,13 @@ export class SparklineChart {
 
   setPlayhead(stepIndex, scaleFactor = 1.0) {
     if (this.timeseries.length === 0) return;
-    this.currentIndex = Math.max(0, Math.min(stepIndex, this.timeseries.length - 1));
+    const minIdx = Math.max(0, this.windowStartIdx);
+    const maxIdx = Math.min(this.timeseries.length - 1, Math.max(minIdx, this.windowEndIdx));
+    this.currentIndex = Math.max(minIdx, Math.min(stepIndex, maxIdx));
     this.currentScaleFactor = scaleFactor;
-    const n = this.timeseries.length;
+    const span = Math.max(1, maxIdx - minIdx);
 
-    const x = (this.currentIndex / Math.max(1, n - 1)) * this.width;
+    const x = ((this.currentIndex - minIdx) / span) * this.width;
     const m = this.timeseries[this.currentIndex];
     const power = Math.max(0, (m.power_kw || 0) * scaleFactor);
     const potential = Math.max(

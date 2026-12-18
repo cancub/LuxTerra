@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   interpolatePowerColor,
-  computePowerTrackGradient
+  computePowerTrackGradient,
+  computeDaylightWindow
 } from '../src/components/TimeScrubber.js';
 import { formatPlaybackSpeed } from '../src/components/PlaybackEngine.js';
 
@@ -46,4 +47,16 @@ test('computePowerTrackGradient shades daylight relative to clear-sky unimpeded 
   const cloudyGrad = computePowerTrackGradient(cloudy, clearSky, 5);
   assert.doesNotMatch(cloudyGrad, /rgb\(234, 88, 12\)/);
   assert.match(cloudyGrad, /rgb\(254, 233, 216\) 50\.0%/);
+});
+
+test('computeDaylightWindow trims night and keeps 30m dawn/dusk twilight buffer', () => {
+  const baseMs = Date.parse('2026-12-21T00:00:00-05:00');
+  // 96 steps (15 min each), daylight from 07:30 (idx 30) to 16:15 (idx 65)
+  const ts = Array.from({ length: 96 }, (_, i) => ({
+    timestamp: new Date(baseMs + i * 15 * 60000).toISOString(),
+    is_daylight: i >= 30 && i <= 65
+  }));
+  const win = computeDaylightWindow(ts, 30);
+  assert.equal(win.startIdx, 28); // 07:00
+  assert.equal(win.endIdx, 67);   // 16:45
 });
