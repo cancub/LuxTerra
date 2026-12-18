@@ -315,6 +315,7 @@ export class ShapeToolbar {
     this.isApplyingHistory = false;
     this.hasActiveShape = false;
     this.editSubView = null; // null | 'panels' | 'to_geology' | 'already_cleared' | 'remove_canopy'
+    this._selectedHighlightKey = null;
     this.cardMode = null; // 'load' | 'new' | 'edit' | null
     this.cardTransitionTimer = null;
     this.isBackfillingPreviews = false;
@@ -2893,7 +2894,9 @@ export class ShapeToolbar {
         this.boxDrawer.cancelDrawing({ preserveHistory: false });
       }
       this._clearOverrideButtonStates();
+      this._selectedHighlightKey = null;
       this.boxDrawer?.setHoveredOverrideId?.(null);
+      this.boxDrawer?.setHoveredPanelIndex?.(null);
       this.boxDrawer?.setHoveredSelectionType?.(null);
     }
 
@@ -3144,7 +3147,9 @@ export class ShapeToolbar {
 
       panelPolys.forEach((poly, pIdx) => {
         const item = document.createElement('div');
-        item.className = 'override-item panel-area-item';
+        const highlightKey = `panel:${pIdx}`;
+        const isSelected = this._selectedHighlightKey === highlightKey;
+        item.className = `override-item panel-area-item${isSelected ? ' is-selected-highlight' : ''}`;
         const title = panelPolys.length > 1 ? `Panels ${pIdx + 1}` : 'Panels';
         const polyKey = JSON.stringify(normalizePolygon(poly));
         const thumbUrl = this._panelAreaThumbs.get(polyKey) || null;
@@ -3162,7 +3167,10 @@ export class ShapeToolbar {
           </button>
           <div class="override-item-title">
             <span class="override-item-name"></span>
-            ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
+            <span class="subscreen-item-meta">
+              ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
+              <span class="mobile-tap-locate-hint">${isSelected ? 'Highlighted' : 'Tap to locate'}</span>
+            </span>
           </div>
           <div class="view-item-thumb"></div>
         `;
@@ -3178,8 +3186,29 @@ export class ShapeToolbar {
           thumbEl.classList.add('is-placeholder');
         }
 
+        item.addEventListener('mouseenter', () => {
+          this.boxDrawer?.setHoveredPanelIndex?.(pIdx);
+        });
+        item.addEventListener('mouseleave', () => {
+          if (this._selectedHighlightKey && this._selectedHighlightKey.startsWith('panel:')) {
+            const selIdx = parseInt(this._selectedHighlightKey.slice(6), 10);
+            this.boxDrawer?.setHoveredPanelIndex?.(Number.isFinite(selIdx) ? selIdx : null);
+          } else {
+            this.boxDrawer?.setHoveredPanelIndex?.(null);
+          }
+        });
+        item.addEventListener('click', (e) => {
+          if (e.target.closest('.btn-delete-override')) return;
+          e.stopPropagation();
+          this._selectedHighlightKey = isSelected ? null : highlightKey;
+          this.boxDrawer?.setHoveredPanelIndex?.(this._selectedHighlightKey ? pIdx : null);
+          this.renderOverrideList();
+        });
+
         item.querySelector('.btn-delete-override').addEventListener('click', (e) => {
           e.stopPropagation();
+          this._selectedHighlightKey = null;
+          this.boxDrawer?.setHoveredPanelIndex?.(null);
           this.deletePanelArea(pIdx);
         });
 
@@ -3200,7 +3229,9 @@ export class ShapeToolbar {
 
     matchingOverrides.forEach((ov, idx) => {
       const item = document.createElement('div');
-      item.className = 'override-item';
+      const highlightKey = `ov:${ov.id}`;
+      const isSelected = this._selectedHighlightKey === highlightKey;
+      item.className = `override-item${isSelected ? ' is-selected-highlight' : ''}`;
 
       const baseTitle = ov.type === 'to_geology'
         ? 'Geology'
@@ -3237,7 +3268,10 @@ export class ShapeToolbar {
         ` : ''}
         <div class="override-item-title">
           <span class="override-item-name"></span>
-          ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²${peakStr}</span>` : ''}
+          <span class="subscreen-item-meta">
+            ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²${peakStr}</span>` : ''}
+            <span class="mobile-tap-locate-hint">${isSelected ? 'Highlighted' : 'Tap to locate'}</span>
+          </span>
         </div>
         <div class="view-item-thumb"></div>
       `;
@@ -3265,11 +3299,26 @@ export class ShapeToolbar {
         this.boxDrawer?.setHoveredOverrideId?.(ov.id);
       });
       item.addEventListener('mouseleave', () => {
-        this.boxDrawer?.setHoveredOverrideId?.(null);
+        if (this._selectedHighlightKey && this._selectedHighlightKey.startsWith('ov:')) {
+          this.boxDrawer?.setHoveredOverrideId?.(this._selectedHighlightKey.slice(3));
+        } else {
+          this.boxDrawer?.setHoveredOverrideId?.(null);
+        }
+      });
+      item.addEventListener('click', (e) => {
+        if (e.target.closest('.btn-delete-override') || e.target.closest('.btn-edit-building-3d')) return;
+        e.stopPropagation();
+        this._selectedHighlightKey = isSelected ? null : highlightKey;
+        this.boxDrawer?.setHoveredOverrideId?.(this._selectedHighlightKey ? ov.id : null);
+        this.renderOverrideList();
       });
 
       item.querySelector('.btn-delete-override').addEventListener('click', (e) => {
         e.stopPropagation();
+        if (this._selectedHighlightKey === highlightKey) {
+          this._selectedHighlightKey = null;
+          this.boxDrawer?.setHoveredOverrideId?.(null);
+        }
         this.deleteOverride(ov.id);
       });
 

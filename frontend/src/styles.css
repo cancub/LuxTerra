@@ -2682,7 +2682,60 @@ input:focus, select:focus {
     flex-shrink: 0;
   }
 
-  .bottom-dock .scrubber-mobile-edit-btn {
+  .bottom-dock .mobile-tap-locate-hint {
+  display: none;
+}
+
+.subscreen-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.override-item.is-selected-highlight,
+[data-wizard-ov-id].is-selected-highlight {
+  border-color: rgba(234, 88, 12, 0.72) !important;
+  background: rgba(234, 88, 12, 0.1) !important;
+  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.16);
+}
+
+@media (hover: none), (max-width: 767px) {
+  .override-item,
+  [data-wizard-ov-id] {
+    cursor: pointer;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    background: rgba(255, 255, 255, 0.72);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .override-item:active,
+  [data-wizard-ov-id]:active {
+    transform: scale(0.985);
+  }
+
+  .mobile-tap-locate-hint {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.64rem;
+    font-weight: 600;
+    color: #c2410c;
+    background: rgba(234, 88, 12, 0.1);
+    border: 1px solid rgba(234, 88, 12, 0.25);
+    white-space: nowrap;
+  }
+
+  .override-item.is-selected-highlight .mobile-tap-locate-hint {
+    background: #ea580c;
+    color: #ffffff;
+    border-color: #ea580c;
+  }
+}
+
+.scrubber-mobile-edit-btn {
     width: 32px;
     height: 32px;
     padding: 0 !important;
@@ -5263,6 +5316,59 @@ body.wizard-active .wand-preview-bar {
   cursor: pointer;
 }
 
+.mobile-tap-locate-hint {
+  display: none;
+}
+
+.subscreen-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.override-item.is-selected-highlight,
+[data-wizard-ov-id].is-selected-highlight {
+  border-color: rgba(234, 88, 12, 0.72) !important;
+  background: rgba(234, 88, 12, 0.1) !important;
+  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.16);
+}
+
+@media (hover: none), (max-width: 767px) {
+  .override-item,
+  [data-wizard-ov-id] {
+    cursor: pointer;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    background: rgba(255, 255, 255, 0.72);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .override-item:active,
+  [data-wizard-ov-id]:active {
+    transform: scale(0.985);
+  }
+
+  .mobile-tap-locate-hint {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.64rem;
+    font-weight: 600;
+    color: #c2410c;
+    background: rgba(234, 88, 12, 0.1);
+    border: 1px solid rgba(234, 88, 12, 0.25);
+    white-space: nowrap;
+  }
+
+  .override-item.is-selected-highlight .mobile-tap-locate-hint {
+    background: #ea580c;
+    color: #ffffff;
+    border-color: #ea580c;
+  }
+}
+
 .scrubber-mobile-edit-btn {
   display: none !important;
 }
@@ -5442,6 +5548,59 @@ body.wizard-active .wand-preview-bar {
   width: 100%;
   accent-color: #ea580c;
   cursor: pointer;
+}
+
+.mobile-tap-locate-hint {
+  display: none;
+}
+
+.subscreen-item-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.override-item.is-selected-highlight,
+[data-wizard-ov-id].is-selected-highlight {
+  border-color: rgba(234, 88, 12, 0.72) !important;
+  background: rgba(234, 88, 12, 0.1) !important;
+  box-shadow: 0 0 0 2px rgba(234, 88, 12, 0.16);
+}
+
+@media (hover: none), (max-width: 767px) {
+  .override-item,
+  [data-wizard-ov-id] {
+    cursor: pointer;
+    border: 1px solid rgba(15, 23, 42, 0.12);
+    background: rgba(255, 255, 255, 0.72);
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+    transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+  }
+
+  .override-item:active,
+  [data-wizard-ov-id]:active {
+    transform: scale(0.985);
+  }
+
+  .mobile-tap-locate-hint {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.64rem;
+    font-weight: 600;
+    color: #c2410c;
+    background: rgba(234, 88, 12, 0.1);
+    border: 1px solid rgba(234, 88, 12, 0.25);
+    white-space: nowrap;
+  }
+
+  .override-item.is-selected-highlight .mobile-tap-locate-hint {
+    background: #ea580c;
+    color: #ffffff;
+    border-color: #ea580c;
+  }
 }
 
 .scrubber-mobile-edit-btn {

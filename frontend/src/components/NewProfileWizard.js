@@ -1070,14 +1070,25 @@ export class NewProfileWizard {
       });
     }
 
-    // Existing items list inside sub-screens (hover highlight + delete)
+    // Existing items list inside sub-screens (hover/tap highlight + delete)
+    let selectedWizardOvId = null;
     this.container.querySelectorAll('[data-wizard-ov-id]').forEach((row) => {
       const ovId = row.getAttribute('data-wizard-ov-id');
       row.addEventListener('mouseenter', () => {
         this.boxDrawer?.setHoveredOverrideId?.(ovId);
       });
       row.addEventListener('mouseleave', () => {
-        this.boxDrawer?.setHoveredOverrideId?.(null);
+        this.boxDrawer?.setHoveredOverrideId?.(selectedWizardOvId);
+      });
+      row.addEventListener('click', (e) => {
+        if (e.target.closest('.wizard-btn-del-ov')) return;
+        e.stopPropagation();
+        const isSame = selectedWizardOvId === ovId;
+        selectedWizardOvId = isSame ? null : ovId;
+        this.container.querySelectorAll('[data-wizard-ov-id]').forEach((r) => {
+          r.classList.toggle('is-selected-highlight', r.getAttribute('data-wizard-ov-id') === selectedWizardOvId);
+        });
+        this.boxDrawer?.setHoveredOverrideId?.(selectedWizardOvId);
       });
     });
 

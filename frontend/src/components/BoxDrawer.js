@@ -59,6 +59,7 @@ export class BoxDrawer {
     this.overlapHighlightPolygons = [];
     this.visibleOverrideType = null;
     this.hoveredSelectionType = null;
+    this.hoveredPanelIndex = null;
     this.onPanelPolygonCommitted = null;
 
     // Multi-point polygon drawing state
@@ -933,6 +934,14 @@ export class BoxDrawer {
     if (this.hoveredOverrideId === next) return;
     this.hoveredOverrideId = next;
     this.renderOverrideCircles();
+    this.renderOverlapHighlight();
+  }
+
+  setHoveredPanelIndex(panelIndex) {
+    const next = Number.isInteger(panelIndex) && panelIndex >= 0 ? panelIndex : null;
+    if (this.hoveredPanelIndex === next) return;
+    this.hoveredPanelIndex = next;
+    this.renderOverlapHighlight();
   }
 
   setVisibleOverrideType(type) {
@@ -955,12 +964,53 @@ export class BoxDrawer {
     this.renderOverlapHighlight();
   }
 
+  _getOverridePolygonRing(ov) {
+    if (!ov) return null;
+    if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+      const poly = ov.polygon.slice();
+      const first = poly[0];
+      const last = poly[poly.length - 1];
+      if (first[0] !== last[0] || first[1] !== last[1]) {
+        poly.push([first[0], first[1]]);
+      }
+      return poly;
+    }
+    if (Array.isArray(ov.center) && ov.radius_m > 0) {
+      return circleToPolygonAndBbox(ov.center, ov.radius_m, 36).polygon;
+    }
+    return null;
+  }
+
   renderOverlapHighlight() {
     const src = typeof this.map.getSource === 'function' ? this.map.getSource('draw-overlap-highlight-source') : null;
     if (!src) return;
     let rings = this.overlapHighlightPolygons || [];
-    if (rings.length === 0 && this.hoveredSelectionType === 'panels') {
-      rings = this._getActivePolygonsList();
+    if (rings.length === 0) {
+      if (this.hoveredPanelIndex !== null) {
+        const panelPolys = this._getActivePolygonsList();
+        const target = panelPolys[this.hoveredPanelIndex];
+        if (Array.isArray(target) && target.length >= 3) {
+          rings = [target];
+        }
+      } else if (this.hoveredOverrideId) {
+        const targetOv = (this.overrideCircles || []).find((ov) => ov && ov.id === this.hoveredOverrideId);
+        const ring = this._getOverridePolygonRing(targetOv);
+        if (ring) rings = [ring];
+      } else if (this.hoveredSelectionType === 'panels') {
+        rings = this._getActivePolygonsList();
+      } else if (this.hoveredSelectionType === 'shadow_border') {
+        if (Array.isArray(this.currentContextPolygon) && this.currentContextPolygon.length >= 3) {
+          rings = [this.currentContextPolygon];
+        } else if (Array.isArray(this.currentContextBbox) && this.currentContextBbox.length === 4) {
+          const [w, s, e, n] = this.currentContextBbox;
+          rings = [[[w, s], [e, s], [e, n], [w, n], [w, s]]];
+        }
+      } else if (this.hoveredSelectionType) {
+        rings = (this.overrideCircles || [])
+          .filter((ov) => ov && ov.type === this.hoveredSelectionType)
+          .map((ov) => this._getOverridePolygonRing(ov))
+          .filter(Boolean);
+      }
     }
     const features = rings.map((ring, idx) => {
       const closed = ring.slice();
@@ -984,25 +1034,14 @@ export class BoxDrawer {
     if (!src) return;
     const visibleOverrides = this.overrideCircles.filter((ov) => {
       if (!ov) return false;
-      if (this.hoveredOverrideId && ov.id === this.hoveredOverrideId) return true;
+      if (this.hoveredOverrideId) return ov.id === this.hoveredOverrideId;
       if (this.visibleOverrideType && ov.type === this.visibleOverrideType) return true;
       if (this.hoveredSelectionType && ov.type === this.hoveredSelectionType) return true;
       return false;
     });
     const features = visibleOverrides
       .map((ov, idx) => {
-        if (!ov) return null;
-        let poly = null;
-        if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
-          poly = ov.polygon.slice();
-          const first = poly[0];
-          const last = poly[poly.length - 1];
-          if (first[0] !== last[0] || first[1] !== last[1]) {
-            poly.push([first[0], first[1]]);
-          }
-        } else if (Array.isArray(ov.center) && ov.radius_m > 0) {
-          poly = circleToPolygonAndBbox(ov.center, ov.radius_m, 36).polygon;
-        }
+        const poly = this._getOverridePolygonRing(ov);
         if (!poly) return null;
         return {
           type: 'Feature',
