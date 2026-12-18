@@ -3234,7 +3234,7 @@ export class ShapeToolbar {
             <span class="override-item-name"></span>
             <span class="subscreen-item-meta">
               ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
-              <span class="mobile-tap-locate-hint">${isSelected ? (ov.type === 'remove_canopy' ? 'Editing shape' : 'Highlighted') : (ov.type === 'remove_canopy' ? 'Tap to edit' : 'Tap to locate')}</span>
+              <span class="mobile-tap-locate-hint">${isSelected ? 'Highlighted' : 'Tap to locate'}</span>
             </span>
           </div>
           <div class="view-item-thumb"></div>
@@ -3335,7 +3335,7 @@ export class ShapeToolbar {
           <span class="override-item-name"></span>
           <span class="subscreen-item-meta">
             ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²${peakStr}</span>` : ''}
-            <span class="mobile-tap-locate-hint">${isSelected ? (ov.type === 'remove_canopy' ? 'Editing shape' : 'Highlighted') : (ov.type === 'remove_canopy' ? 'Tap to edit' : 'Tap to locate')}</span>
+            <span class="mobile-tap-locate-hint">${isSelected ? ((ov.type === 'remove_canopy' || ov.type === 'already_cleared') ? 'Editing shape' : 'Highlighted') : ((ov.type === 'remove_canopy' || ov.type === 'already_cleared') ? 'Tap to edit' : 'Tap to locate')}</span>
           </span>
         </div>
         <div class="view-item-thumb"></div>
@@ -3376,7 +3376,7 @@ export class ShapeToolbar {
         this._selectedHighlightKey = isSelected ? null : highlightKey;
         const nextId = this._selectedHighlightKey ? ov.id : null;
         this.boxDrawer?.setHoveredOverrideId?.(nextId);
-        if (ov.type === 'remove_canopy' && Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+        if ((ov.type === 'remove_canopy' || ov.type === 'already_cleared') && Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
           this.boxDrawer?.setEditingOverrideId?.(nextId);
         } else {
           this.boxDrawer?.setEditingOverrideId?.(null);

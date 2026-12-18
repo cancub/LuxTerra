@@ -2556,7 +2556,8 @@ export class BoxDrawer {
       this.renderOverlapHighlight();
       this.updateHandles(finalPts, isClamped);
 
-      let msg = `Clearing: ${dims.areaM2.toLocaleString('en-US', { maximumFractionDigits: 0 })} m²${isClamped ? ' (Max reached)' : ''}`;
+      const dragLabel = ov.type === 'already_cleared' ? 'Already Cleared' : 'Clearing';
+      let msg = `${dragLabel}: ${dims.areaM2.toLocaleString('en-US', { maximumFractionDigits: 0 })} m²${isClamped ? ' (Max reached)' : ''}`;
       let isWarn = isClamped;
       if (typeof this.onValidateOverridePolygonEdit === 'function') {
         const validation = this.onValidateOverridePolygonEdit(ov.id, finalPts, ov.type);

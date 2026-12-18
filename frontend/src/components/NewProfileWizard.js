@@ -1083,7 +1083,7 @@ export class NewProfileWizard {
       });
       row.addEventListener('mouseleave', () => {
         this.boxDrawer?.setHoveredOverrideId?.(selectedWizardOvId);
-        if (this.selectionSubView === 'remove_canopy') {
+        if (this.selectionSubView === 'remove_canopy' || this.selectionSubView === 'already_cleared') {
           this.boxDrawer?.setEditingOverrideId?.(selectedWizardOvId);
         }
       });
@@ -1096,7 +1096,7 @@ export class NewProfileWizard {
           r.classList.toggle('is-selected-highlight', r.getAttribute('data-wizard-ov-id') === selectedWizardOvId);
         });
         this.boxDrawer?.setHoveredOverrideId?.(selectedWizardOvId);
-        if (this.selectionSubView === 'remove_canopy') {
+        if (this.selectionSubView === 'remove_canopy' || this.selectionSubView === 'already_cleared') {
           this.boxDrawer?.setEditingOverrideId?.(selectedWizardOvId);
         }
       });
