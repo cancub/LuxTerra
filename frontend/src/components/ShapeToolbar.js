@@ -268,6 +268,7 @@ export class ShapeToolbar {
     onSetHomePoint,
     onGetHomePoint,
     onGetSuggestedName,
+    onSessionUpdate,
     initialOverrides,
     showToast
   }) {
@@ -293,6 +294,7 @@ export class ShapeToolbar {
     this.onSetHomePoint = onSetHomePoint || (() => {});
     this.onGetHomePoint = onGetHomePoint || (() => null);
     this.onGetSuggestedName = onGetSuggestedName || (() => '');
+    this.onSessionUpdate = onSessionUpdate || (() => {});
     this.showToast = showToast || console.log;
 
     this.savedViews = this.loadSavedViews();
@@ -354,6 +356,7 @@ export class ShapeToolbar {
         if (sheetTitle && res.email !== 'local@localhost') {
           sheetTitle.textContent = `Profiles · ${res.email}`;
         }
+        this.onSessionUpdate({ email: res.email });
       }
       if (Array.isArray(res?.profiles)) {
         this.savedViews = res.profiles;

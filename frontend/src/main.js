@@ -100,6 +100,31 @@ if (appContainer) {
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
             </svg>
           </button>
+          <div class="account-menu-wrap" id="account-menu-wrap">
+            <button id="account-menu-btn" class="command-nav-btn account-menu-btn" type="button" title="Account" aria-label="Account" aria-expanded="false">
+              <span class="account-avatar" id="account-avatar">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                  <circle cx="12" cy="7" r="4"></circle>
+                </svg>
+              </span>
+              <span class="account-email-short" id="account-email-short"></span>
+            </button>
+            <div id="account-menu-popover" class="glass-panel account-menu-popover" hidden>
+              <div class="account-popover-header">
+                <span class="account-popover-label">Signed in as</span>
+                <span class="account-popover-email" id="account-popover-email">Local session</span>
+              </div>
+              <button id="account-disconnect-btn" class="account-disconnect-btn" type="button" hidden>
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                  <polyline points="16 17 21 12 16 7"></polyline>
+                  <line x1="21" y1="12" x2="9" y2="12"></line>
+                </svg>
+                <span>Disconnect</span>
+              </button>
+            </div>
+          </div>
         </div>
         <div id="shape-toolbar-mount"></div>
       </div>
@@ -172,6 +197,72 @@ if (appContainer) {
 
   const costEstimatorBtn = document.getElementById('cost-estimator-btn');
   const settingsCogBtn = document.getElementById('settings-cog-btn');
+  const accountMenuWrap = document.getElementById('account-menu-wrap');
+  const accountMenuBtn = document.getElementById('account-menu-btn');
+  const accountMenuPopover = document.getElementById('account-menu-popover');
+  const accountAvatarEl = document.getElementById('account-avatar');
+  const accountEmailShortEl = document.getElementById('account-email-short');
+  const accountPopoverEmailEl = document.getElementById('account-popover-email');
+  const accountDisconnectBtn = document.getElementById('account-disconnect-btn');
+
+  const updateAccountMenu = ({ email } = {}) => {
+    const isAuthenticated = Boolean(email && email !== 'local@localhost');
+    if (accountAvatarEl) {
+      if (isAuthenticated) {
+        accountAvatarEl.textContent = email.trim().charAt(0).toUpperCase();
+        accountAvatarEl.classList.add('is-authenticated');
+      } else {
+        accountAvatarEl.classList.remove('is-authenticated');
+      }
+    }
+    if (accountEmailShortEl) {
+      accountEmailShortEl.textContent = isAuthenticated ? email.split('@')[0] : '';
+    }
+    if (accountMenuBtn) {
+      accountMenuBtn.title = isAuthenticated ? `Signed in as ${email}` : 'Local session';
+    }
+    if (accountPopoverEmailEl) {
+      accountPopoverEmailEl.textContent = isAuthenticated ? email : 'Local session (not signed in)';
+    }
+    if (accountDisconnectBtn) {
+      accountDisconnectBtn.hidden = !isAuthenticated;
+    }
+  };
+
+  if (accountMenuBtn && accountMenuPopover) {
+    const setPopoverOpen = (open) => {
+      accountMenuPopover.hidden = !open;
+      accountMenuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+      accountMenuBtn.classList.toggle('active', open);
+    };
+    accountMenuBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setPopoverOpen(accountMenuPopover.hidden);
+    });
+    document.addEventListener('click', (e) => {
+      if (!accountMenuPopover.hidden && accountMenuWrap && !accountMenuWrap.contains(e.target)) {
+        setPopoverOpen(false);
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !accountMenuPopover.hidden) {
+        setPopoverOpen(false);
+      }
+    });
+  }
+
+  if (accountDisconnectBtn) {
+    accountDisconnectBtn.addEventListener('click', () => {
+      try {
+        localStorage.removeItem('luxterra_saved_views');
+        localStorage.removeItem('luxterra_active_view_id');
+        localStorage.removeItem('luxterra_app_state');
+      } catch (e) {
+        // Ignore storage errors
+      }
+      window.location.assign('/oauth2/sign_out?rd=/');
+    });
+  }
   let costEstimatorPanel = null;
   const settingsMount = document.createElement('div');
   settingsMount.className = 'settings-card-mount';
@@ -1523,6 +1614,7 @@ if (appContainer) {
         boxDrawer.clearSelection();
       }
     },
+    onSessionUpdate: updateAccountMenu,
     showToast
   });
   boxDrawer.notifyState();

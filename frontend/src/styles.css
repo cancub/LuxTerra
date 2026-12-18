@@ -1364,7 +1364,8 @@ input:focus, select:focus {
   padding: 3px 4px;
   border-radius: 12px;
   pointer-events: auto;
-  width: 348px;
+  min-width: 348px;
+  width: fit-content;
   box-sizing: border-box;
   max-width: calc(100vw - 32px);
 }
@@ -1432,6 +1433,118 @@ input:focus, select:focus {
   flex: 0 0 34px;
   width: 34px;
   padding: 5px 0;
+}
+
+.account-menu-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+}
+
+.account-menu-btn {
+  flex: 0 0 auto;
+  gap: 6px;
+  padding: 4px 8px;
+}
+
+.account-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.account-avatar.is-authenticated {
+  background: rgba(234, 88, 12, 0.14);
+  color: #c2410c;
+  border: 1px solid rgba(234, 88, 12, 0.35);
+}
+
+.account-email-short {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.account-email-short:empty {
+  display: none;
+}
+
+.account-menu-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 220px;
+  max-width: min(290px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border-radius: 12px;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-menu-popover[hidden] {
+  display: none !important;
+}
+
+.account-popover-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.account-popover-label {
+  font-size: 0.68rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-secondary);
+}
+
+.account-popover-email {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-all;
+}
+
+.account-disconnect-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(220, 38, 38, 0.25);
+  background: rgba(220, 38, 38, 0.08);
+  color: #b91c1c;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.account-disconnect-btn:hover {
+  background: rgba(220, 38, 38, 0.15);
+  border-color: rgba(220, 38, 38, 0.45);
+}
+
+.account-disconnect-btn[hidden] {
+  display: none !important;
 }
 
 /* Unified Morphing Load / New / Settings / Edit Card */
@@ -2236,6 +2349,17 @@ input:focus, select:focus {
     height: 28px;
     padding: 0 !important;
     flex: 0 0 30px !important;
+  }
+
+  .top-command-bar .account-menu-btn {
+    width: 30px;
+    height: 28px;
+    padding: 0 !important;
+    flex: 0 0 30px !important;
+  }
+
+  .top-command-bar .account-email-short {
+    display: none;
   }
 
   .town-search-mount {
