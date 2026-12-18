@@ -895,6 +895,9 @@ export class CostEstimatorPanel {
     const clearingPolygons = (this.context.shadeOverrides || [])
       .filter((ov) => ov?.type === 'remove_canopy' && Array.isArray(ov.polygon) && ov.polygon.length >= 3)
       .map((ov) => ov.polygon);
+    const alreadyClearedPolygons = (this.context.shadeOverrides || [])
+      .filter((ov) => ov?.type === 'already_cleared' && Array.isArray(ov.polygon) && ov.polygon.length >= 3)
+      .map((ov) => ov.polygon);
     const panelPolygons = Array.isArray(this.context.panelPolygons) ? this.context.panelPolygons : [];
 
     const key = JSON.stringify({
@@ -903,6 +906,7 @@ export class CostEstimatorPanel {
       waypoints: hashPointsSignature(this.trenchWaypoints),
       panels: hashPolygonsSignature(panelPolygons),
       clearing: hashPolygonsSignature(clearingPolygons),
+      alreadyCleared: hashPolygonsSignature(alreadyClearedPolygons),
       lot: hashPolygonsSignature(this.context.contextPolygon ? [this.context.contextPolygon] : [])
     });
     if (!force && key === this._lastConstraintsKey) return;
@@ -926,6 +930,7 @@ export class CostEstimatorPanel {
           trench_waypoints: this.trenchWaypoints.length ? this.trenchWaypoints : undefined,
           panel_polygons: panelPolygons.length ? panelPolygons : undefined,
           clearing_polygons: clearingPolygons.length ? clearingPolygons : undefined,
+          already_cleared_polygons: alreadyClearedPolygons.length ? alreadyClearedPolygons : undefined,
           context_polygon: Array.isArray(this.context.contextPolygon) && this.context.contextPolygon.length >= 3
             ? this.context.contextPolygon
             : undefined

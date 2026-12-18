@@ -241,3 +241,25 @@ def test_site_constraints_endpoint_with_spatial_conflict_and_caching():
         assert targets == {"clearing", "panels"}
         assert p3["min_panel_setback_m"] > 30.0
         assert p3["min_clearing_setback_m"] > 30.0
+
+        # Subtract overlapping already_cleared polygons from clearing_area_m2 and conflicts
+        half_cleared_payload = {
+            **permit_payload,
+            "already_cleared_polygons": [
+                [[-74.2684, 45.7768], [-74.26825, 45.7768], [-74.26825, 45.7770], [-74.2684, 45.7770]]
+            ],
+        }
+        resp4 = client.post("/api/site/constraints", json=half_cleared_payload)
+        assert resp4.status_code == 200
+        p4 = resp4.json()["permit_profile"]
+        assert abs(p4["clearing_area_m2"] - p3["clearing_area_m2"] / 2.0) < 2.0
+
+        full_cleared_payload = {
+            **permit_payload,
+            "already_cleared_polygons": permit_payload["clearing_polygons"],
+        }
+        resp5 = client.post("/api/site/constraints", json=full_cleared_payload)
+        assert resp5.status_code == 200
+        p5 = resp5.json()["permit_profile"]
+        assert p5["clearing_area_m2"] == 0.0
+        assert p5["clearing_wetland_conflict"] is False

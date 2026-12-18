@@ -4,7 +4,9 @@
  * site-prep / tree-clearing costing, Hydro-Québec LogisVert grant, and Rate D ROI model.
  */
 
+import polygonClipping from 'polygon-clipping';
 import { computeDistanceMeters, computePolygonDimensions } from './geometry.js';
+import { getOverridePolygonRing } from './polygonMerge.js';
 
 export const QUEBEC_TAX_RATE = 0.14975; // 5% GST + 9.975% QST
 export const LOGISVERT_PER_KW = 1000;   // $1,000 / kW installed DC
@@ -194,25 +196,64 @@ export function computeTrenchRoutes(homePoint, panelPolygons, topology = 'shared
 }
 
 /**
- * Sum area (m²) of all 'remove_canopy' overrides for tree-clearing cost estimation.
+ * Compute net area (m²) of all 'remove_canopy' overrides for tree-clearing cost estimation,
+ * deduplicating overlaps between 'remove_canopy' shapes and subtracting any overlapping
+ * 'already_cleared' areas (including nested holes).
  * @param {Array} shadeOverrides
  * @returns {number}
  */
 export function computeClearingAreaM2(shadeOverrides) {
   if (!Array.isArray(shadeOverrides) || shadeOverrides.length === 0) return 0;
-  let total = 0;
+
+  const removePolys = [];
+  const clearedPolys = [];
   for (const ov of shadeOverrides) {
-    if (ov?.type !== 'remove_canopy') continue;
-    if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
-      const dims = computePolygonDimensions(ov.polygon);
-      if (dims && Number.isFinite(dims.areaM2)) {
-        total += dims.areaM2;
-      }
-    } else if (Number.isFinite(ov.radius_m) && ov.radius_m > 0) {
-      total += Math.PI * ov.radius_m * ov.radius_m;
+    if (ov?.type !== 'remove_canopy' && ov?.type !== 'already_cleared') continue;
+    const ring = getOverridePolygonRing(ov);
+    if (!ring) continue;
+    if (ov.type === 'remove_canopy') {
+      removePolys.push([ring]);
+    } else {
+      clearedPolys.push([ring]);
     }
   }
-  return total;
+  if (removePolys.length === 0) return 0;
+
+  try {
+    let netGeom = removePolys.length === 1
+      ? polygonClipping.union(removePolys[0])
+      : polygonClipping.union(removePolys[0], ...removePolys.slice(1));
+    if (clearedPolys.length > 0 && Array.isArray(netGeom) && netGeom.length > 0) {
+      netGeom = polygonClipping.difference(netGeom, ...clearedPolys);
+    }
+    if (!Array.isArray(netGeom) || netGeom.length === 0) return 0;
+
+    let total = 0;
+    for (let i = 0; i < netGeom.length; i++) {
+      const poly = netGeom[i];
+      if (!Array.isArray(poly) || !Array.isArray(poly[0]) || poly[0].length < 4) continue;
+      const outerDims = computePolygonDimensions(poly[0]);
+      if (!outerDims || !Number.isFinite(outerDims.areaM2)) continue;
+      let polyArea = outerDims.areaM2;
+      for (let h = 1; h < poly.length; h++) {
+        if (!Array.isArray(poly[h]) || poly[h].length < 4) continue;
+        const holeDims = computePolygonDimensions(poly[h]);
+        if (holeDims && Number.isFinite(holeDims.areaM2)) {
+          polyArea -= holeDims.areaM2;
+        }
+      }
+      if (polyArea > 0) total += polyArea;
+    }
+    return total > 0 ? total : 0;
+  } catch (err) {
+    console.warn('computeClearingAreaM2 polygon boolean failed, falling back to sum:', err);
+    let total = 0;
+    for (const [ring] of removePolys) {
+      const dims = computePolygonDimensions(ring);
+      if (dims && Number.isFinite(dims.areaM2)) total += dims.areaM2;
+    }
+    return total;
+  }
 }
 
 /**

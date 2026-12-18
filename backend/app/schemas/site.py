@@ -52,6 +52,11 @@ class SiteConstraintsRequest(BaseModel):
         max_length=100,
         description="Optional list of remove_canopy polygon rings [[lon, lat], ...] for CHM height profiling",
     )
+    already_cleared_polygons: Optional[List[List[List[float]]]] = Field(
+        default=None,
+        max_length=100,
+        description="Optional list of already_cleared polygon rings [[lon, lat], ...] subtracted from clearing area, CHM profiling, and permits",
+    )
     context_polygon: Optional[List[List[float]]] = Field(
         default=None,
         max_length=2000,
@@ -97,7 +102,7 @@ class SiteConstraintsRequest(BaseModel):
             raise ValueError("context_polygon must have between 3 and 2000 vertices.")
         return [_validate_wgs84_point(pt, "context_polygon vertex") for pt in v]
 
-    @field_validator("panel_polygons", "clearing_polygons")
+    @field_validator("panel_polygons", "clearing_polygons", "already_cleared_polygons")
     @classmethod
     def validate_polygon_list(cls, v: Optional[List[List[List[float]]]]) -> Optional[List[List[List[float]]]]:
         if v is None:

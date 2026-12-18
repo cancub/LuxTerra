@@ -46,14 +46,78 @@ test('computeClearingAreaM2 sums only remove_canopy overrides', () => {
     [-74.268, 45.778],
     [-74.268, 45.777]
   ];
+  const disjointCleared = [
+    [-74.270, 45.777],
+    [-74.269, 45.777],
+    [-74.269, 45.778],
+    [-74.270, 45.778],
+    [-74.270, 45.777]
+  ];
   const area = computeClearingAreaM2([
     { type: 'to_geology', polygon: poly },
-    { type: 'already_cleared', polygon: poly },
+    { type: 'already_cleared', polygon: disjointCleared },
     { type: 'remove_canopy', polygon: poly },
-    { type: 'remove_canopy', center: [-74.268, 45.777], radius_m: 10 }
+    { type: 'remove_canopy', center: [-74.265, 45.777], radius_m: 10 }
   ]);
   assert.ok(area > 5300 && area < 15400);
   assert.equal(computeClearingAreaM2([{ type: 'already_cleared', polygon: poly }]), 0);
+});
+
+test('computeClearingAreaM2 subtracts overlapping already_cleared areas and deduplicates remove_canopy', () => {
+  const full = [
+    [-74.268, 45.777],
+    [-74.266, 45.777],
+    [-74.266, 45.779],
+    [-74.268, 45.779],
+    [-74.268, 45.777]
+  ];
+  const leftHalf = [
+    [-74.268, 45.777],
+    [-74.267, 45.777],
+    [-74.267, 45.779],
+    [-74.268, 45.779],
+    [-74.268, 45.777]
+  ];
+  const centerHole = [
+    [-74.2675, 45.7775],
+    [-74.2665, 45.7775],
+    [-74.2665, 45.7785],
+    [-74.2675, 45.7785],
+    [-74.2675, 45.7775]
+  ];
+
+  const baseArea = computeClearingAreaM2([{ type: 'remove_canopy', polygon: full }]);
+  assert.ok(baseArea > 30000);
+
+  // Full overlap -> 0
+  assert.equal(
+    computeClearingAreaM2([
+      { type: 'remove_canopy', polygon: full },
+      { type: 'already_cleared', polygon: full }
+    ]),
+    0
+  );
+
+  // Partial overlap (50%) -> ~half
+  const halfArea = computeClearingAreaM2([
+    { type: 'remove_canopy', polygon: full },
+    { type: 'already_cleared', polygon: leftHalf }
+  ]);
+  assert.ok(Math.abs(halfArea - baseArea / 2) / baseArea < 0.01);
+
+  // Nested hole (25% of area) -> ~75%
+  const holeArea = computeClearingAreaM2([
+    { type: 'remove_canopy', polygon: full },
+    { type: 'already_cleared', polygon: centerHole }
+  ]);
+  assert.ok(Math.abs(holeArea - baseArea * 0.75) / baseArea < 0.01);
+
+  // Overlapping remove_canopy polygons are not double-counted
+  const dedupArea = computeClearingAreaM2([
+    { type: 'remove_canopy', polygon: full },
+    { type: 'remove_canopy', polygon: leftHalf }
+  ]);
+  assert.ok(Math.abs(dedupArea - baseArea) / baseArea < 0.001);
 });
 
 test('sizeFeederConductor respects 3% max voltage drop and scales with distance & power', () => {

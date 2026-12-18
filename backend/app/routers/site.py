@@ -468,6 +468,7 @@ def _compute_terrain_metrics_from_dem(
     elev_data: Dict[str, Any],
     panel_polygons: Optional[List[List[List[float]]]],
     clearing_polygons: Optional[List[List[List[float]]]],
+    already_cleared_polygons: Optional[List[List[List[float]]]] = None,
 ) -> Tuple[TerrainProfile, Optional[np.ndarray], Any, Optional[Transformer]]:
     dtm = elev_data.get("dtm")
     chm = elev_data.get("chm")
@@ -519,6 +520,10 @@ def _compute_terrain_metrics_from_dem(
     clearing_steep_area_pct = 0.0
     if clearing_polygons:
         cmask = _polygons_to_mask(clearing_polygons)
+        if cmask is not None and already_cleared_polygons:
+            amask = _polygons_to_mask(already_cleared_polygons)
+            if amask is not None:
+                cmask = cmask & ~amask
         if cmask is not None and np.any(cmask):
             if chm is not None:
                 cvals = chm[cmask]
@@ -561,6 +566,21 @@ def _to_valid_polygons(rings: Optional[List[List[List[float]]]]) -> List[Polygon
             except Exception:
                 continue
     return shapes
+
+
+def _net_clearing_shapes(
+    clearing_polygons: Optional[List[List[List[float]]]],
+    already_cleared_polygons: Optional[List[List[List[float]]]] = None,
+) -> List[Polygon]:
+    """Return valid WGS84 Polygon parts for remove_canopy minus any overlapping already_cleared areas."""
+    clearing = _to_valid_polygons(clearing_polygons)
+    if not clearing:
+        return []
+    net = unary_union(clearing)
+    cleared = _to_valid_polygons(already_cleared_polygons)
+    if cleared:
+        net = net.difference(unary_union(cleared))
+    return _extract_polygon_parts(net)
 
 
 def _resolve_utm_transformers(
@@ -633,6 +653,7 @@ def _check_feature_conflicts(
     trench_segments: List[Tuple[Tuple[float, float], Tuple[float, float]]],
     clearing_polygons: Optional[List[List[List[float]]]] = None,
     buffer_meters: float = 0.0,
+    already_cleared_polygons: Optional[List[List[List[float]]]] = None,
 ) -> Tuple[bool, List[str]]:
     """
     Check whether GeoJSON features directly intersect panel polygons, clearing polygons,
@@ -642,7 +663,7 @@ def _check_feature_conflicts(
         return (False, [])
 
     panel_shapes = _to_valid_polygons(panel_polygons)
-    clearing_shapes = _to_valid_polygons(clearing_polygons)
+    clearing_shapes = _net_clearing_shapes(clearing_polygons, already_cleared_polygons)
 
     trench_lines: List[LineString] = []
     for p1, p2 in trench_segments:
@@ -704,7 +725,7 @@ def _compute_riparian_overlaps(
     if not wetland_features and not stream_features:
         return empty_result
 
-    clearing_shapes = _to_valid_polygons(request.clearing_polygons)
+    clearing_shapes = _net_clearing_shapes(request.clearing_polygons, request.already_cleared_polygons)
     panel_shapes = _to_valid_polygons(request.panel_polygons)
     if not clearing_shapes and not panel_shapes:
         return empty_result
@@ -856,11 +877,21 @@ def _build_permit_profile(
         lot_source = "shadow_box"
         setback_lot_ring = request.context_polygon
 
-    clearing_area_m2 = sum(
-        calculate_polygon_area_meters(ring)
-        for ring in (request.clearing_polygons or [])
-        if ring and len(ring) >= 3
-    )
+    net_clearing = _net_clearing_shapes(request.clearing_polygons, request.already_cleared_polygons)
+    if net_clearing:
+        fallback = (
+            (float(request.home_point[0]), float(request.home_point[1]))
+            if request.home_point and len(request.home_point) >= 2
+            else (-74.0, 45.8)
+        )
+        tr_to_utm, _ = _resolve_utm_transformers(
+            request.clearing_polygons, request.panel_polygons, request.context_polygon, fallback=fallback
+        )
+        clearing_area_m2 = float(
+            unary_union([shapely_transform(tr_to_utm.transform, p) for p in net_clearing]).area
+        )
+    else:
+        clearing_area_m2 = 0.0
     clearing_pct = (clearing_area_m2 / lot_area_m2 * 100.0) if lot_area_m2 > 1.0 else 0.0
     wetland_features = (wetlands.geojson or {}).get("features") or []
     stream_features = (hydrography.geojson or {}).get("features") or []
@@ -923,6 +954,7 @@ async def _query_wetlands(
     panel_polygons: Optional[List[List[List[float]]]] = None,
     trench_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None,
     clearing_polygons: Optional[List[List[List[float]]]] = None,
+    already_cleared_polygons: Optional[List[List[List[float]]]] = None,
 ) -> WetlandCheckResult:
     try:
         cache_key = _quantize_bbox_key("wetlands", bbox)
@@ -961,7 +993,7 @@ async def _query_wetlands(
         )
         # Check 15 m riparian/wetland buffer around MELCCFP wetlands for clearing & direct intersection for panels/trench
         direct_conflict, targets = _check_feature_conflicts(
-            features, panel_polygons, trench_segments or [], clearing_polygons=clearing_polygons, buffer_meters=15.0
+            features, panel_polygons, trench_segments or [], clearing_polygons=clearing_polygons, buffer_meters=15.0, already_cleared_polygons=already_cleared_polygons
         )
         geojson = {"type": "FeatureCollection", "features": features} if features else None
         return WetlandCheckResult(
@@ -982,6 +1014,7 @@ async def _query_hydrography(
     panel_polygons: Optional[List[List[List[float]]]] = None,
     trench_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None,
     clearing_polygons: Optional[List[List[List[float]]]] = None,
+    already_cleared_polygons: Optional[List[List[List[float]]]] = None,
 ) -> HydrographyCheckResult:
     try:
         cache_key = _quantize_bbox_key("hydro", bbox)
@@ -1013,7 +1046,7 @@ async def _query_hydrography(
         )
         # Check 15 m bande riveraine riparian buffer around GRHQ watercourses
         direct_conflict, targets = _check_feature_conflicts(
-            features, panel_polygons, trench_segments or [], clearing_polygons=clearing_polygons, buffer_meters=15.0
+            features, panel_polygons, trench_segments or [], clearing_polygons=clearing_polygons, buffer_meters=15.0, already_cleared_polygons=already_cleared_polygons
         )
         geojson = {"type": "FeatureCollection", "features": features} if features else None
         return HydrographyCheckResult(
@@ -1249,7 +1282,10 @@ async def get_site_constraints(
                     target_resolution_m=2.0,
                 )
                 tp, dtm, inv_tr, tr = _compute_terrain_metrics_from_dem(
-                    elev_data, request.panel_polygons, request.clearing_polygons
+                    elev_data,
+                    request.panel_polygons,
+                    request.clearing_polygons,
+                    already_cleared_polygons=request.already_cleared_polygons,
                 )
                 tr_summary = compute_trench_summary(
                     request.home_point,
@@ -1272,8 +1308,20 @@ async def get_site_constraints(
             return (TerrainProfile(dem_available=False), tr_summary)
 
     wetlands, hydrography, ecoforestry, cadastre, (terrain_profile, trench) = await asyncio.gather(
-        _query_wetlands(query_bbox, request.panel_polygons, shared_segs, clearing_polygons=request.clearing_polygons),
-        _query_hydrography(query_bbox, request.panel_polygons, shared_segs, clearing_polygons=request.clearing_polygons),
+        _query_wetlands(
+            query_bbox,
+            request.panel_polygons,
+            shared_segs,
+            clearing_polygons=request.clearing_polygons,
+            already_cleared_polygons=request.already_cleared_polygons,
+        ),
+        _query_hydrography(
+            query_bbox,
+            request.panel_polygons,
+            shared_segs,
+            clearing_polygons=request.clearing_polygons,
+            already_cleared_polygons=request.already_cleared_polygons,
+        ),
         _query_mrnf_ecoforestry(sample_lon, sample_lat, trench_midpoint=trench_midpoint),
         _query_cadastre(sample_lon, sample_lat),
         _load_dem_and_trench(),
