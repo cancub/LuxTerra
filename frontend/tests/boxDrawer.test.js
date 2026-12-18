@@ -873,6 +873,26 @@ test('BoxDrawer: setEditingOverrideId supports dragging, validating/reverting, a
   // Exit edit mode restores panel target
   drawer.setEditingOverrideId(null);
   assert.equal(drawer.activeEditTarget, 'panel');
+
+  // Viewing remove_canopy also displays already_cleared polygons (even while hovering/selecting a clearing)
+  const clearedPoly = [
+    [-73.619, 45.502],
+    [-73.6182, 45.502],
+    [-73.6182, 45.503],
+    [-73.619, 45.503],
+    [-73.619, 45.502],
+  ];
+  drawer.setShadeOverrides([
+    { id: 'ov_clear_1', type: 'remove_canopy', polygon: ovPoly },
+    { id: 'ov_already_1', type: 'already_cleared', polygon: clearedPoly },
+    { id: 'ov_geo_1', type: 'to_geology', polygon: clearedPoly },
+  ]);
+  drawer.setVisibleOverrideType('remove_canopy');
+  drawer.setHoveredOverrideId('ov_clear_1');
+  const renderedTypes = map.getSource('draw-overrides-source').data.features.map((f) => f.properties.overrideType);
+  assert.ok(renderedTypes.includes('remove_canopy'));
+  assert.ok(renderedTypes.includes('already_cleared'));
+  assert.ok(!renderedTypes.includes('to_geology'));
 });
 
 

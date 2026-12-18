@@ -1130,8 +1130,10 @@ export class BoxDrawer {
   renderOverrideCircles() {
     const src = typeof this.map.getSource === 'function' ? this.map.getSource('draw-overrides-source') : null;
     if (!src) return;
+    const showClearedWithCanopy = this.visibleOverrideType === 'remove_canopy';
     const visibleOverrides = this.overrideCircles.filter((ov) => {
       if (!ov) return false;
+      if (showClearedWithCanopy && ov.type === 'already_cleared') return true;
       if (this.hoveredOverrideId) return ov.id === this.hoveredOverrideId;
       if (this.visibleOverrideType && ov.type === this.visibleOverrideType) return true;
       if (this.hoveredSelectionType && ov.type === this.hoveredSelectionType) return true;
