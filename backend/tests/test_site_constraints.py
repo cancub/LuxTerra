@@ -263,3 +263,51 @@ def test_site_constraints_endpoint_with_spatial_conflict_and_caching():
         p5 = resp5.json()["permit_profile"]
         assert p5["clearing_area_m2"] == 0.0
         assert p5["clearing_wetland_conflict"] is False
+
+
+def test_detect_site_roads_endpoint_parses_rqrr_geojson():
+    from backend.app.routers import site as site_router
+
+    site_router._GIS_CACHE.clear()
+    fake_geojson = {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "properties": {
+                    "ODONYME": "Chemin des Aigles",
+                    "CLASSIFICATION_ROUTIERE": "Locale",
+                },
+                "geometry": {
+                    "type": "LineString",
+                    "coordinates": [[-74.2705, 45.77595], [-74.2655, 45.77595]],
+                },
+            }
+        ],
+    }
+
+    async def fake_fetch_json(url, params):
+        if "/7/query" in url:
+            return fake_geojson
+        return {"type": "FeatureCollection", "features": []}
+
+    lot = [
+        [-74.2700, 45.7760],
+        [-74.2660, 45.7760],
+        [-74.2660, 45.7790],
+        [-74.2700, 45.7790],
+        [-74.2700, 45.7760],
+    ]
+    with patch.object(site_router, "_fetch_json_async", side_effect=fake_fetch_json):
+        client = TestClient(app)
+        resp = client.post("/api/site/roads", json={"context_polygon": lot, "search_radius_m": 100})
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["detected"] is True
+        assert body["available"] is True
+        assert len(body["roads"]) == 1
+        assert body["roads"][0]["name"] == "Chemin des Aigles"
+        assert body["roads"][0]["classification"] == "Locale"
+        assert body["roads"][0]["distance_m"] < 10.0
+        assert body["roads"][0]["nearest_edge_index"] == 0
+        assert len(body["roads"][0]["coords"]) >= 2

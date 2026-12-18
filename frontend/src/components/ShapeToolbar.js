@@ -267,6 +267,16 @@ export class ShapeToolbar {
     onSetCloudCover,
     onSetHomePoint,
     onGetHomePoint,
+    onGetRoadEdges,
+    onAutoDetectRoadEdges,
+    onStartRoadEdgeDraw,
+    onStopRoadEdgeDraw,
+    onIsDrawingRoadEdge,
+    onIsDetectingRoadEdges,
+    onRemoveRoadEdge,
+    onClearRoadEdges,
+    onSetRoadOverlayVisible,
+    onSetHoveredRoadEdge,
     onGetSuggestedName,
     onSessionUpdate,
     initialOverrides,
@@ -293,6 +303,16 @@ export class ShapeToolbar {
     this.onSetCloudCover = onSetCloudCover || (() => {});
     this.onSetHomePoint = onSetHomePoint || (() => {});
     this.onGetHomePoint = onGetHomePoint || (() => null);
+    this.onGetRoadEdges = onGetRoadEdges || (() => []);
+    this.onAutoDetectRoadEdges = onAutoDetectRoadEdges || (async () => ({ detected: false, count: 0 }));
+    this.onStartRoadEdgeDraw = onStartRoadEdgeDraw || (() => {});
+    this.onStopRoadEdgeDraw = onStopRoadEdgeDraw || (() => {});
+    this.onIsDrawingRoadEdge = onIsDrawingRoadEdge || (() => false);
+    this.onIsDetectingRoadEdges = onIsDetectingRoadEdges || (() => false);
+    this.onRemoveRoadEdge = onRemoveRoadEdge || (() => {});
+    this.onClearRoadEdges = onClearRoadEdges || (() => {});
+    this.onSetRoadOverlayVisible = onSetRoadOverlayVisible || (() => {});
+    this.onSetHoveredRoadEdge = onSetHoveredRoadEdge || (() => {});
     this.onGetSuggestedName = onGetSuggestedName || (() => '');
     this.onSessionUpdate = onSessionUpdate || (() => {});
     this.showToast = showToast || console.log;
@@ -726,6 +746,24 @@ export class ShapeToolbar {
                     <polyline points="9 18 15 12 9 6"></polyline>
                   </svg>
                 </button>
+                <button type="button" class="selection-hub-btn" data-edit-subview="road_edges" title="Auto-detect or draw road frontage edges (15 m bande boisée avant)">
+                  <span class="selection-hub-icon">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                      <path d="M4 19L8 5"></path>
+                      <path d="M20 19L16 5"></path>
+                      <line x1="12" y1="6" x2="12" y2="9"></line>
+                      <line x1="12" y1="12" x2="12" y2="15"></line>
+                      <line x1="12" y1="18" x2="12" y2="20"></line>
+                    </svg>
+                  </span>
+                  <span class="selection-hub-text">
+                    <span class="selection-hub-title">Road Edges</span>
+                  </span>
+                  <span class="selection-hub-badge" data-edit-badge="road_edges" style="display: none;">0</span>
+                  <svg class="selection-hub-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <polyline points="9 18 15 12 9 6"></polyline>
+                  </svg>
+                </button>
               </div>
             </div>
             <div class="shape-edit-subscreen" style="display: none;">
@@ -840,6 +878,14 @@ export class ShapeToolbar {
                   </button>
                 </div>
               </div>
+              <div class="edit-subscreen-actions shape-building-actions" data-for="road_edges" style="display: none;">
+                <button class="btn btn-sm btn-accent btn-road-auto" type="button" title="Detect nearby roads from Quebec's official RQRR road network">
+                  <span class="btn-road-auto-label">Auto-Detect (QC Roads)</span>
+                </button>
+                <button class="btn btn-sm btn-road-draw" type="button" title="Click two points on the map to draw a road edge">
+                  <span class="btn-road-draw-label">Draw Road Edge</span>
+                </button>
+              </div>
               <div class="override-list" style="display: none;"></div>
             </div>
             <div class="shape-daily-energy-mount"></div>
@@ -898,6 +944,15 @@ export class ShapeToolbar {
       onSetCloudCover: (fraction) => this.onSetCloudCover(fraction),
       onSetHomePoint: (pt) => this.onSetHomePoint(pt),
       onGetHomePoint: () => this.onGetHomePoint(),
+      onGetRoadEdges: () => this.onGetRoadEdges(),
+      onAutoDetectRoadEdges: (ctxPoly) => this.onAutoDetectRoadEdges(ctxPoly),
+      onStartRoadEdgeDraw: (ctxPoly) => this.onStartRoadEdgeDraw(ctxPoly),
+      onStopRoadEdgeDraw: () => this.onStopRoadEdgeDraw(),
+      onIsDrawingRoadEdge: () => this.onIsDrawingRoadEdge(),
+      onIsDetectingRoadEdges: () => this.onIsDetectingRoadEdges(),
+      onRemoveRoadEdge: (id) => this.onRemoveRoadEdge(id),
+      onSetRoadOverlayVisible: (visible) => this.onSetRoadOverlayVisible(visible),
+      onSetHoveredRoadEdge: (id) => this.onSetHoveredRoadEdge(id),
       onGetOverrideCounts: () => ({
         geology: this.currentOverrides.filter((o) => o?.type === 'to_geology').length,
         buildings: this.currentOverrides.filter((o) => o?.type === 'building').length,
@@ -948,6 +1003,10 @@ export class ShapeToolbar {
     this.btnBuildingSimulate = this.element.querySelector('.btn-building-simulate');
     this.btnBuildingCanopyShape = this.element.querySelector('.btn-building-canopy-shape');
     this.btnBuildingCanopyWand = this.element.querySelector('.btn-building-canopy-wand');
+    this.btnRoadAuto = this.element.querySelector('.btn-road-auto');
+    this.btnRoadAutoLabel = this.element.querySelector('.btn-road-auto-label');
+    this.btnRoadDraw = this.element.querySelector('.btn-road-draw');
+    this.btnRoadDrawLabel = this.element.querySelector('.btn-road-draw-label');
     this.overrideList = this.element.querySelector('.override-list');
     this.btnHistoryBack = this.element.querySelector('.btn-history-back');
     this.btnHistoryForward = this.element.querySelector('.btn-history-forward');
@@ -1359,12 +1418,18 @@ export class ShapeToolbar {
     this.editHubButtons.forEach((btn) => {
       const sub = btn.getAttribute('data-edit-subview');
       btn.addEventListener('mouseenter', () => {
-        if (sub) {
+        if (sub === 'road_edges') {
+          this.onSetRoadOverlayVisible(true);
+        } else if (sub) {
           this.boxDrawer?.setHoveredSelectionType?.(sub);
         }
       });
       btn.addEventListener('mouseleave', () => {
-        this.boxDrawer?.setHoveredSelectionType?.(null);
+        if (sub === 'road_edges') {
+          this.onSetRoadOverlayVisible(this.editSubView === 'road_edges');
+        } else {
+          this.boxDrawer?.setHoveredSelectionType?.(null);
+        }
       });
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1443,6 +1508,23 @@ export class ShapeToolbar {
         e.stopPropagation();
         this.collapseMobileEdit();
         this.startOverrideObjectPick('building');
+      });
+    }
+    if (this.btnRoadAuto) {
+      this.btnRoadAuto.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const ctxPoly = this.boxDrawer?.getSelection?.()?.contextPolygon || null;
+        await this.onAutoDetectRoadEdges(ctxPoly);
+        this.refreshRoadEdgesUI();
+      });
+    }
+    if (this.btnRoadDraw) {
+      this.btnRoadDraw.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.collapseMobileEdit();
+        const ctxPoly = this.boxDrawer?.getSelection?.()?.contextPolygon || null;
+        this.onStartRoadEdgeDraw(ctxPoly);
+        this.refreshRoadEdgesUI();
       });
     }
 
@@ -1870,6 +1952,7 @@ export class ShapeToolbar {
       homePoint: siteExtras.homePoint || null,
       trenchWaypoints: Array.isArray(siteExtras.trenchWaypoints) ? siteExtras.trenchWaypoints : [],
       frontEdgeIndex: siteExtras.frontEdgeIndex ?? null,
+      roadEdges: Array.isArray(siteExtras.roadEdges) ? siteExtras.roadEdges : [],
       date,
       createdAt: Date.now(),
       updatedAt: Date.now()
@@ -1925,6 +2008,9 @@ export class ShapeToolbar {
       frontEdgeIndex: siteExtras.frontEdgeIndex !== undefined
         ? siteExtras.frontEdgeIndex
         : (this.savedViews[idx].frontEdgeIndex ?? null),
+      roadEdges: Array.isArray(siteExtras.roadEdges)
+        ? siteExtras.roadEdges
+        : (Array.isArray(this.savedViews[idx].roadEdges) ? this.savedViews[idx].roadEdges : []),
       updatedAt: Date.now()
     };
 
@@ -2880,13 +2966,18 @@ export class ShapeToolbar {
       subView === 'to_geology' ||
       subView === 'building' ||
       subView === 'already_cleared' ||
-      subView === 'remove_canopy';
+      subView === 'remove_canopy' ||
+      subView === 'road_edges';
     const next = valid ? subView : null;
     if (this.editSubView !== next) {
       this.closeWandPreviewAdjuster();
       this.closeOverlapMergePrompt();
       this.closeRoofAnalysisPrompt();
       this.buildingBuilder?.close?.(true);
+      if (this.editSubView === 'road_edges' && next !== 'road_edges') {
+        this.onStopRoadEdgeDraw();
+        this.onSetHoveredRoadEdge(null);
+      }
       if (this.boxDrawer?.isMoveMode) {
         this.boxDrawer.stopMoveMode();
       }
@@ -2915,7 +3006,8 @@ export class ShapeToolbar {
       to_geology: 'Mark Geology',
       building: 'Add Buildings',
       already_cleared: 'Already Cleared',
-      remove_canopy: 'Remove Canopy'
+      remove_canopy: 'Remove Canopy',
+      road_edges: 'Road Edges'
     };
     if (this.editSubscreenTitleEl) {
       this.editSubscreenTitleEl.textContent = next ? (titles[next] || '') : '';
@@ -2934,8 +3026,37 @@ export class ShapeToolbar {
       ? next
       : null;
     this.boxDrawer?.setVisibleOverrideType?.(visibleOverrideType);
+    this.onSetRoadOverlayVisible(next === 'road_edges');
+    this._syncRoadEdgeButtons();
 
     this.renderOverrideList();
+  }
+
+  _syncRoadEdgeButtons() {
+    const detecting = Boolean(this.onIsDetectingRoadEdges?.());
+    const drawing = Boolean(this.onIsDrawingRoadEdge?.());
+    if (this.btnRoadAuto) this.btnRoadAuto.disabled = detecting;
+    if (this.btnRoadAutoLabel) {
+      this.btnRoadAutoLabel.textContent = detecting ? 'Detecting roads…' : 'Auto-Detect (QC Roads)';
+    }
+    if (this.btnRoadDraw) {
+      this.btnRoadDraw.classList.toggle('active', drawing);
+      this.btnRoadDraw.classList.toggle('btn-accent', drawing);
+    }
+    if (this.btnRoadDrawLabel) {
+      this.btnRoadDrawLabel.textContent = drawing ? 'Drawing… (Esc to cancel)' : 'Draw Road Edge';
+    }
+  }
+
+  refreshRoadEdgesUI() {
+    this._syncRoadEdgeButtons();
+    const sel = this.boxDrawer?.getSelection?.();
+    const panelCount = sel?.polygons?.length || (sel?.polygon ? 1 : 0);
+    this._updateEditHubBadges(panelCount);
+    if (this.editSubView === 'road_edges') {
+      this.renderOverrideList();
+    }
+    this.newProfileWizard?.refresh?.();
   }
 
   _getPanelAreaListItems() {
@@ -3005,7 +3126,8 @@ export class ShapeToolbar {
       to_geology: (this.currentOverrides || []).filter((ov) => ov?.type === 'to_geology').length,
       building: (this.currentOverrides || []).filter((ov) => ov?.type === 'building').length,
       already_cleared: (this.currentOverrides || []).filter((ov) => ov?.type === 'already_cleared').length,
-      remove_canopy: (this.currentOverrides || []).filter((ov) => ov?.type === 'remove_canopy').length
+      remove_canopy: (this.currentOverrides || []).filter((ov) => ov?.type === 'remove_canopy').length,
+      road_edges: (this.onGetRoadEdges?.() || []).length
     };
     Object.entries(counts).forEach(([key, count]) => {
       const badge = this.element.querySelector(`[data-edit-badge="${key}"]`);
@@ -3056,6 +3178,50 @@ export class ShapeToolbar {
 
     this.overrideList.style.display = 'flex';
     if (!this._panelAreaThumbs) this._panelAreaThumbs = new Map();
+
+    if (this.editSubView === 'road_edges') {
+      const edges = this.onGetRoadEdges?.() || [];
+      if (edges.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'subscreen-empty';
+        empty.textContent = 'No road edges marked yet. Auto-detect nearby Quebec roads or draw one manually (applies 15 m front wooded buffer).';
+        this.overrideList.appendChild(empty);
+        return;
+      }
+      edges.forEach((re) => {
+        const item = document.createElement('div');
+        item.className = 'override-item';
+        const metaParts = [re.source === 'auto' ? 'QC RQRR' : 'Manual'];
+        if (Number.isFinite(re.lengthM) && re.lengthM > 0) metaParts.push(`${re.lengthM} m`);
+        if (Number.isFinite(re.distanceM)) metaParts.push(`${re.distanceM} m from lot`);
+        item.innerHTML = `
+          <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove road edge">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+          </button>
+          <div class="override-item-title">
+            <span class="override-item-name"></span>
+            <span class="subscreen-item-area"></span>
+          </div>
+        `;
+        item.querySelector('.override-item-name').textContent = re.name || 'Road Edge';
+        item.querySelector('.subscreen-item-area').textContent = metaParts.join(' · ');
+        item.addEventListener('pointerenter', (e) => {
+          if (e.pointerType === 'mouse') this.onSetHoveredRoadEdge(re.id);
+        });
+        item.addEventListener('pointerleave', (e) => {
+          if (e.pointerType === 'mouse') this.onSetHoveredRoadEdge(null);
+        });
+        item.querySelector('.btn-delete-override').addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.onRemoveRoadEdge(re.id);
+        });
+        this.overrideList.appendChild(item);
+      });
+      return;
+    }
 
     if (this.editSubView === 'shadow_border') {
       const sel = this.boxDrawer?.getSelection?.();

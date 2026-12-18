@@ -253,3 +253,41 @@ class SiteConstraintsResponse(BaseModel):
     trench: TrenchSummary
     cadastre: Optional[CadastreResult] = None
     permit_profile: Optional[ClearingPermitProfile] = None
+
+
+class RoadEdgesRequest(BaseModel):
+    context_polygon: List[List[float]] = Field(
+        ...,
+        min_length=3,
+        max_length=2000,
+        description="Shadow Border / property lot polygon ring [[lon, lat], ...]",
+    )
+    search_radius_m: float = Field(
+        default=100.0,
+        ge=10.0,
+        le=500.0,
+        description="Maximum search distance in meters from the property boundary",
+    )
+
+    @field_validator("context_polygon")
+    @classmethod
+    def validate_road_context_polygon(cls, v: List[List[float]]) -> List[List[float]]:
+        if len(v) < 3 or len(v) > 2000:
+            raise ValueError("context_polygon must have between 3 and 2000 vertices.")
+        return [_validate_wgs84_point(pt, "context_polygon vertex") for pt in v]
+
+
+class DetectedRoadEdge(BaseModel):
+    name: str = "Road"
+    classification: Optional[str] = None
+    distance_m: float = 0.0
+    length_m: float = 0.0
+    coords: List[List[float]] = Field(default_factory=list)
+    nearest_edge_index: Optional[int] = None
+
+
+class RoadEdgesResponse(BaseModel):
+    detected: bool = False
+    available: bool = True
+    source: str = "MRNF RQRR — Référentiel québécois du réseau routier (Données Québec)"
+    roads: List[DetectedRoadEdge] = Field(default_factory=list)

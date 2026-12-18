@@ -120,6 +120,40 @@ test('computeClearingAreaM2 subtracts overlapping already_cleared areas and dedu
   assert.ok(Math.abs(dedupArea - baseArea) / baseArea < 0.001);
 });
 
+test('estimateSystemCost supports multiple custom roadEdges for front buffer conflict', () => {
+  const lot = [
+    [-74.270, 45.776],
+    [-74.268, 45.776],
+    [-74.268, 45.778],
+    [-74.270, 45.778],
+    [-74.270, 45.776]
+  ];
+  const southRoad = {
+    id: 'road_1',
+    name: 'Chemin Test',
+    source: 'manual',
+    coords: [[-74.270, 45.776], [-74.268, 45.776]]
+  };
+  const nearSouthClearing = [
+    [-74.2692, 45.77602],
+    [-74.2688, 45.77602],
+    [-74.2688, 45.77610],
+    [-74.2692, 45.77610],
+    [-74.2692, 45.77602]
+  ];
+  const est = estimateSystemCost({
+    panelCount: 20,
+    installedDcKw: 11,
+    acCapacityKw: 10,
+    contextPolygon: lot,
+    roadEdges: [southRoad],
+    shadeOverrides: [{ type: 'remove_canopy', polygon: nearSouthClearing }]
+  });
+  assert.equal(est.permitReadiness.roadEdgeCount, 1);
+  assert.equal(est.permitReadiness.frontBufferZones.length, 1);
+  assert.equal(est.permitReadiness.frontBufferConflict, true);
+});
+
 test('sizeFeederConductor respects 3% max voltage drop and scales with distance & power', () => {
   const shortRun = sizeFeederConductor({ powerKw: 10, distanceM: 30, feederType: 'ac', material: 'aluminum', maxVoltageDropPct: 3.0 });
   const longHeavyRun = sizeFeederConductor({ powerKw: 40, distanceM: 140, feederType: 'ac', material: 'aluminum', maxVoltageDropPct: 3.0 });

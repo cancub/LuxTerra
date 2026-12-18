@@ -457,6 +457,83 @@ export function compute25YearProjection({
   };
 }
 
+function _computeSegmentInwardBuffer(p1, p2, centroid, bufferMeters) {
+  const midLat = (p1[1] + p2[1]) / 2;
+  const mPerLon = 111320 * Math.max(0.1, Math.cos((midLat * Math.PI) / 180));
+  const mPerLat = 111132;
+
+  const dx = (p2[0] - p1[0]) * mPerLon;
+  const dy = (p2[1] - p1[1]) * mPerLat;
+  const len = Math.hypot(dx, dy);
+  if (len < 1) return null;
+
+  let nx = -dy / len;
+  let ny = dx / len;
+  if (centroid) {
+    const toCx = (centroid[0] - p1[0]) * mPerLon;
+    const toCy = (centroid[1] - p1[1]) * mPerLat;
+    if (nx * toCx + ny * toCy < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+  }
+
+  const dLon = (nx * bufferMeters) / mPerLon;
+  const dLat = (ny * bufferMeters) / mPerLat;
+  const q2 = [p2[0] + dLon, p2[1] + dLat];
+  const q1 = [p1[0] + dLon, p1[1] + dLat];
+
+  return {
+    edge: [p1, p2],
+    polygon: [p1, p2, q2, q1, p1],
+    bufferMeters
+  };
+}
+
+/**
+ * Compute inward rectangular buffer polygon(s) along one or more road edges
+ * (bande boisée avant), supporting both explicit road-edge polylines (`roadEdges`)
+ * and legacy `frontEdgeIndex` on `lotRing`.
+ */
+export function computeFrontBufferZones(
+  lotRing,
+  { frontEdgeIndex = null, roadEdges = [] } = {},
+  bufferMeters = FRONT_WOODED_BUFFER_M
+) {
+  const hasLot = Array.isArray(lotRing) && lotRing.length >= 3;
+  const last = hasLot ? lotRing[lotRing.length - 1] : null;
+  const pts = hasLot && lotRing.length > 1 && lotRing[0][0] === last[0] && lotRing[0][1] === last[1]
+    ? lotRing.slice(0, -1)
+    : (hasLot ? lotRing : []);
+  const centroid = pts.length >= 3 ? computePolygonCentroid(pts) : null;
+
+  const zones = [];
+  if (Array.isArray(roadEdges) && roadEdges.length > 0) {
+    for (const re of roadEdges) {
+      const coords = Array.isArray(re?.coords) ? re.coords : null;
+      if (!coords || coords.length < 2) continue;
+      for (let i = 0; i < coords.length - 1; i++) {
+        const z = _computeSegmentInwardBuffer(coords[i], coords[i + 1], centroid, bufferMeters);
+        if (z) {
+          zones.push({
+            ...z,
+            id: re.id || null,
+            name: re.name || 'Road Edge',
+            source: re.source || 'manual'
+          });
+        }
+      }
+    }
+    if (zones.length > 0) return zones;
+  }
+
+  const legacy = computeFrontBufferZone(lotRing, frontEdgeIndex, bufferMeters);
+  if (legacy) {
+    zones.push({ ...legacy, id: 'legacy-front-edge', name: 'Road Edge', source: 'manual' });
+  }
+  return zones;
+}
+
 /**
  * Compute an inward rectangular buffer polygon along a selected lot edge (bande boisée avant)
  * and test whether any clearing polygon vertex/centroid intrudes into it.
@@ -532,6 +609,7 @@ export function computePermitReadiness({
   siteConstraints = null,
   annualSimulation = null,
   frontEdgeIndex = null,
+  roadEdges = [],
   frontBufferMeters = FRONT_WOODED_BUFFER_M,
   rateDTier2 = 0.107
 } = {}) {
@@ -586,21 +664,28 @@ export function computePermitReadiness({
     backendPermit?.likely_mature_dbh ?? ((Number(terrain?.clearing_avg_height_m) || 0) >= 5.0)
   );
 
-  const frontBufferZone = computeFrontBufferZone(contextPolygon, frontEdgeIndex, frontBufferMeters);
+  const frontBufferZones = computeFrontBufferZones(contextPolygon, { frontEdgeIndex, roadEdges }, frontBufferMeters);
+  const frontBufferZone = frontBufferZones[0] || null;
+  const roadEdgeCount = Array.isArray(roadEdges) && roadEdges.length > 0
+    ? roadEdges.length
+    : (frontEdgeIndex !== null ? 1 : 0);
   let frontBufferConflict = false;
-  if (frontBufferZone && Array.isArray(shadeOverrides)) {
+  if (frontBufferZones.length > 0 && Array.isArray(shadeOverrides)) {
     for (const ov of shadeOverrides) {
       if (ov?.type !== 'remove_canopy') continue;
-      if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
-        const centroid = computePolygonCentroid(ov.polygon);
-        if ((centroid && pointInRing(centroid, frontBufferZone.polygon)) || ov.polygon.some((pt) => pointInRing(pt, frontBufferZone.polygon))) {
+      const ovCentroid = Array.isArray(ov.polygon) && ov.polygon.length >= 3
+        ? computePolygonCentroid(ov.polygon)
+        : (Array.isArray(ov.center) ? ov.center : null);
+      for (const zone of frontBufferZones) {
+        if (
+          (ovCentroid && pointInRing(ovCentroid, zone.polygon)) ||
+          (Array.isArray(ov.polygon) && ov.polygon.some((pt) => pointInRing(pt, zone.polygon)))
+        ) {
           frontBufferConflict = true;
           break;
         }
-      } else if (Array.isArray(ov.center) && pointInRing(ov.center, frontBufferZone.polygon)) {
-        frontBufferConflict = true;
-        break;
       }
+      if (frontBufferConflict) break;
     }
   }
 
@@ -640,7 +725,9 @@ export function computePermitReadiness({
     minClearingSetbackM,
     likelyMatureDbh,
     frontEdgeIndex,
+    roadEdgeCount,
     frontBufferZone,
+    frontBufferZones,
     frontBufferConflict,
     annualCanopyLossKwh,
     remainingShadeValueCad,
@@ -659,6 +746,7 @@ export function estimateSystemCost({
   panelPolygons = [],
   contextPolygon = null,
   frontEdgeIndex = null,
+  roadEdges = [],
   homePoint = null,
   trenchWaypoints = [],
   shadeOverrides = [],
@@ -960,6 +1048,7 @@ export function estimateSystemCost({
       siteConstraints,
       annualSimulation,
       frontEdgeIndex,
+      roadEdges,
       rateDTier2: cfg.rateDTier2
     }),
     alerts

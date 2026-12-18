@@ -1582,6 +1582,20 @@ if (appContainer) {
       costEstimatorPanel?.setHomePoint?.(pt);
     },
     onGetHomePoint: () => costEstimatorPanel?.homePoint || null,
+    onGetRoadEdges: () => costEstimatorPanel?.getRoadEdges?.() || [],
+    onAutoDetectRoadEdges: async (ctxPoly) => costEstimatorPanel?.autoDetectRoadEdges?.(ctxPoly) || { detected: false, count: 0 },
+    onStartRoadEdgeDraw: (ctxPoly) => costEstimatorPanel?.startPickingRoadEdge?.(ctxPoly),
+    onStopRoadEdgeDraw: () => {
+      if (costEstimatorPanel?.isPickingRoadEdge) {
+        costEstimatorPanel.stopPickingMode();
+      }
+    },
+    onIsDrawingRoadEdge: () => Boolean(costEstimatorPanel?.isPickingRoadEdge),
+    onIsDetectingRoadEdges: () => Boolean(costEstimatorPanel?.isDetectingRoads),
+    onRemoveRoadEdge: (id) => costEstimatorPanel?.removeRoadEdge?.(id),
+    onClearRoadEdges: () => costEstimatorPanel?.clearRoadEdges?.(),
+    onSetRoadOverlayVisible: (visible) => costEstimatorPanel?.setRoadOverlayVisible?.(visible),
+    onSetHoveredRoadEdge: (id) => costEstimatorPanel?.setHoveredRoadEdgeId?.(id),
     onGetSuggestedName: () => costEstimatorPanel?.selectedLocation?.name || '',
     onRestoreView: (view) => {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];
@@ -1596,6 +1610,7 @@ if (appContainer) {
           homePoint: view.homePoint || null,
           trenchWaypoints: view.trenchWaypoints || [],
           frontEdgeIndex: view.frontEdgeIndex ?? null,
+          roadEdges: Array.isArray(view.roadEdges) ? view.roadEdges : [],
           panelPolygons: nextPanelPolygons
         });
       }
@@ -1664,6 +1679,9 @@ if (appContainer) {
 
   costEstimatorPanel = new CostEstimatorPanel(map, {
     showToast,
+    onSiteLayoutChanged: () => {
+      shapeToolbar?.refreshRoadEdgesUI?.();
+    },
     onCostUpdated: (est) => {
       if (costEstimatorBtn) {
         costEstimatorBtn.classList.toggle('active', Boolean(costEstimatorPanel?.isOpen));

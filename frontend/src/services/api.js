@@ -223,6 +223,17 @@ export async function fetchSiteConstraints(payload, signal = null, timeoutMs = 1
 }
 
 /**
+ * Auto-detect road edges near a property boundary using Quebec's official RQRR road network.
+ */
+export async function detectRoadEdges(contextPolygon, options = {}) {
+  const payload = {
+    context_polygon: contextPolygon,
+    ...(Number.isFinite(options.searchRadiusM) ? { search_radius_m: options.searchRadiusM } : {}),
+  };
+  return postJsonWithTimeout('/api/site/roads', payload, options.signal || null, options.timeoutMs || 15000, 'Road edge detection failed');
+}
+
+/**
  * Run a 12-month climatology-weighted site-specific solar yield simulation
  * using HRDEM LiDAR DTM/DSM, seasonal canopy phenology, shade overrides,
  * row self-shading, and Quebec monthly cloud & snow-soiling factors.

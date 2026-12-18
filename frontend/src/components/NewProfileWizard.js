@@ -55,6 +55,15 @@ export class NewProfileWizard {
     this.onSetCloudCover = options.onSetCloudCover || (() => {});
     this.onSetHomePoint = options.onSetHomePoint || (() => {});
     this.onGetHomePoint = options.onGetHomePoint || (() => null);
+    this.onGetRoadEdges = options.onGetRoadEdges || (() => []);
+    this.onAutoDetectRoadEdges = options.onAutoDetectRoadEdges || (async () => ({ detected: false, count: 0 }));
+    this.onStartRoadEdgeDraw = options.onStartRoadEdgeDraw || (() => {});
+    this.onStopRoadEdgeDraw = options.onStopRoadEdgeDraw || (() => {});
+    this.onIsDrawingRoadEdge = options.onIsDrawingRoadEdge || (() => false);
+    this.onIsDetectingRoadEdges = options.onIsDetectingRoadEdges || (() => false);
+    this.onRemoveRoadEdge = options.onRemoveRoadEdge || (() => {});
+    this.onSetRoadOverlayVisible = options.onSetRoadOverlayVisible || (() => {});
+    this.onSetHoveredRoadEdge = options.onSetHoveredRoadEdge || (() => {});
     this.onGetOverrideCounts = options.onGetOverrideCounts || (() => ({ geology: 0, alreadyCleared: 0, canopy: 0 }));
     this.onGetSuggestedName = options.onGetSuggestedName || (() => '');
     this.onSaveProfile = options.onSaveProfile || (() => {});
@@ -328,6 +337,9 @@ export class NewProfileWizard {
 
   _stopActiveSelectionTools() {
     this.onCloseWandAdjuster();
+    this.onStopRoadEdgeDraw();
+    this.onSetHoveredRoadEdge(null);
+    this.onSetRoadOverlayVisible(false);
     this.boxDrawer?.setHoveredOverrideId?.(null);
     this.boxDrawer?.setHoveredSelectionType?.(null);
     if (this.boxDrawer?.isDrawingActive) {
@@ -369,6 +381,10 @@ export class NewProfileWizard {
       this.panelsViewMode = 'potential';
       this.boxDrawer?.setVisibleOverrideType?.(null);
       this.onSetOverlays({ potential: true, canopy: false, shadows: false, geology: false });
+    } else if (subView === 'road_edges') {
+      this.boxDrawer?.setVisibleOverrideType?.(null);
+      this.onSetOverlays({ canopy: false, geology: false, shadows: false, potential: false });
+      this.onSetRoadOverlayVisible(true);
     } else {
       this.selectionSubView = null;
       this.boxDrawer?.setVisibleOverrideType?.(null);
@@ -589,6 +605,13 @@ export class NewProfileWizard {
             panelCount || 0,
             `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 2 7 12 12 22 7 12 2"></polygon><line x1="12" y1="15" x2="12" y2="21"></line><line x1="9" y1="18" x2="15" y2="18"></line></svg>`
           )}
+          ${renderHubBtn(
+            'road_edges',
+            'Road Edges',
+            'Auto-detect or draw frontage',
+            (this.onGetRoadEdges() || []).length,
+            `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19L8 5"></path><path d="M20 19L16 5"></path><line x1="12" y1="6" x2="12" y2="9"></line><line x1="12" y1="12" x2="12" y2="15"></line><line x1="12" y1="18" x2="12" y2="20"></line></svg>`
+          )}
         </div>
         <div class="wizard-actions-row">
           <button type="button" class="btn btn-sm btn-accent wizard-btn-step3-done">Done →</button>
@@ -692,6 +715,42 @@ export class NewProfileWizard {
           <button type="button" class="btn btn-sm wizard-btn-can-shape">Shape Builder</button>
         </div>
         ${this._renderSelectionItemsHtml('remove_canopy')}
+      `;
+    }
+
+    if (this.selectionSubView === 'road_edges') {
+      const edges = this.onGetRoadEdges() || [];
+      const detecting = Boolean(this.onIsDetectingRoadEdges());
+      const drawing = Boolean(this.onIsDrawingRoadEdge());
+      const listHtml = edges.length === 0
+        ? '<div class="subscreen-empty">No road edges marked yet.</div>'
+        : `<div class="wizard-items-list">${edges.map((re) => {
+            const parts = [re.source === 'auto' ? 'QC RQRR' : 'Manual'];
+            if (Number.isFinite(re.lengthM) && re.lengthM > 0) parts.push(`${re.lengthM} m`);
+            if (Number.isFinite(re.distanceM)) parts.push(`${re.distanceM} m from lot`);
+            return `
+              <div class="override-item" data-wizard-road-id="${escapeHtml(re.id)}">
+                <button type="button" class="btn btn-sm btn-square-icon btn-delete-override wizard-btn-del-road" data-del-road-id="${escapeHtml(re.id)}" title="Remove road edge">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="3 6 5 6 21 6"></polyline>
+                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+                  </svg>
+                </button>
+                <div class="override-item-title">
+                  <span class="override-item-name">${escapeHtml(re.name || 'Road Edge')}</span>
+                  <span class="subscreen-item-area">${escapeHtml(parts.join(' · '))}</span>
+                </div>
+              </div>
+            `;
+          }).join('')}</div>`;
+      return `
+        ${backHeader('Road Edges')}
+        <div class="wizard-desc">Detect nearby roads from Quebec's official RQRR network or draw road edges manually to check the 15 m front wooded buffer.</div>
+        <div class="wizard-actions-col">
+          <button type="button" class="btn btn-sm btn-accent wizard-btn-road-auto" ${detecting ? 'disabled' : ''}>${detecting ? 'Detecting roads…' : 'Auto-Detect (QC Roads)'}</button>
+          <button type="button" class="btn btn-sm ${drawing ? 'active btn-accent' : ''} wizard-btn-road-draw">${drawing ? 'Drawing… (Esc to cancel)' : 'Draw Road Edge'}</button>
+        </div>
+        ${listHtml}
       `;
     }
 
@@ -877,12 +936,18 @@ export class NewProfileWizard {
     this.container.querySelectorAll('[data-open-subview]').forEach((btn) => {
       const subView = btn.getAttribute('data-open-subview');
       btn.addEventListener('mouseenter', () => {
-        if (subView) {
+        if (subView === 'road_edges') {
+          this.onSetRoadOverlayVisible(true);
+        } else if (subView) {
           this.boxDrawer?.setHoveredSelectionType?.(subView);
         }
       });
       btn.addEventListener('mouseleave', () => {
-        this.boxDrawer?.setHoveredSelectionType?.(null);
+        if (subView === 'road_edges') {
+          this.onSetRoadOverlayVisible(this.selectionSubView === 'road_edges');
+        } else {
+          this.boxDrawer?.setHoveredSelectionType?.(null);
+        }
       });
       btn.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1046,6 +1111,41 @@ export class NewProfileWizard {
         const mode = btn.getAttribute('data-canopy-view');
         if (mode === 'canopy' || mode === 'potential') {
           this._setCanopyViewMode(mode);
+        }
+      });
+    });
+
+    // Road Edges sub-screen
+    const roadAutoBtn = this.container.querySelector('.wizard-btn-road-auto');
+    if (roadAutoBtn) {
+      roadAutoBtn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const ctxPoly = this.boxDrawer?.getSelection?.()?.contextPolygon || null;
+        await this.onAutoDetectRoadEdges(ctxPoly);
+        if (this.isActive) this.render();
+      });
+    }
+    const roadDrawBtn = this.container.querySelector('.wizard-btn-road-draw');
+    if (roadDrawBtn) {
+      roadDrawBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const ctxPoly = this.boxDrawer?.getSelection?.()?.contextPolygon || null;
+        this.onStartRoadEdgeDraw(ctxPoly);
+        if (this.isActive) this.render();
+      });
+    }
+    this.container.querySelectorAll('[data-wizard-road-id]').forEach((row) => {
+      const roadId = row.getAttribute('data-wizard-road-id');
+      row.addEventListener('mouseenter', () => this.onSetHoveredRoadEdge(roadId));
+      row.addEventListener('mouseleave', () => this.onSetHoveredRoadEdge(null));
+    });
+    this.container.querySelectorAll('.wizard-btn-del-road').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const roadId = btn.getAttribute('data-del-road-id');
+        if (roadId) {
+          this.onRemoveRoadEdge(roadId);
+          if (this.isActive) this.render();
         }
       });
     });

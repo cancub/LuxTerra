@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, Query
 from pyproj import Transformer
 from rasterio.features import geometry_mask
 from shapely.geometry import LineString, Polygon, mapping, shape
-from shapely.ops import transform as shapely_transform, unary_union
+from shapely.ops import linemerge, transform as shapely_transform, unary_union
 
 from ..dependencies import get_elevation_provider
 from ..interfaces.elevation_source import ElevationProvider
@@ -35,9 +35,12 @@ logger = logging.getLogger(__name__)
 from ..schemas.site import (
     CadastreResult,
     ClearingPermitProfile,
+    DetectedRoadEdge,
     EcoforestryResult,
     GeologyZoneEstimate,
     HydrographyCheckResult,
+    RoadEdgesRequest,
+    RoadEdgesResponse,
     SiteConstraintsRequest,
     SiteConstraintsResponse,
     TerrainProfile,
@@ -63,6 +66,13 @@ MRNF_CADASTRE_URL = (
     "https://services3.arcgis.com/0lL78GhXbg1Po7WO/arcgis/rest/services/"
     "cadastre_bd_allegee/FeatureServer/0/query"
 )
+
+MRNF_RQRR_BASE_URL = (
+    "https://servicescarto.mern.gouv.qc.ca/pes/rest/services/"
+    "Territoire/RQRR/MapServer"
+)
+# Vehicular road layers in RQRR (excludes 0=Structure, 8=Piétonne, 9=Maritime)
+MRNF_RQRR_ROAD_LAYERS = (1, 2, 3, 4, 5, 6, 7)
 
 HTTP_TIMEOUT_SECONDS = 5.0
 GIS_CACHE_TTL_SECONDS = 900.0  # 15 minutes
@@ -1212,6 +1222,162 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
         )
     except Exception:
         return CadastreResult(detected=False, available=False)
+
+
+def _extract_line_parts(geom: Any) -> List[LineString]:
+    """Extract non-empty LineString parts from a Shapely geometry."""
+    if geom is None or geom.is_empty:
+        return []
+    if geom.geom_type == "LineString":
+        return [geom] if geom.length > 0.5 else []
+    if geom.geom_type in ("MultiLineString", "GeometryCollection"):
+        parts: List[LineString] = []
+        for sub in geom.geoms:
+            parts.extend(_extract_line_parts(sub))
+        return parts
+    return []
+
+
+def _nearest_lot_edge_index(lot_ring_utm: List[Tuple[float, float]], line_utm: LineString) -> Optional[int]:
+    if len(lot_ring_utm) < 3:
+        return None
+    pts = lot_ring_utm[:-1] if len(lot_ring_utm) > 1 and lot_ring_utm[0] == lot_ring_utm[-1] else lot_ring_utm
+    if len(pts) < 3:
+        return None
+    best_idx: Optional[int] = None
+    best_dist = float("inf")
+    for i in range(len(pts)):
+        a = pts[i]
+        b = pts[(i + 1) % len(pts)]
+        if a == b:
+            continue
+        seg = LineString([a, b])
+        d = float(seg.distance(line_utm))
+        if d < best_dist:
+            best_dist = d
+            best_idx = i
+    return best_idx
+
+
+async def _query_rqrr_roads(
+    context_polygon: List[List[float]],
+    search_radius_m: float = 100.0,
+) -> RoadEdgesResponse:
+    """Query Quebec's official MRNF RQRR road network near a property lot polygon."""
+    lot_polys = _to_valid_polygons([context_polygon])
+    if not lot_polys:
+        return RoadEdgesResponse(detected=False, available=True, roads=[])
+
+    lot_wgs = lot_polys[0]
+    minx, miny, maxx, maxy = lot_wgs.bounds
+    mid_lat = (miny + maxy) / 2.0
+    pad_lat = (search_radius_m + 30.0) / 111132.0
+    pad_lon = (search_radius_m + 30.0) / (111320.0 * max(0.15, math.cos(math.radians(mid_lat))))
+    query_bbox = [minx - pad_lon, miny - pad_lat, maxx + pad_lon, maxy + pad_lat]
+
+    cache_key = _quantize_bbox_key("rqrr", query_bbox)
+    hit, raw_features = _cache_get(cache_key)
+    if not hit:
+        envelope = f"{query_bbox[0]},{query_bbox[1]},{query_bbox[2]},{query_bbox[3]}"
+        params = {
+            "geometry": envelope,
+            "geometryType": "esriGeometryEnvelope",
+            "inSR": "4326",
+            "spatialRel": "esriSpatialRelIntersects",
+            "outFields": "ODONYME,CLASSIFICATION_ROUTIERE,ODONYME_RECOMPOSE_NORMAL_DROITE",
+            "outSR": "4326",
+            "returnGeometry": "true",
+            "f": "geojson",
+        }
+
+        async def _fetch_layer(layer_id: int) -> Optional[List[Dict[str, Any]]]:
+            try:
+                data = await _fetch_json_async(f"{MRNF_RQRR_BASE_URL}/{layer_id}/query", params)
+                feats = data.get("features")
+                return feats if isinstance(feats, list) else []
+            except Exception as exc:
+                logger.debug("RQRR layer %d query failed: %s", layer_id, exc)
+                return None
+
+        results = await asyncio.gather(*(_fetch_layer(lid) for lid in MRNF_RQRR_ROAD_LAYERS))
+        if all(r is None for r in results):
+            return RoadEdgesResponse(detected=False, available=False, roads=[])
+        raw_features = [f for r in results if r for f in r if isinstance(f, dict)]
+        _cache_set(cache_key, raw_features)
+
+    if not raw_features:
+        return RoadEdgesResponse(detected=False, available=True, roads=[])
+
+    tr_to_utm, tr_to_wgs = _resolve_utm_transformers([context_polygon], fallback=((minx + maxx) / 2.0, mid_lat))
+    lot_utm = shapely_transform(tr_to_utm.transform, lot_wgs)
+    lot_ring_utm = [tr_to_utm.transform(float(pt[0]), float(pt[1])) for pt in context_polygon]
+    clip_zone = lot_utm.buffer(float(search_radius_m))
+
+    grouped: Dict[Tuple[str, Optional[str]], List[LineString]] = {}
+    for feat in raw_features:
+        geom_raw = feat.get("geometry")
+        if not geom_raw:
+            continue
+        try:
+            geom = shape(geom_raw)
+        except Exception:
+            continue
+        if geom.is_empty:
+            continue
+        utm_geom = shapely_transform(tr_to_utm.transform, geom)
+        dist = float(lot_utm.distance(utm_geom))
+        if dist > search_radius_m:
+            continue
+        clipped = utm_geom.intersection(clip_zone)
+        parts = _extract_line_parts(clipped)
+        if not parts:
+            continue
+        props = feat.get("properties") or feat.get("attributes") or {}
+        name = str(
+            props.get("ODONYME")
+            or props.get("ODONYME_RECOMPOSE_NORMAL_DROITE")
+            or "Unnamed Road"
+        ).strip() or "Unnamed Road"
+        classification = str(props.get("CLASSIFICATION_ROUTIERE") or "").strip() or None
+        grouped.setdefault((name, classification), []).extend(parts)
+
+    roads: List[DetectedRoadEdge] = []
+    for (name, classification), parts in grouped.items():
+        merged = linemerge(parts) if len(parts) > 1 else parts[0]
+        for line in _extract_line_parts(merged):
+            dist = float(lot_utm.distance(line))
+            if dist > search_radius_m:
+                continue
+            # Also clip tightly to the frontage span (distance + 25 m buffer) so long rural roads stay near the plot
+            frontage_clip = lot_utm.buffer(min(float(search_radius_m), dist + 25.0))
+            frontage_geom = line.intersection(frontage_clip)
+            for seg in _extract_line_parts(frontage_geom):
+                if seg.length < 3.0:
+                    continue
+                simp = seg.simplify(1.0, preserve_topology=True)
+                wgs_line = shapely_transform(tr_to_wgs.transform, simp)
+                coords = [[round(float(x), 7), round(float(y), 7)] for x, y in wgs_line.coords]
+                if len(coords) < 2:
+                    continue
+                roads.append(
+                    DetectedRoadEdge(
+                        name=name,
+                        classification=classification,
+                        distance_m=round(dist, 1),
+                        length_m=round(float(seg.length), 1),
+                        coords=coords,
+                        nearest_edge_index=_nearest_lot_edge_index(lot_ring_utm, seg),
+                    )
+                )
+
+    roads.sort(key=lambda r: (r.distance_m, -r.length_m))
+    return RoadEdgesResponse(detected=len(roads) > 0, available=True, roads=roads[:12])
+
+
+@router.post("/roads", response_model=RoadEdgesResponse)
+async def detect_site_roads(request: RoadEdgesRequest) -> RoadEdgesResponse:
+    """Detect nearby official Quebec (MRNF RQRR) road segments adjacent to a property polygon."""
+    return await _query_rqrr_roads(request.context_polygon, request.search_radius_m)
 
 
 @router.get("/cadastre", response_model=CadastreResult)
