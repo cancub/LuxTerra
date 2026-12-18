@@ -112,14 +112,22 @@ export class BoxDrawer {
   }
 
   initLayers() {
-    if (this.map.isStyleLoaded()) {
-      this.addMapLayers();
+    const ensureLayers = () => {
+      try {
+        this.addMapLayers();
+      } catch (_) {}
+    };
+    if (this.map.isStyleLoaded?.() || this.map.loaded?.()) {
+      ensureLayers();
     } else {
-      this.map.on('load', () => this.addMapLayers());
+      this.map.on('load', ensureLayers);
     }
+    this.map.on?.('styledata', ensureLayers);
+    this.map.on?.('style.load', ensureLayers);
   }
 
   addMapLayers() {
+    if (!this.map || (typeof this.map.getStyle === 'function' && !this.map.getStyle())) return;
     if (this.map.getSource('draw-box-source')) return;
 
     this.map.addSource('draw-box-source', {
@@ -982,6 +990,9 @@ export class BoxDrawer {
   }
 
   renderOverlapHighlight() {
+    if (typeof this.map.getSource === 'function' && !this.map.getSource('draw-overlap-highlight-source') && this.map.isStyleLoaded?.()) {
+      try { this.addMapLayers(); } catch (_) {}
+    }
     const src = typeof this.map.getSource === 'function' ? this.map.getSource('draw-overlap-highlight-source') : null;
     if (!src) return;
     let rings = this.overlapHighlightPolygons || [];
