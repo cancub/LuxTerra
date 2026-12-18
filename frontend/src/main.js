@@ -1386,10 +1386,13 @@ if (appContainer) {
           ? 'Mark Geology'
           : overrideType === 'already_cleared'
             ? 'Already Cleared'
-            : 'Remove Canopy';
+            : overrideType === 'building'
+              ? 'Add Building'
+              : 'Remove Canopy';
         badge.classList.toggle('is-geology', overrideType === 'to_geology');
         badge.classList.toggle('is-cleared', overrideType === 'already_cleared');
         badge.classList.toggle('is-canopy', overrideType === 'remove_canopy');
+        badge.classList.toggle('is-building', overrideType === 'building');
       }
       el.style.display = 'flex';
     } else {

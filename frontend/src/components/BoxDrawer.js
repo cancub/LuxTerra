@@ -808,9 +808,11 @@ export class BoxDrawer {
       ? 'Mark Geology'
       : type === 'already_cleared'
         ? 'Already Cleared'
-        : type === 'shadow_region'
-          ? 'Shadow Region'
-          : 'Remove Canopy';
+        : type === 'building'
+          ? 'Add Building'
+          : type === 'shadow_region'
+            ? 'Shadow Region'
+            : 'Remove Canopy';
     const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
     const wandBtn = onSwitchToWand
       ? '<button type="button" class="draw-tooltip-wand" title="Switch to Magic Wand 1-click object select">Wand</button>'
@@ -887,9 +889,11 @@ export class BoxDrawer {
       ? 'Mark Geology'
       : type === 'already_cleared'
         ? 'Already Cleared'
-        : type === 'shadow_border_cadastre'
-          ? 'Cadastre Lot'
-          : 'Remove Canopy';
+        : type === 'building'
+          ? 'Add Building'
+          : type === 'shadow_border_cadastre'
+            ? 'Cadastre Lot'
+            : 'Remove Canopy';
     const isMobile = typeof window !== 'undefined' && (window.innerWidth <= 768 || window.innerHeight <= 500);
     this.showTooltip(
       0,

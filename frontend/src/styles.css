@@ -2153,6 +2153,10 @@ input:focus, select:focus {
   color: #f87171;
 }
 
+.override-view-badge.is-building {
+  color: #a78bfa;
+}
+
 .override-view-segmented {
   display: flex;
   align-items: center;
