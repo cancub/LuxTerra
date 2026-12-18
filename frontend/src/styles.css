@@ -2510,12 +2510,13 @@ input:focus, select:focus {
     display: none !important;
   }
 
+  .date-selector-card.is-open,
   .date-selector-card.mobile-open {
     display: flex !important;
     position: fixed;
     left: 50%;
     top: auto;
-    bottom: 124px;
+    bottom: 112px;
     transform: translateX(-50%);
     z-index: 1600;
     width: min(300px, calc(100vw - 24px)) !important;
@@ -2558,11 +2559,7 @@ input:focus, select:focus {
   }
 
   .mobile-dock-handle {
-    width: 36px;
-    height: 4px;
-    border-radius: 999px;
-    background: rgba(100, 116, 139, 0.45);
-    margin: 0 auto 2px;
+    display: none;
   }
 
   .mobile-dock-summary-row {
@@ -2963,6 +2960,7 @@ input:focus, select:focus {
     bottom: 8px !important;
   }
 
+  .date-selector-card.is-open,
   .date-selector-card.mobile-open {
     bottom: 8px;
     max-height: calc(100vh - 16px);
