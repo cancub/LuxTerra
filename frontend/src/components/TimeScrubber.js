@@ -353,7 +353,7 @@ export class TimeScrubber {
     const isRecentTouch = () => (Date.now() - this._lastTouchAt) < 700;
 
     const onHoverEnter = () => {
-      if (isRecentTouch()) return;
+      if (isRecentTouch() || this._isTouchDevice()) return;
       if (this._hoverLeaveTimer) {
         clearTimeout(this._hoverLeaveTimer);
         this._hoverLeaveTimer = null;
@@ -386,7 +386,7 @@ export class TimeScrubber {
     };
 
     const onSliderMove = (e) => {
-      if (isRecentTouch()) return;
+      if (isRecentTouch() || this._isTouchDevice()) return;
       if (this._sliderLeaveTimer) {
         clearTimeout(this._sliderLeaveTimer);
         this._sliderLeaveTimer = null;
@@ -533,6 +533,12 @@ export class TimeScrubber {
     this.pinBadge?.addEventListener('click', (e) => {
       e.stopPropagation();
       this.togglePowerCurvePinned();
+      if (!this.isPowerCurvePinned) {
+        this.isPowerCurveHovered = false;
+        this.isSliderHovered = false;
+        this.isPowerCurveDragging = false;
+        this.syncPowerCurveDrawerState();
+      }
     });
   }
 
