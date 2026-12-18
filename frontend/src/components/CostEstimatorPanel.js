@@ -161,7 +161,10 @@ export class CostEstimatorPanel {
     };
   }
 
-  applyViewState({ homePoint = null, trenchWaypoints = [], frontEdgeIndex = null } = {}) {
+  applyViewState({ homePoint = null, trenchWaypoints = [], frontEdgeIndex = null, panelPolygons = undefined } = {}) {
+    if (panelPolygons !== undefined) {
+      this.context.panelPolygons = Array.isArray(panelPolygons) ? panelPolygons : [];
+    }
     this.homePoint = (Array.isArray(homePoint) && homePoint.length >= 2 && Number.isFinite(homePoint[0]) && Number.isFinite(homePoint[1]))
       ? [Number(homePoint[0]), Number(homePoint[1])]
       : null;

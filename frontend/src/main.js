@@ -1580,11 +1580,15 @@ if (appContainer) {
       updateShadeOverridesState(currentOverrides);
       boxDrawer.setShadeOverrides(currentOverrides);
       building3DLayer.setBuildingsFromOverrides(currentOverrides);
-      if (costEstimatorPanel && ('homePoint' in view || 'trenchWaypoints' in view || 'frontEdgeIndex' in view)) {
+      if (costEstimatorPanel) {
+        const nextPanelPolygons = Array.isArray(view.polygons)
+          ? view.polygons
+          : (Array.isArray(view.polygon) ? [view.polygon] : []);
         costEstimatorPanel.applyViewState({
           homePoint: view.homePoint || null,
           trenchWaypoints: view.trenchWaypoints || [],
-          frontEdgeIndex: view.frontEdgeIndex ?? null
+          frontEdgeIndex: view.frontEdgeIndex ?? null,
+          panelPolygons: nextPanelPolygons
         });
       }
       map.flyTo({
