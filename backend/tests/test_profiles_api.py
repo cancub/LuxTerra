@@ -92,3 +92,32 @@ def test_upsert_delete_and_state_isolation(tmp_path):
         assert client.get("/api/profiles", headers=headers).json()["active_view_id"] is None
     finally:
         app.dependency_overrides.clear()
+
+
+def test_merge_accepts_iso8601_timestamps(tmp_path):
+    client, _ = _make_client(tmp_path)
+    try:
+        headers = {"X-Auth-Request-Email": "alfred.e.kenny@gmail.com"}
+        res = client.post(
+            "/api/profiles/merge",
+            headers=headers,
+            json={
+                "profiles": [
+                    {
+                        "id": "v_iso",
+                        "name": "lucie",
+                        "createdAt": "2026-12-17T13:36:19.757Z",
+                        "updatedAt": "2026-12-17T14:00:00.000Z",
+                    }
+                ],
+                "active_view_id": "v_iso",
+            },
+        )
+        assert res.status_code == 200
+        data = res.json()
+        assert data["email"] == "alfred.e.kenny@gmail.com"
+        assert len(data["profiles"]) == 1
+        assert isinstance(data["profiles"][0]["createdAt"], int)
+        assert data["profiles"][0]["createdAt"] > 0
+    finally:
+        app.dependency_overrides.clear()

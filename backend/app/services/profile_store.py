@@ -5,10 +5,12 @@ authenticated user's email (from Traefik/oauth2-proxy X-Auth-Request-Email).
 """
 
 import json
+import math
 import os
 import sqlite3
 import threading
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -22,13 +24,34 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def _parse_ts_ms(val: Any, fallback: int = 0) -> int:
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if math.isfinite(val):
+            return int(val)
+        return fallback
+    if isinstance(val, str):
+        s = val.strip()
+        if not s:
+            return fallback
+        try:
+            return int(float(s))
+        except ValueError:
+            pass
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return int(dt.timestamp() * 1000)
+        except ValueError:
+            return fallback
+    return fallback
+
+
 def _profile_timestamp(p: Dict[str, Any]) -> int:
     for key in ("updatedAt", "createdAt"):
-        val = p.get(key)
-        if isinstance(val, (int, float)):
-            return int(val)
-        if isinstance(val, str) and val.isdigit():
-            return int(val)
+        ts = _parse_ts_ms(p.get(key), -1)
+        if ts >= 0:
+            return ts
     return 0
 
 
@@ -136,8 +159,8 @@ class ProfileStore:
         now = _now_ms()
         clean = dict(profile)
         clean["id"] = pid
-        created_at = int(clean.get("createdAt") or now)
-        updated_at = int(clean.get("updatedAt") or now)
+        created_at = _parse_ts_ms(clean.get("createdAt"), now)
+        updated_at = _parse_ts_ms(clean.get("updatedAt"), created_at)
         clean["createdAt"] = created_at
         clean["updatedAt"] = updated_at
         name = str(clean.get("name") or "")
@@ -279,8 +302,8 @@ class ProfileStore:
                 for p in merged_list:
                     pid = str(p["id"])
                     now = _now_ms()
-                    created_at = int(p.get("createdAt") or now)
-                    updated_at = int(p.get("updatedAt") or created_at)
+                    created_at = _parse_ts_ms(p.get("createdAt"), now)
+                    updated_at = _parse_ts_ms(p.get("updatedAt"), created_at)
                     p["createdAt"] = created_at
                     p["updatedAt"] = updated_at
                     conn.execute(
