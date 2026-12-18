@@ -2634,10 +2634,6 @@ input:focus, select:focus {
     display: none;
   }
 
-  .bottom-dock:not(.mobile-expanded) .scrubber-power-curve-drawer:not(.is-expanded) .scrubber-power-curve-mount {
-    display: none;
-  }
-
   .bottom-dock:not(.mobile-expanded) .timeline-ticks {
     display: none !important;
   }
