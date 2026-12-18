@@ -1357,6 +1357,8 @@ input:focus, select:focus {
 
 /* Borderless Top-Left Command Bar */
 .top-command-bar {
+  position: relative;
+  z-index: 40;
   display: flex;
   align-items: stretch;
   justify-content: space-between;
