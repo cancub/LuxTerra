@@ -3299,18 +3299,18 @@ input:focus, select:focus {
 
 @media (max-width: 768px), (max-height: 500px) {
   .solar-potential-legend {
-    top: 62px;
+    top: 72px;
     bottom: auto;
     left: auto;
-    right: 60px;
+    right: 68px;
     transform: none;
     padding: 4px 10px;
     font-size: 0.68rem;
-    max-width: calc(100vw - 72px);
+    max-width: calc(100vw - 80px);
     transition: top 0.18s ease;
   }
   body:has(.layers-widget.is-open) .solar-potential-legend {
-    top: 142px;
+    top: 156px;
   }
   .potential-legend-bar {
     width: 68px;
