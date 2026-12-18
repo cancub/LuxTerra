@@ -5168,9 +5168,11 @@ body.wizard-active .wand-preview-bar {
 .mobile-expanded-picker-popover {
   position: fixed;
   z-index: 1560;
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: rgba(252, 251, 248, 0.96);
+  padding: 12px 14px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  border-radius: 16px;
+  background: rgba(252, 251, 248, 0.97);
   box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
   opacity: 0;
   transform: scale(0.18);
@@ -5186,8 +5188,10 @@ body.wizard-active .wand-preview-bar {
 
 .mobile-cloud-picker-grid {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .mobile-cloud-option-btn {
@@ -5342,9 +5346,11 @@ body.wizard-active .wand-preview-bar {
 .mobile-expanded-picker-popover {
   position: fixed;
   z-index: 1560;
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: rgba(252, 251, 248, 0.96);
+  padding: 12px 14px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  border-radius: 16px;
+  background: rgba(252, 251, 248, 0.97);
   box-shadow: 0 20px 50px rgba(15, 23, 42, 0.28);
   opacity: 0;
   transform: scale(0.18);
@@ -5360,8 +5366,10 @@ body.wizard-active .wand-preview-bar {
 
 .mobile-cloud-picker-grid {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .mobile-cloud-option-btn {

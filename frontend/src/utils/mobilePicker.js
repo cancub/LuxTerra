@@ -33,19 +33,19 @@ export function openMobileExpandedPicker({ anchorEl, contentEl, onClose = null }
   document.body.appendChild(popover);
 
   const rect = anchorEl.getBoundingClientRect();
-  const popRect = popover.getBoundingClientRect();
+  const popW = popover.offsetWidth || 280;
+  const popH = popover.offsetHeight || 120;
   const vw = window.innerWidth || 375;
   const vh = window.innerHeight || 667;
 
   const anchorCx = rect.left + rect.width / 2;
   const anchorCy = rect.top + rect.height / 2;
 
-  const left = Math.max(12, Math.min(vw - popRect.width - 12, Math.round(anchorCx - popRect.width / 2)));
-  const bottom = Math.max(16, Math.round(vh - rect.top + 12));
-  const top = vh - bottom - popRect.height;
+  const left = Math.max(12, Math.round((vw - popW) / 2));
+  const top = Math.max(16, Math.round((vh - popH) / 2));
 
   popover.style.left = `${left}px`;
-  popover.style.bottom = `${bottom}px`;
+  popover.style.top = `${top}px`;
 
   const originX = Math.round(anchorCx - left);
   const originY = Math.round(anchorCy - top);
