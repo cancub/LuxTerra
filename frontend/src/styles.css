@@ -3492,18 +3492,18 @@ input:focus, select:focus {
 
 @media (max-width: 767px) {
   .layers-drawer {
-    position: fixed;
-    top: 60px;
-    right: 60px;
+    position: absolute;
+    top: 0;
+    right: calc(100% + 10px);
     max-width: calc(100vw - 72px);
     padding: 7px 8px;
     flex-wrap: nowrap;
-    transform: translateY(-4px);
+    transform: translateX(6px);
     z-index: 35;
   }
 
   .layers-widget.is-open .layers-drawer {
-    transform: translateY(0);
+    transform: translateX(0);
   }
 
   .layers-drawer .layers-tiles-row {
