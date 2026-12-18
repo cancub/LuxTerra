@@ -6,6 +6,7 @@
 
 import { DEFAULT_TIMEZONE } from '../utils/stateStorage.js';
 import { CLOUD_LEVELS, clampCloudCover, getCloudLevelInfo } from '../utils/cloudModel.js';
+import { openMobileExpandedPicker } from '../utils/mobilePicker.js';
 
 const TORONTO_TIME_FMT = new Intl.DateTimeFormat('fr-CA', {
   timeZone: DEFAULT_TIMEZONE,
@@ -221,6 +222,7 @@ export class TimeScrubber {
             </button>
           `).join('')}
         </div>
+        <button type="button" class="btn btn-sm mobile-cloud-picker-btn" title="Choose sky / sunniness" aria-label="Sunniness" aria-haspopup="dialog" aria-expanded="false"></button>
         <div class="playback-inline-mount" id="playback-controls-mount" style="display: inline-flex; align-items: center;"></div>
         <div class="speed-inline-mount" id="speed-slider-mount" style="display: inline-flex; align-items: center;"></div>
         <button type="button" class="btn btn-sm scrubber-date-btn" title="Choose simulation date" aria-haspopup="dialog" aria-expanded="false">
@@ -259,6 +261,7 @@ export class TimeScrubber {
     this.powerLabel = this.element.querySelector('.scrubber-power-label');
     this.dateBtn = this.element.querySelector('.scrubber-date-btn');
     this.mobileEditBtn = this.element.querySelector('.scrubber-mobile-edit-btn');
+    this.mobileCloudBtn = this.element.querySelector('.mobile-cloud-picker-btn');
     this.cloudIndicatorBtns = Array.from(this.element.querySelectorAll('.cloud-indicator-btn'));
 
     this.cloudIndicatorBtns.forEach((btn) => {
@@ -267,6 +270,44 @@ export class TimeScrubber {
         this.setCloudCover(pct / 100, true, true);
       });
     });
+
+    if (this.mobileCloudBtn) {
+      this.mobileCloudBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.mobileCloudBtn.disabled) return;
+        const activeInfo = getCloudLevelInfo(this.cloudCover);
+        const content = document.createElement('div');
+        content.className = 'mobile-cloud-picker-grid';
+        content.innerHTML = CLOUD_LEVELS.map((lvl) => {
+          const isActive = lvl.pct === activeInfo.pct;
+          return `
+            <button type="button" class="mobile-cloud-option-btn${isActive ? ' active' : ''}" data-cloud-pct="${lvl.pct}">
+              <span class="mobile-cloud-option-icon">${lvl.icon}</span>
+              <span class="mobile-cloud-option-label">${lvl.label}</span>
+            </button>
+          `;
+        }).join('');
+        this.mobileCloudBtn.setAttribute('aria-expanded', 'true');
+        this.mobileCloudBtn.classList.add('active');
+        const picker = openMobileExpandedPicker({
+          anchorEl: this.mobileCloudBtn,
+          contentEl: content,
+          onClose: () => {
+            this.mobileCloudBtn?.setAttribute('aria-expanded', 'false');
+            this.mobileCloudBtn?.classList.remove('active');
+          }
+        });
+        content.querySelectorAll('.mobile-cloud-option-btn').forEach((optBtn) => {
+          optBtn.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            const pct = parseInt(optBtn.dataset.cloudPct, 10);
+            this.setCloudCover(pct / 100, true, true);
+            picker.close();
+          });
+        });
+      });
+    }
+
     this.updateCloudUI();
 
     this._bindPowerCurveExpansionEvents();
@@ -503,6 +544,7 @@ export class TimeScrubber {
     }
     if (this.slider) this.slider.disabled = !this.isCardEnabled;
     if (this.dateBtn) this.dateBtn.disabled = !this.isCardEnabled;
+    if (this.mobileCloudBtn) this.mobileCloudBtn.disabled = !this.isCardEnabled;
     if (this.powerBtn) this.powerBtn.disabled = !this.isCardEnabled || !this.isPowerCurveEnabled;
     if (this.cloudIndicatorBtns) {
       this.cloudIndicatorBtns.forEach((btn) => {
@@ -751,6 +793,10 @@ export class TimeScrubber {
     if (this.cloudActiveIcon) this.cloudActiveIcon.innerHTML = info.icon;
     if (this.cloudActiveLabel) this.cloudActiveLabel.textContent = info.label;
     if (this.cloudActivePct) this.cloudActivePct.textContent = `${info.pct}%`;
+    if (this.mobileCloudBtn) {
+      this.mobileCloudBtn.innerHTML = info.icon;
+      this.mobileCloudBtn.title = `Sunniness: ${info.label} (${info.pct}%)`;
+    }
     if (this.cloudIndicatorBtns) {
       this.cloudIndicatorBtns.forEach((btn) => {
         const btnPct = parseInt(btn.dataset.cloudPct, 10);

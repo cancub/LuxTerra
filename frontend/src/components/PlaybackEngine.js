@@ -3,6 +3,8 @@
  * High-performance 60 FPS requestAnimationFrame playback loop with continuous 15 min/s - 1 h/s speed slider.
  */
 
+import { openMobileExpandedPicker } from '../utils/mobilePicker.js';
+
 export const MIN_SPEED_MIN_PER_SEC = 15;
 export const MAX_SPEED_MIN_PER_SEC = 60;
 
@@ -55,6 +57,17 @@ export class PlaybackEngine {
           <rect x="14" y="4" width="4" height="16"></rect>
         </svg>
       </button>
+      <button type="button" class="btn btn-sm mobile-speed-picker-btn" title="Time-lapse speed" aria-label="Time-lapse speed" aria-haspopup="dialog" aria-expanded="false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="11" y1="2" x2="15" y2="2"></line>
+          <line x1="13" y1="2" x2="13" y2="5"></line>
+          <circle cx="13" cy="13" r="7.5"></circle>
+          <polyline points="13 13 16.5 9.5"></polyline>
+          <line x1="1.5" y1="9" x2="4.5" y2="9"></line>
+          <line x1="1" y1="13" x2="3.5" y2="13"></line>
+          <line x1="2" y1="17" x2="4.5" y2="17"></line>
+        </svg>
+      </button>
     `;
 
     this.speedBox = document.createElement('div');
@@ -85,11 +98,58 @@ export class PlaybackEngine {
     this.playBtn = this.element.querySelector('.btn-play');
     this.iconPlay = this.element.querySelector('.icon-play');
     this.iconPause = this.element.querySelector('.icon-pause');
+    this.mobileSpeedBtn = this.element.querySelector('.mobile-speed-picker-btn');
     this.speedSlider = this.speedBox.querySelector('.speed-slider');
     this.speedFill = this.speedBox.querySelector('.speed-slider-fill');
     this.speedPill = this.speedBox.querySelector('.speed-slider-pill');
 
     this.playBtn.addEventListener('click', () => this.togglePlay());
+
+    if (this.mobileSpeedBtn) {
+      this.mobileSpeedBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (this.mobileSpeedBtn.disabled) return;
+        const content = document.createElement('div');
+        content.className = 'mobile-speed-picker-box';
+        content.innerHTML = `
+          <div class="mobile-speed-picker-header">
+            <span class="mobile-speed-picker-title">Time-Lapse Speed</span>
+            <span class="mobile-speed-picker-value">${formatPlaybackSpeed(this.speedPreset)}</span>
+          </div>
+          <input
+            type="range"
+            class="mobile-speed-picker-slider"
+            min="${MIN_SPEED_MIN_PER_SEC}"
+            max="${MAX_SPEED_MIN_PER_SEC}"
+            step="0.5"
+            value="${this.speedPreset}"
+            aria-label="Time-lapse playback speed"
+          />
+        `;
+        const valEl = content.querySelector('.mobile-speed-picker-value');
+        const rangeEl = content.querySelector('.mobile-speed-picker-slider');
+        this.mobileSpeedBtn.setAttribute('aria-expanded', 'true');
+        this.mobileSpeedBtn.classList.add('active');
+        const picker = openMobileExpandedPicker({
+          anchorEl: this.mobileSpeedBtn,
+          contentEl: content,
+          onClose: () => {
+            this.mobileSpeedBtn?.setAttribute('aria-expanded', 'false');
+            this.mobileSpeedBtn?.classList.remove('active');
+          }
+        });
+        rangeEl.addEventListener('input', (ev) => {
+          const next = parseFloat(ev.target.value);
+          this.setSpeed(next);
+          if (valEl) valEl.textContent = formatPlaybackSpeed(this.speedPreset);
+        });
+        rangeEl.addEventListener('change', (ev) => {
+          const next = parseFloat(ev.target.value);
+          this.setSpeed(next);
+          picker.close();
+        });
+      });
+    }
 
     const showPill = () => {
       this.isSliding = true;
@@ -234,5 +294,6 @@ export class PlaybackEngine {
     }
     if (this.playBtn) this.playBtn.disabled = !isEnabled;
     if (this.speedSlider) this.speedSlider.disabled = !isEnabled;
+    if (this.mobileSpeedBtn) this.mobileSpeedBtn.disabled = !isEnabled;
   }
 }
