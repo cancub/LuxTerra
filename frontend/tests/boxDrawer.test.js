@@ -795,4 +795,84 @@ test('BoxDrawer: click-and-drag in append mode preserves existing panel areas', 
   assert.equal(map.getSource('draw-box-source').data.features.length, 2);
 });
 
+test('BoxDrawer: initializes layers on styledata and renders context border + hovered panel outline', () => {
+  const map = createMockMap();
+  map._styleLoaded = false;
+  map.isStyleLoaded = () => map._styleLoaded;
+  map.getStyle = () => ({ version: 8 });
+
+  const drawer = new BoxDrawer(map, null);
+  const poly = [
+    [-73.618, 45.5025],
+    [-73.6174, 45.5025],
+    [-73.6174, 45.5030],
+    [-73.6180, 45.5030],
+    [-73.6180, 45.5025],
+  ];
+  const ctxPoly = [
+    [-73.619, 45.5015],
+    [-73.6164, 45.5015],
+    [-73.6164, 45.5040],
+    [-73.6190, 45.5040],
+    [-73.6190, 45.5015],
+  ];
+  drawer.setSelection({ polygons: [poly], contextPolygon: ctxPoly });
+  drawer.setHoveredPanelIndex(0);
+
+  // Simulate styledata firing (without load)
+  map._styleLoaded = true;
+  map.trigger('styledata');
+
+  assert.equal(map.getSource('draw-box-source').data.features.length, 1);
+  assert.equal(map.getSource('draw-context-source').data.features.length, 1);
+  assert.equal(map.getSource('draw-overlap-highlight-source').data.features.length, 1);
+});
+
+test('BoxDrawer: setEditingOverrideId supports dragging, validating/reverting, and deleting vertices', () => {
+  const map = createMockMap();
+  const drawer = new BoxDrawer(map);
+  const ovPoly = [
+    [-73.618, 45.502],
+    [-73.617, 45.502],
+    [-73.617, 45.503],
+    [-73.618, 45.503],
+    [-73.618, 45.502],
+  ];
+  drawer.setShadeOverrides([{ id: 'ov_clear_1', type: 'remove_canopy', polygon: ovPoly }]);
+  drawer.setEditingOverrideId('ov_clear_1');
+
+  assert.equal(drawer.activeEditTarget, 'override');
+  assert.equal(drawer.handlesVisible, true);
+  assert.equal(drawer.getUniqueVertexCount(), 4);
+
+  let lastEdit = null;
+  drawer.onOverridePolygonEdited = (id, poly, _bbox, meta) => {
+    lastEdit = { id, poly, meta };
+  };
+
+  // Drag vertex 1 slightly east (valid)
+  drawer.startVertexDrag(1, null, 'grabbing');
+  drawer.onVertexDrag({ lng: -73.6168, lat: 45.502 });
+  drawer.onVertexDragEnd();
+  assert.equal(lastEdit.id, 'ov_clear_1');
+  assert.ok(Math.abs(lastEdit.poly[1][0] - (-73.6168)) < 1e-6);
+
+  // Drag vertex 1 into a blocked zone (invalid -> reverts)
+  drawer.onValidateOverridePolygonEdit = () => ({ valid: false, message: 'Blocked by road buffer' });
+  drawer.startVertexDrag(1, null, 'grabbing');
+  drawer.onVertexDrag({ lng: -73.6160, lat: 45.502 });
+  drawer.onVertexDragEnd();
+  assert.equal(lastEdit.meta?.reverted, true);
+  assert.ok(Math.abs(lastEdit.poly[1][0] - (-73.6168)) < 1e-6);
+
+  // Delete vertex 2 (4 -> 3 vertices)
+  drawer.onValidateOverridePolygonEdit = () => ({ valid: true });
+  drawer.deletePolygonVertex(2);
+  assert.equal(drawer.getUniqueVertexCount(), 3);
+
+  // Exit edit mode restores panel target
+  drawer.setEditingOverrideId(null);
+  assert.equal(drawer.activeEditTarget, 'panel');
+});
+
 

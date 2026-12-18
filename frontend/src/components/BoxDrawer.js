@@ -85,10 +85,14 @@ export class BoxDrawer {
     this.fillVisible = false;
     this.overrideCircles = [];
     this.hoveredOverrideId = null;
+    this.editingOverrideId = null;
+    this._editingOverrideSnapshot = null;
     this.overrideDrawType = null;
     this.overrideDrawCallback = null;
     this.overrideDragPolygon = null;
     this.onOverrideModeChange = null;
+    this.onOverridePolygonEdited = null;
+    this.onValidateOverridePolygonEdit = null;
 
     // Whole-shape move state
     this.isMoveMode = false;
@@ -938,7 +942,86 @@ export class BoxDrawer {
 
   setShadeOverrides(overrides) {
     this.overrideCircles = Array.isArray(overrides) ? overrides.slice() : [];
+    if (this.editingOverrideId) {
+      const poly = this._getEditingOverridePolygon();
+      if (!poly) {
+        this.setEditingOverrideId(null);
+      } else if (!this.isResizing) {
+        this.activeEditTarget = 'override';
+        this.updateHandles(poly, false);
+        this.setHandlesVisible(true);
+      }
+    }
     this.renderOverrideCircles();
+  }
+
+  _getEditingOverride() {
+    if (!this.editingOverrideId) return null;
+    return (this.overrideCircles || []).find((ov) => ov && ov.id === this.editingOverrideId) || null;
+  }
+
+  _getEditingOverridePolygon() {
+    const ov = this._getEditingOverride();
+    if (!ov || !Array.isArray(ov.polygon) || ov.polygon.length < 3) return null;
+    return ov.polygon;
+  }
+
+  _getActiveEditPolygon() {
+    if (this.activeEditTarget === 'override') return this._getEditingOverridePolygon();
+    if (this.activeEditTarget === 'context') return this.currentContextPolygon;
+    return this.currentPolygon;
+  }
+
+  _raiseHandleLayers() {
+    if (!this.map || typeof this.map.moveLayer !== 'function') return;
+    const ids = [
+      'draw-midpoint-glow',
+      'draw-midpoint-core',
+      'draw-midpoint-hit',
+      'draw-handles-glow',
+      'draw-handles-core',
+      'draw-handles-hit'
+    ];
+    for (const id of ids) {
+      try {
+        if (this.map.getLayer(id)) this.map.moveLayer(id);
+      } catch (_) {}
+    }
+  }
+
+  setEditingOverrideId(overrideId) {
+    const next = overrideId || null;
+    if (this.editingOverrideId === next) return;
+    if (this.isResizing && this.activeEditTarget === 'override') {
+      this.isResizing = false;
+      this.activeVertexIndex = null;
+      this.activeCornerId = null;
+      this.hideTooltip();
+    }
+    this.editingOverrideId = next;
+    this._editingOverrideSnapshot = null;
+    this.clearMidpoint();
+
+    const poly = this._getEditingOverridePolygon();
+    if (next && poly) {
+      this.activeEditTarget = 'override';
+      this.updateHandles(poly, false);
+      this._raiseHandleLayers();
+      this.setHandlesVisible(true);
+      this.setFillVisible(false);
+    } else if (this.activeEditTarget === 'override') {
+      this.editingOverrideId = null;
+      this.activeEditTarget = 'panel';
+      if (this.currentPolygon) {
+        this.updateHandles(this.currentPolygon, false);
+      } else if (this.currentBbox) {
+        this.updateHandles(this.currentBbox, false);
+      }
+      this.setHandlesVisible(false);
+      this.setFillVisible(false);
+    }
+    this.renderOverrideCircles();
+    this.renderOverlapHighlight();
   }
 
   setHoveredOverrideId(overrideId) {
@@ -1372,8 +1455,8 @@ export class BoxDrawer {
           this.updateHandlesHoverVisibility(e.point);
         }
         if (!this.isResizing && this.handlesVisible && !this.hoveredHandleId) {
-          const targetPoly = this.activeEditTarget === 'context' ? this.currentContextPolygon : this.currentPolygon;
-          if (targetPoly && (this.activeEditTarget === 'context' || this.shapeType === 'polygon')) {
+          const targetPoly = this._getActiveEditPolygon();
+          if (targetPoly && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || this.shapeType === 'polygon')) {
             const segData = this.findClosestSegment(e.point);
             if (segData && segData.distancePx <= 18) {
               this.showMidpoint(segData.segmentIndex, segData.midpoint);
@@ -1732,7 +1815,12 @@ export class BoxDrawer {
           { hover: true, deleteHover: isDelete }
         );
 
-        if (this.shapeType === 'polygon' && this.currentPolygon) {
+        const isEditablePoly = (
+          (this.activeEditTarget === 'override' && Boolean(this._getEditingOverridePolygon())) ||
+          (this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon)) ||
+          (this.shapeType === 'polygon' && Boolean(this.currentPolygon))
+        );
+        if (isEditablePoly) {
           const clientX = e.originalEvent ? e.originalEvent.clientX : 0;
           const clientY = e.originalEvent ? e.originalEvent.clientY : 0;
           const count = this.getUniqueVertexCount();
@@ -1768,7 +1856,7 @@ export class BoxDrawer {
       const feat = e.features[0];
       const isShift = (e.originalEvent && e.originalEvent.shiftKey) || this.isShiftHeld;
 
-      if (isShift && this.shapeType === 'polygon' && this.currentPolygon) {
+      if (isShift && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || (this.shapeType === 'polygon' && this.currentPolygon))) {
         this.deletePolygonVertex(feat.properties.vertexIndex);
         return;
       }
@@ -1785,7 +1873,7 @@ export class BoxDrawer {
       const feat = e.features[0];
       const isShift = (e.originalEvent && e.originalEvent.shiftKey) || this.isShiftHeld;
 
-      if (isShift && this.shapeType === 'polygon' && this.currentPolygon) {
+      if (isShift && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || (this.shapeType === 'polygon' && this.currentPolygon))) {
         this.deletePolygonVertex(feat.properties.vertexIndex);
         return;
       }
@@ -2103,7 +2191,7 @@ export class BoxDrawer {
   }
 
   getUniqueVertexCount() {
-    const poly = this.activeEditTarget === 'context' ? this.currentContextPolygon : this.currentPolygon;
+    const poly = this._getActiveEditPolygon();
     if (!poly || !Array.isArray(poly)) return 0;
     const n = poly.length;
     if (
@@ -2117,9 +2205,10 @@ export class BoxDrawer {
   }
 
   deletePolygonVertex(index) {
-    const isCtx = this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon);
-    const poly = isCtx ? this.currentContextPolygon : this.currentPolygon;
-    if (!poly || (!isCtx && this.shapeType !== 'polygon')) return;
+    const isOv = this.activeEditTarget === 'override' && Boolean(this._getEditingOverridePolygon());
+    const isCtx = !isOv && this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon);
+    const poly = isOv ? this._getEditingOverridePolygon() : (isCtx ? this.currentContextPolygon : this.currentPolygon);
+    if (!poly || (!isOv && !isCtx && this.shapeType !== 'polygon')) return;
 
     let pts = openPolygonRing(poly);
 
@@ -2141,9 +2230,11 @@ export class BoxDrawer {
     pts.splice(index, 1);
     const closedPts = [...pts, [pts[0][0], pts[0][1]]];
 
-    const areaLimit = isCtx
-      ? MAX_CONTEXT_AREA_M2 * 0.998
-      : Math.max(25, this.getRemainingAreaM2(this.activePolygonIndex));
+    const areaLimit = isOv
+      ? MAX_PATCH_AREA_M2
+      : isCtx
+        ? MAX_CONTEXT_AREA_M2 * 0.998
+        : Math.max(25, this.getRemainingAreaM2(this.activePolygonIndex));
     let dims = computePolygonDimensions(closedPts);
     let isClamped = dims.areaM2 > areaLimit;
     let finalPts = closedPts;
@@ -2151,6 +2242,31 @@ export class BoxDrawer {
       const clamped = clampPolygonToMaxArea(closedPts, areaLimit);
       finalPts = clamped.coordinates;
       dims = computePolygonDimensions(finalPts);
+    }
+
+    if (isOv) {
+      const ov = this._getEditingOverride();
+      if (!ov) return;
+      if (typeof this.onValidateOverridePolygonEdit === 'function') {
+        const validation = this.onValidateOverridePolygonEdit(ov.id, finalPts, ov.type);
+        if (validation && validation.valid === false) {
+          if (this.lastMousePoint) {
+            this.showTooltip(this.lastMousePoint.x, this.lastMousePoint.y, validation.message || 'Invalid shape', true);
+            setTimeout(() => this.hideTooltip(), 2200);
+          }
+          return;
+        }
+      }
+      ov.polygon = finalPts;
+      ov.bbox = dims.bbox;
+      this.clearMidpoint();
+      this.renderOverrideCircles();
+      this.renderOverlapHighlight();
+      this.updateHandles(finalPts, isClamped);
+      this.setHandlesVisible(true);
+      this.hideTooltip();
+      this.onOverridePolygonEdited?.(ov.id, finalPts, dims.bbox);
+      return;
     }
 
     if (isCtx) {
@@ -2191,20 +2307,31 @@ export class BoxDrawer {
   }
 
   insertVertexAndStartDrag(segmentIndex, initialCoords) {
-    const isCtx = this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon);
-    const poly = isCtx ? this.currentContextPolygon : this.currentPolygon;
-    if ((!isCtx && this.shapeType !== 'polygon') || !poly) return;
+    const isOv = this.activeEditTarget === 'override' && Boolean(this._getEditingOverridePolygon());
+    const isCtx = !isOv && this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon);
+    const poly = isOv ? this._getEditingOverridePolygon() : (isCtx ? this.currentContextPolygon : this.currentPolygon);
+    if ((!isOv && !isCtx && this.shapeType !== 'polygon') || !poly) return;
 
     let pts = openPolygonRing(poly);
 
     if (segmentIndex < 0 || segmentIndex >= pts.length) return;
 
+    if (isOv) {
+      this._editingOverrideSnapshot = poly.map((p) => [...p]);
+    }
     const newIdx = segmentIndex + 1;
     pts.splice(newIdx, 0, [initialCoords[0], initialCoords[1]]);
 
     const closedPts = [...pts, [pts[0][0], pts[0][1]]];
     this.clearMidpoint();
-    if (isCtx) {
+    if (isOv) {
+      const ov = this._getEditingOverride();
+      if (!ov) return;
+      ov.polygon = closedPts;
+      this.renderOverrideCircles();
+      this.renderOverlapHighlight();
+      this.updateHandles(closedPts, false);
+    } else if (isCtx) {
       this.currentContextPolygon = closedPts;
       this.renderContextShape();
       this.updateHandles(closedPts, false);
@@ -2225,7 +2352,7 @@ export class BoxDrawer {
   }
 
   findClosestSegment(screenPoint) {
-    const poly = this.activeEditTarget === 'context' ? this.currentContextPolygon : this.currentPolygon;
+    const poly = this._getActiveEditPolygon();
     if (!poly || poly.length < 3 || !screenPoint) return null;
 
     let pts = openPolygonRing(poly);
@@ -2320,7 +2447,11 @@ export class BoxDrawer {
   startVertexDrag(vertexIndex, cornerId, cursor) {
     this.isResizing = true;
     this.setHandlesVisible(true);
-    this.setFillVisible(true);
+    this.setFillVisible(this.activeEditTarget !== 'override');
+    if (this.activeEditTarget === 'override' && !this._editingOverrideSnapshot) {
+      const ovPoly = this._getEditingOverridePolygon();
+      if (ovPoly) this._editingOverrideSnapshot = ovPoly.map((p) => [...p]);
+    }
     this.activeVertexIndex = vertexIndex;
     this.activeCornerId = cornerId;
     this.map.dragPan.disable();
@@ -2398,6 +2529,46 @@ export class BoxDrawer {
 
   onVertexDrag(newLngLat) {
     const newCoord = [newLngLat.lng, newLngLat.lat];
+
+    if (this.activeEditTarget === 'override' && this.activeVertexIndex !== null) {
+      const ov = this._getEditingOverride();
+      if (!ov || !Array.isArray(ov.polygon) || ov.polygon.length < 3) return;
+      const idx = this.activeVertexIndex;
+      if (idx < 0 || idx >= ov.polygon.length) return;
+
+      const pts = ov.polygon.map((p) => [...p]);
+      pts[idx] = newCoord;
+      if (idx === 0) pts[pts.length - 1] = newCoord;
+      if (idx === pts.length - 1) pts[0] = newCoord;
+
+      let dims = computePolygonDimensions(pts);
+      let isClamped = dims.areaM2 > MAX_PATCH_AREA_M2;
+      let finalPts = pts;
+      if (isClamped) {
+        const clamped = clampPolygonToMaxArea(pts, MAX_PATCH_AREA_M2);
+        finalPts = clamped.coordinates;
+        dims = computePolygonDimensions(finalPts);
+      }
+
+      ov.polygon = finalPts;
+      ov.bbox = dims.bbox;
+      this.renderOverrideCircles();
+      this.renderOverlapHighlight();
+      this.updateHandles(finalPts, isClamped);
+
+      let msg = `Clearing: ${dims.areaM2.toLocaleString('en-US', { maximumFractionDigits: 0 })} m²${isClamped ? ' (Max reached)' : ''}`;
+      let isWarn = isClamped;
+      if (typeof this.onValidateOverridePolygonEdit === 'function') {
+        const validation = this.onValidateOverridePolygonEdit(ov.id, finalPts, ov.type);
+        if (validation && validation.valid === false) {
+          msg = validation.message || 'Cannot overlap restricted zone';
+          isWarn = true;
+        }
+      }
+      const screenPos = this.map.project(newLngLat);
+      this.showTooltip(screenPos.x, screenPos.y, msg, isWarn);
+      return;
+    }
 
     if (this.activeEditTarget === 'context' && this.currentContextPolygon && this.activeVertexIndex !== null) {
       const idx = this.activeVertexIndex;
@@ -2510,6 +2681,36 @@ export class BoxDrawer {
     this.activeVertexIndex = null;
     this.activeCornerId = null;
     this.hideTooltip();
+    if (this.activeEditTarget === 'override') {
+      const ov = this._getEditingOverride();
+      const snap = this._editingOverrideSnapshot;
+      this._editingOverrideSnapshot = null;
+      if (ov && Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+        let invalidMsg = null;
+        if (typeof this.onValidateOverridePolygonEdit === 'function') {
+          const validation = this.onValidateOverridePolygonEdit(ov.id, ov.polygon, ov.type);
+          if (validation && validation.valid === false) {
+            invalidMsg = validation.message || 'Cannot overlap restricted zone';
+          }
+        }
+        if (invalidMsg && Array.isArray(snap) && snap.length >= 3) {
+          ov.polygon = snap;
+          ov.bbox = computePolygonDimensions(snap)?.bbox || ov.bbox;
+          this.renderOverrideCircles();
+          this.renderOverlapHighlight();
+          this.updateHandles(snap, false);
+          this.setHandlesVisible(true);
+          this.onOverridePolygonEdited?.(ov.id, snap, ov.bbox, { reverted: true, reason: invalidMsg });
+          return;
+        }
+        const dims = computePolygonDimensions(ov.polygon);
+        ov.bbox = dims?.bbox || ov.bbox;
+        this.updateHandles(ov.polygon, false);
+        this.setHandlesVisible(true);
+        this.onOverridePolygonEdited?.(ov.id, ov.polygon, ov.bbox);
+      }
+      return;
+    }
     this.updateHandlesHoverVisibility(this.lastMousePoint);
     this.notifyState();
     this.notifySelection();
@@ -3341,6 +3542,20 @@ export class BoxDrawer {
    * Updates handle and fill visibility based on cursor proximity to the active shape.
    */
   updateHandlesHoverVisibility(screenPoint) {
+    if (this.editingOverrideId) {
+      const ovPoly = this._getEditingOverridePolygon();
+      if (ovPoly) {
+        if (this.activeEditTarget !== 'override') {
+          this.activeEditTarget = 'override';
+          this.updateHandles(ovPoly, false);
+        }
+        this.setHandlesVisible(true);
+        this.setFillVisible(false);
+        return;
+      }
+      this.editingOverrideId = null;
+      this.activeEditTarget = 'panel';
+    }
     if (!screenPoint) {
       this.setHandlesVisible(false);
       this.setFillVisible(false);

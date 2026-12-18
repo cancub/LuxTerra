@@ -1358,6 +1358,45 @@ export class ShapeToolbar {
       this.boxDrawer.onPanelPolygonCommitted = (polyIndex) => {
         this._checkAndPromptPanelOverlap(polyIndex);
       };
+      this.boxDrawer.onValidateOverridePolygonEdit = (_overrideId, polygon, type) => {
+        if (type === 'remove_canopy' && Array.isArray(polygon) && polygon.length >= 3) {
+          const check = this.onCheckRoadBufferOverlap(polygon);
+          if (check?.overlaps) {
+            const roadLabel = check.roadName ? ` (${check.roadName})` : '';
+            return {
+              valid: false,
+              message: `Cannot overlap 15 m road buffer${roadLabel}`
+            };
+          }
+        }
+        return { valid: true };
+      };
+      this.boxDrawer.onOverridePolygonEdited = async (overrideId, polygon, bbox, meta = {}) => {
+        if (meta?.reverted) {
+          if (meta.reason) this.showToast(meta.reason, 'warn', 4000);
+          return;
+        }
+        const idx = this.currentOverrides.findIndex((ov) => ov && ov.id === overrideId);
+        if (idx === -1) return;
+        const target = this.currentOverrides[idx];
+        target.polygon = Array.isArray(polygon) ? polygon.map((p) => [Number(p[0]), Number(p[1])]) : target.polygon;
+        target.bbox = bbox || target.bbox;
+        target.thumbnail = null;
+        this.renderOverrideList();
+        this.refreshModificationState();
+        this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
+        this.newProfileWizard?.refresh?.();
+        this._checkAndPromptOverrideOverlap(idx);
+        const thumb = await captureShapeThumbnail(target.bbox, target.polygon, 100);
+        if (thumb) {
+          const cur = this.currentOverrides.find((ov) => ov && ov.id === overrideId);
+          if (cur) {
+            cur.thumbnail = thumb;
+            this.renderOverrideList();
+            this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
+          }
+        }
+      };
     }
 
     // Mark Geology / Remove Canopy override buttons
@@ -2300,6 +2339,7 @@ export class ShapeToolbar {
     this.closeWandPreviewAdjuster();
     this.closeOverlapMergePrompt();
     this.closeRoofAnalysisPrompt();
+    this.boxDrawer?.setEditingOverrideId?.(null);
     const started = this.boxDrawer.startPolygonOverride(
       type,
       async (ov) => {
@@ -2918,6 +2958,7 @@ export class ShapeToolbar {
       }
       this._clearOverrideButtonStates();
       this._selectedHighlightKey = null;
+      this.boxDrawer?.setEditingOverrideId?.(null);
       this.boxDrawer?.setHoveredOverrideId?.(null);
       this.boxDrawer?.setHoveredPanelIndex?.(null);
       this.boxDrawer?.setHoveredSelectionType?.(null);
@@ -3193,7 +3234,7 @@ export class ShapeToolbar {
             <span class="override-item-name"></span>
             <span class="subscreen-item-meta">
               ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
-              <span class="mobile-tap-locate-hint">${isSelected ? 'Highlighted' : 'Tap to locate'}</span>
+              <span class="mobile-tap-locate-hint">${isSelected ? (ov.type === 'remove_canopy' ? 'Editing shape' : 'Highlighted') : (ov.type === 'remove_canopy' ? 'Tap to edit' : 'Tap to locate')}</span>
             </span>
           </div>
           <div class="view-item-thumb"></div>
@@ -3294,7 +3335,7 @@ export class ShapeToolbar {
           <span class="override-item-name"></span>
           <span class="subscreen-item-meta">
             ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²${peakStr}</span>` : ''}
-            <span class="mobile-tap-locate-hint">${isSelected ? 'Highlighted' : 'Tap to locate'}</span>
+            <span class="mobile-tap-locate-hint">${isSelected ? (ov.type === 'remove_canopy' ? 'Editing shape' : 'Highlighted') : (ov.type === 'remove_canopy' ? 'Tap to edit' : 'Tap to locate')}</span>
           </span>
         </div>
         <div class="view-item-thumb"></div>
@@ -3333,7 +3374,13 @@ export class ShapeToolbar {
         if (e.target.closest('.btn-delete-override') || e.target.closest('.btn-edit-building-3d')) return;
         e.stopPropagation();
         this._selectedHighlightKey = isSelected ? null : highlightKey;
-        this.boxDrawer?.setHoveredOverrideId?.(this._selectedHighlightKey ? ov.id : null);
+        const nextId = this._selectedHighlightKey ? ov.id : null;
+        this.boxDrawer?.setHoveredOverrideId?.(nextId);
+        if (ov.type === 'remove_canopy' && Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+          this.boxDrawer?.setEditingOverrideId?.(nextId);
+        } else {
+          this.boxDrawer?.setEditingOverrideId?.(null);
+        }
         this.renderOverrideList();
       });
 
@@ -3341,6 +3388,7 @@ export class ShapeToolbar {
         e.stopPropagation();
         if (this._selectedHighlightKey === highlightKey) {
           this._selectedHighlightKey = null;
+          this.boxDrawer?.setEditingOverrideId?.(null);
           this.boxDrawer?.setHoveredOverrideId?.(null);
         }
         this.deleteOverride(ov.id);

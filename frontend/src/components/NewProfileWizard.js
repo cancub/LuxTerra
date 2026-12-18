@@ -330,6 +330,7 @@ export class NewProfileWizard {
   _stopActiveSelectionTools() {
     this.onCloseWandAdjuster();
     this.onSetRoadOverlayVisible(false);
+    this.boxDrawer?.setEditingOverrideId?.(null);
     this.boxDrawer?.setHoveredOverrideId?.(null);
     this.boxDrawer?.setHoveredSelectionType?.(null);
     if (this.boxDrawer?.isDrawingActive) {
@@ -1082,6 +1083,9 @@ export class NewProfileWizard {
       });
       row.addEventListener('mouseleave', () => {
         this.boxDrawer?.setHoveredOverrideId?.(selectedWizardOvId);
+        if (this.selectionSubView === 'remove_canopy') {
+          this.boxDrawer?.setEditingOverrideId?.(selectedWizardOvId);
+        }
       });
       row.addEventListener('click', (e) => {
         if (e.target.closest('.wizard-btn-del-ov')) return;
@@ -1092,6 +1096,9 @@ export class NewProfileWizard {
           r.classList.toggle('is-selected-highlight', r.getAttribute('data-wizard-ov-id') === selectedWizardOvId);
         });
         this.boxDrawer?.setHoveredOverrideId?.(selectedWizardOvId);
+        if (this.selectionSubView === 'remove_canopy') {
+          this.boxDrawer?.setEditingOverrideId?.(selectedWizardOvId);
+        }
       });
     });
 
