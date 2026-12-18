@@ -6,7 +6,7 @@
 
 import polygonClipping from 'polygon-clipping';
 import { computeDistanceMeters, computePolygonDimensions } from './geometry.js';
-import { getOverridePolygonRing } from './polygonMerge.js';
+import { getOverridePolygonRing, polygonsOverlap } from './polygonMerge.js';
 
 export const QUEBEC_TAX_RATE = 0.14975; // 5% GST + 9.975% QST
 export const LOGISVERT_PER_KW = 1000;   // $1,000 / kW installed DC
@@ -532,6 +532,33 @@ export function computeFrontBufferZones(
     zones.push({ ...legacy, id: 'legacy-front-edge', name: 'Road Edge', source: 'manual' });
   }
   return zones;
+}
+
+/**
+ * Returns whether a candidate clearing polygon ring overlaps any 15 m road edge
+ * front wooded buffer zone (using exact polygon intersection).
+ * @param {Array<[number, number]>} polygonRing
+ * @param {Array<[number, number]> | null} lotRing
+ * @param {{ frontEdgeIndex?: number | null, roadEdges?: Array }} roadConfig
+ * @param {number} bufferMeters
+ * @returns {{ overlaps: boolean, roadName: string | null }}
+ */
+export function checkRoadBufferOverlap(
+  polygonRing,
+  lotRing,
+  { frontEdgeIndex = null, roadEdges = [] } = {},
+  bufferMeters = FRONT_WOODED_BUFFER_M
+) {
+  if (!Array.isArray(polygonRing) || polygonRing.length < 3) {
+    return { overlaps: false, roadName: null };
+  }
+  const zones = computeFrontBufferZones(lotRing, { frontEdgeIndex, roadEdges }, bufferMeters);
+  for (const zone of zones) {
+    if (polygonsOverlap(polygonRing, zone.polygon)) {
+      return { overlaps: true, roadName: zone.name || null };
+    }
+  }
+  return { overlaps: false, roadName: null };
 }
 
 /**

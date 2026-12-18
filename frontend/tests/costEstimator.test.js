@@ -5,6 +5,7 @@ import {
   QUEBEC_TAX_RATE,
   QUEBEC_MONTHLY_LOAD_SHARES,
   computeTrenchRoutes,
+  checkRoadBufferOverlap,
   computeClearingAreaM2,
   sizeFeederConductor,
   buildMonthlyNetMeteringProfile,
@@ -152,6 +153,19 @@ test('estimateSystemCost supports multiple custom roadEdges for front buffer con
   assert.equal(est.permitReadiness.roadEdgeCount, 1);
   assert.equal(est.permitReadiness.frontBufferZones.length, 1);
   assert.equal(est.permitReadiness.frontBufferConflict, true);
+
+  const overlapRes = checkRoadBufferOverlap(nearSouthClearing, lot, { roadEdges: [southRoad] });
+  assert.deepEqual(overlapRes, { overlaps: true, roadName: 'Chemin Test' });
+
+  const farClearing = [
+    [-74.2692, 45.7775],
+    [-74.2688, 45.7775],
+    [-74.2688, 45.7777],
+    [-74.2692, 45.7777],
+    [-74.2692, 45.7775]
+  ];
+  const disjointRes = checkRoadBufferOverlap(farClearing, lot, { roadEdges: [southRoad] });
+  assert.deepEqual(disjointRes, { overlaps: false, roadName: null });
 });
 
 test('sizeFeederConductor respects 3% max voltage drop and scales with distance & power', () => {

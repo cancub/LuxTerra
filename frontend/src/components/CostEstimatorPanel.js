@@ -11,6 +11,7 @@
 import maplibregl from 'maplibre-gl';
 import {
   DEFAULT_COST_CONFIG,
+  checkRoadBufferOverlap,
   computeFrontBufferZones,
   computePolygonCentroid,
   computeTrenchRoutes,
@@ -110,10 +111,8 @@ export class CostEstimatorPanel {
     this.frontEdgeIndex = null;
     this.roadEdges = [];
     this.forceShowRoadOverlay = false;
-    this.hoveredRoadEdgeId = null;
-    this.roadDrawStartPt = null;
-    this.roadDrawHoverPt = null;
-    this.isDetectingRoads = false;
+    this._lastRoadContextKey = null;
+    this._roadDetectAbort = null;
     this.isOpen = false;
     this.isPickingHome = false;
     this.isPickingWaypoint = false;
@@ -153,7 +152,6 @@ export class CostEstimatorPanel {
     this.latestEstimate = null;
 
     this._onMapClickPick = this._onMapClickPick.bind(this);
-    this._onMapMouseMovePick = this._onMapMouseMovePick.bind(this);
     this._onKeyDown = this._onKeyDown.bind(this);
     this._onStyleData = this._onStyleData.bind(this);
 
@@ -209,73 +207,54 @@ export class CostEstimatorPanel {
     this._updateConstraintsGeoJSON();
   }
 
-  setHoveredRoadEdgeId(id) {
-    const next = id || null;
-    if (this.hoveredRoadEdgeId === next) return;
-    this.hoveredRoadEdgeId = next;
-    this._updateConstraintsGeoJSON();
+  checkClearingRoadBufferOverlap(polygon) {
+    return checkRoadBufferOverlap(polygon, this.context.contextPolygon, {
+      frontEdgeIndex: this.frontEdgeIndex,
+      roadEdges: this.roadEdges
+    });
   }
 
-  removeRoadEdge(id) {
-    if (id === 'legacy-front-edge') {
-      this.frontEdgeIndex = null;
-    } else {
-      const before = this.roadEdges.length;
-      this.roadEdges = this.roadEdges.filter((re) => re.id !== id);
-      if (this.roadEdges.length === before) return;
-      if (this.roadEdges.length === 0) {
+  async syncRoadEdgesForContextPolygon(contextPolygon) {
+    if (!Array.isArray(contextPolygon) || contextPolygon.length < 3) {
+      if (this._roadDetectAbort) {
+        this._roadDetectAbort.abort();
+        this._roadDetectAbort = null;
+      }
+      this._lastRoadContextKey = null;
+      if (this.roadEdges.length > 0 || this.frontEdgeIndex !== null) {
+        this.roadEdges = [];
         this.frontEdgeIndex = null;
+        this.recomputeAndRender();
+        this._updateConstraintsGeoJSON();
       }
+      return;
     }
-    if (this.hoveredRoadEdgeId === id) this.hoveredRoadEdgeId = null;
-    this.onSiteLayoutChanged(this.getPerViewState());
-    this.recomputeAndRender();
-    this._updateConstraintsGeoJSON();
-  }
 
-  clearRoadEdges() {
-    this.roadEdges = [];
-    this.frontEdgeIndex = null;
-    this.hoveredRoadEdgeId = null;
-    this.onSiteLayoutChanged(this.getPerViewState());
-    this.recomputeAndRender();
-    this._updateConstraintsGeoJSON();
-  }
+    const key = hashPolygonsSignature([contextPolygon]);
+    if (key === this._lastRoadContextKey) return;
+    this._lastRoadContextKey = key;
+    this.context.contextPolygon = contextPolygon;
 
-  async autoDetectRoadEdges(contextPolygonOverride = null) {
-    const poly = Array.isArray(contextPolygonOverride) && contextPolygonOverride.length >= 3
-      ? contextPolygonOverride
-      : this.context.contextPolygon;
-    if (!Array.isArray(poly) || poly.length < 3) {
-      this.showToast('Draw a Shadow Border first to auto-detect nearby roads.', 'info', 3500);
-      return { detected: false, count: 0 };
+    if (this._roadDetectAbort) {
+      this._roadDetectAbort.abort();
     }
-    if (Array.isArray(contextPolygonOverride) && contextPolygonOverride.length >= 3) {
-      this.context.contextPolygon = contextPolygonOverride;
-    }
-    this.stopPickingMode(false);
-    this.isDetectingRoads = true;
-    this.onSiteLayoutChanged(this.getPerViewState());
+    const ctrl = new AbortController();
+    this._roadDetectAbort = ctrl;
+
     try {
-      const res = await detectRoadEdges(poly, { searchRadiusM: 100 });
-      if (!res?.available) {
-        this.showToast('Quebec road network (RQRR) is temporarily unavailable. You can draw the road edge manually.', 'warn', 4500);
-        return { detected: false, count: 0, available: false };
-      }
-      const candidates = Array.isArray(res.roads) ? res.roads.filter((r) => Array.isArray(r.coords) && r.coords.length >= 2) : [];
-      if (candidates.length === 0) {
-        this.showToast('No mapped Quebec roads found within 100 m of this plot. Draw a road edge manually instead.', 'info', 4500);
-        return { detected: false, count: 0, available: true };
-      }
-      // Prefer all roads bordering/near the plot (<= 30 m), otherwise take the single closest road
+      const res = await detectRoadEdges(contextPolygon, { searchRadiusM: 100, signal: ctrl.signal });
+      if (this._roadDetectAbort !== ctrl) return;
+      if (!res?.available) return;
+
+      const candidates = Array.isArray(res.roads)
+        ? res.roads.filter((r) => Array.isArray(r.coords) && r.coords.length >= 2)
+        : [];
       let picked = candidates.filter((r) => Number(r.distance_m) <= 30);
-      if (picked.length === 0) picked = [candidates[0]];
-      // Keep up to 4 closest auto-detected edges
+      if (picked.length === 0 && candidates.length > 0) picked = [candidates[0]];
       picked = picked.slice(0, 4);
 
-      const manualEdges = this.roadEdges.filter((re) => re.source !== 'auto');
       const now = Date.now();
-      const autoEdges = picked.map((r, idx) => ({
+      this.roadEdges = picked.map((r, idx) => ({
         id: `road_auto_${now}_${idx}`,
         name: r.name || 'Road',
         source: 'auto',
@@ -285,25 +264,17 @@ export class CostEstimatorPanel {
         edgeIndex: Number.isInteger(r.nearest_edge_index) ? r.nearest_edge_index : null,
         coords: r.coords.map((pt) => [Number(pt[0]), Number(pt[1])])
       }));
+      this.frontEdgeIndex = this.roadEdges.length > 0 && Number.isInteger(this.roadEdges[0].edgeIndex)
+        ? this.roadEdges[0].edgeIndex
+        : null;
 
-      this.roadEdges = [...autoEdges, ...manualEdges];
-      if (autoEdges.length > 0 && Number.isInteger(autoEdges[0].edgeIndex)) {
-        this.frontEdgeIndex = autoEdges[0].edgeIndex;
-      }
       this.recomputeAndRender();
       this._ensureMapLayers();
       this._updateConstraintsGeoJSON();
-      this.onSiteLayoutChanged(this.getPerViewState());
-      const names = [...new Set(autoEdges.map((e) => e.name))].join(', ');
-      this.showToast(`Detected ${autoEdges.length} road edge${autoEdges.length > 1 ? 's' : ''}: ${names}`, 'success', 4000);
-      return { detected: true, count: autoEdges.length, roads: autoEdges };
     } catch (err) {
-      console.warn('Auto-detect road edges failed:', err);
-      this.showToast('Could not reach Quebec road network service. Try drawing the road edge manually.', 'warn', 4000);
-      return { detected: false, count: 0, error: String(err) };
-    } finally {
-      this.isDetectingRoads = false;
-      this.onSiteLayoutChanged(this.getPerViewState());
+      if (err?.name !== 'AbortError') {
+        console.warn('Automatic road edge detection failed:', err);
+      }
     }
   }
 
@@ -340,6 +311,7 @@ export class CostEstimatorPanel {
     this._saveHomePoint();
     this._saveTrenchWaypoints();
     this._lastConstraintsKey = null;
+    this._lastRoadContextKey = null;
     this._syncHomeMarkerAndTrench();
     if (this.isOpen) {
       this._refreshConstraintsIfNeeded(true);
@@ -648,54 +620,15 @@ export class CostEstimatorPanel {
     this.recomputeAndRender();
   }
 
-  startPickingRoadEdge(contextPolygonOverride = null) {
-    if (Array.isArray(contextPolygonOverride) && contextPolygonOverride.length >= 3) {
-      this.context.contextPolygon = contextPolygonOverride;
-    }
-    if (this.isPickingRoadEdge) {
-      this.stopPickingMode();
-      return;
-    }
-    this.stopPickingMode(false);
-    this.isPickingRoadEdge = true;
-    this.roadDrawStartPt = null;
-    this.roadDrawHoverPt = null;
-    this._ensureMapLayers();
-    if (this.map?.getCanvas) {
-      this.map.getCanvas().style.cursor = 'crosshair';
-    }
-    this.map.on('click', this._onMapClickPick);
-    this.map.on('mousemove', this._onMapMouseMovePick);
-    this.showToast('Click the start point of the road edge (Esc to cancel)', 'info', 4000);
-    this._updateConstraintsGeoJSON();
-    this.onSiteLayoutChanged(this.getPerViewState());
-    this.recomputeAndRender();
-  }
-
   stopPickingMode(render = true) {
-    if (!this.isPickingHome && !this.isPickingWaypoint && !this.isPickingRoadEdge) return;
-    const wasRoad = this.isPickingRoadEdge;
+    if (!this.isPickingHome && !this.isPickingWaypoint) return;
     this.isPickingHome = false;
     this.isPickingWaypoint = false;
-    this.isPickingRoadEdge = false;
-    this.roadDrawStartPt = null;
-    this.roadDrawHoverPt = null;
     if (this.map?.getCanvas) {
       this.map.getCanvas().style.cursor = '';
     }
     this.map.off('click', this._onMapClickPick);
-    this.map.off('mousemove', this._onMapMouseMovePick);
-    if (wasRoad) {
-      this._updateConstraintsGeoJSON();
-      this.onSiteLayoutChanged(this.getPerViewState());
-    }
     if (render) this.recomputeAndRender();
-  }
-
-  _onMapMouseMovePick(e) {
-    if (!this.isPickingRoadEdge || !this.roadDrawStartPt || !e?.lngLat) return;
-    this.roadDrawHoverPt = [e.lngLat.lng, e.lngLat.lat];
-    this._updateConstraintsGeoJSON();
   }
 
   _findNearestPolygonEdgeIndex(ring, clickPt) {
@@ -735,35 +668,6 @@ export class CostEstimatorPanel {
       this.stopPickingMode(false);
       this.setTrenchWaypoints([...this.trenchWaypoints, pt]);
       this.showToast('Trench bend added — drag dot to refine, right-click dot to remove', 'success', 3500);
-    } else if (this.isPickingRoadEdge) {
-      if (!this.roadDrawStartPt) {
-        this.roadDrawStartPt = pt;
-        this.roadDrawHoverPt = pt;
-        this.showToast('Click the end point of the road edge (Esc to cancel)', 'info', 4000);
-        this._updateConstraintsGeoJSON();
-        return;
-      }
-      const startPt = this.roadDrawStartPt;
-      const distM = computeDistanceMeters(startPt, pt);
-      if (distM < 1) {
-        this.showToast('End point is too close to start point — click farther along the road.', 'info', 3000);
-        return;
-      }
-      const manualCount = this.roadEdges.filter((re) => re.source === 'manual').length;
-      const newEdge = {
-        id: `road_manual_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name: manualCount > 0 ? `Custom Road ${manualCount + 1}` : 'Custom Road Edge',
-        source: 'manual',
-        edgeIndex: null,
-        lengthM: Math.round(distM),
-        coords: [startPt, pt]
-      };
-      this.roadEdges = [...this.roadEdges, newEdge];
-      this.stopPickingMode(false);
-      this.recomputeAndRender();
-      this._updateConstraintsGeoJSON();
-      this.onSiteLayoutChanged(this.getPerViewState());
-      this.showToast(`Added ${newEdge.name} (${newEdge.lengthM} m) with 15 m front buffer`, 'success', 3500);
     }
   }
 
@@ -862,8 +766,8 @@ export class CostEstimatorPanel {
             source: FRONT_BUFFER_SOURCE_ID,
             filter: ['==', '$type', 'Polygon'],
             paint: {
-              'fill-color': ['case', ['boolean', ['get', 'hovered'], false], '#22c55e', '#15803d'],
-              'fill-opacity': ['case', ['boolean', ['get', 'hovered'], false], 0.36, 0.22]
+              'fill-color': '#15803d',
+              'fill-opacity': 0.28
             }
           });
         }
@@ -1022,7 +926,7 @@ export class CostEstimatorPanel {
     }
     const fSrc = this.map.getSource(FRONT_BUFFER_SOURCE_ID);
     if (fSrc) {
-      const showRoad = this.isOpen || this.forceShowRoadOverlay || this.isPickingRoadEdge;
+      const showRoad = this.isOpen || this.forceShowRoadOverlay;
       if (!showRoad) {
         fSrc.setData(empty);
       } else {
@@ -1035,10 +939,7 @@ export class CostEstimatorPanel {
         for (const z of zones) {
           features.push({
             type: 'Feature',
-            properties: {
-              kind: 'front_wooded_buffer',
-              hovered: Boolean(this.hoveredRoadEdgeId && z.id === this.hoveredRoadEdgeId)
-            },
+            properties: { kind: 'front_wooded_buffer' },
             geometry: { type: 'Polygon', coordinates: [z.polygon] }
           });
         }
@@ -1047,21 +948,10 @@ export class CostEstimatorPanel {
           if (Array.isArray(re.coords) && re.coords.length >= 2) {
             features.push({
               type: 'Feature',
-              properties: {
-                kind: 'road_edge',
-                hovered: Boolean(this.hoveredRoadEdgeId && re.id === this.hoveredRoadEdgeId),
-                preview: false
-              },
+              properties: { kind: 'road_edge', preview: false, hovered: false },
               geometry: { type: 'LineString', coordinates: re.coords }
             });
           }
-        }
-        if (this.isPickingRoadEdge && this.roadDrawStartPt && this.roadDrawHoverPt) {
-          features.push({
-            type: 'Feature',
-            properties: { kind: 'road_edge', preview: true, hovered: false },
-            geometry: { type: 'LineString', coordinates: [this.roadDrawStartPt, this.roadDrawHoverPt] }
-          });
         }
         fSrc.setData({ type: 'FeatureCollection', features });
       }
@@ -1965,8 +1855,8 @@ export class CostEstimatorPanel {
                 ${pr.frontBufferConflict ? '⚠ Intrudes into 15 m front wooded buffer' : `✓ Behind 15 m front wooded buffer (${pr.roadEdgeCount} road edge${pr.roadEdgeCount > 1 ? 's' : ''})`}
               </span>
             ` : `
-              <span class="cost-data-pill" title="Set road edges from the Edit menu → Road Edges">
-                Road edges not set
+              <span class="cost-data-pill" title="No mapped Quebec (RQRR) roads detected within 100 m of this plot">
+                No nearby road detected
               </span>
             `}
             ${pr.likelyMatureDbh ? `

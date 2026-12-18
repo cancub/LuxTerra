@@ -1449,6 +1449,7 @@ if (appContainer) {
       currentPolygons = selection.polygons || (selection.polygon ? [selection.polygon] : null);
       currentContextBbox = selection.contextBbox || null;
       currentContextPolygon = selection.contextPolygon || null;
+      void costEstimatorPanel?.syncRoadEdgesForContextPolygon?.(currentContextPolygon);
       if (!currentContextBbox && isSolarPotentialMode) {
         isSolarPotentialMode = false;
         syncLayerAvailability();
@@ -1478,6 +1479,7 @@ if (appContainer) {
       currentPolygons = null;
       currentContextBbox = null;
       currentContextPolygon = null;
+      void costEstimatorPanel?.syncRoadEdgesForContextPolygon?.(null);
       lastSimulationKey = null;
       document.body.classList.remove('has-active-shape');
       updateSelectionState(null);
@@ -1582,20 +1584,8 @@ if (appContainer) {
       costEstimatorPanel?.setHomePoint?.(pt);
     },
     onGetHomePoint: () => costEstimatorPanel?.homePoint || null,
-    onGetRoadEdges: () => costEstimatorPanel?.getRoadEdges?.() || [],
-    onAutoDetectRoadEdges: async (ctxPoly) => costEstimatorPanel?.autoDetectRoadEdges?.(ctxPoly) || { detected: false, count: 0 },
-    onStartRoadEdgeDraw: (ctxPoly) => costEstimatorPanel?.startPickingRoadEdge?.(ctxPoly),
-    onStopRoadEdgeDraw: () => {
-      if (costEstimatorPanel?.isPickingRoadEdge) {
-        costEstimatorPanel.stopPickingMode();
-      }
-    },
-    onIsDrawingRoadEdge: () => Boolean(costEstimatorPanel?.isPickingRoadEdge),
-    onIsDetectingRoadEdges: () => Boolean(costEstimatorPanel?.isDetectingRoads),
-    onRemoveRoadEdge: (id) => costEstimatorPanel?.removeRoadEdge?.(id),
-    onClearRoadEdges: () => costEstimatorPanel?.clearRoadEdges?.(),
     onSetRoadOverlayVisible: (visible) => costEstimatorPanel?.setRoadOverlayVisible?.(visible),
-    onSetHoveredRoadEdge: (id) => costEstimatorPanel?.setHoveredRoadEdgeId?.(id),
+    onCheckRoadBufferOverlap: (polygon) => costEstimatorPanel?.checkClearingRoadBufferOverlap?.(polygon) || { overlaps: false, roadName: null },
     onGetSuggestedName: () => costEstimatorPanel?.selectedLocation?.name || '',
     onRestoreView: (view) => {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];
@@ -1679,9 +1669,6 @@ if (appContainer) {
 
   costEstimatorPanel = new CostEstimatorPanel(map, {
     showToast,
-    onSiteLayoutChanged: () => {
-      shapeToolbar?.refreshRoadEdgesUI?.();
-    },
     onCostUpdated: (est) => {
       if (costEstimatorBtn) {
         costEstimatorBtn.classList.toggle('active', Boolean(costEstimatorPanel?.isOpen));
@@ -1698,6 +1685,9 @@ if (appContainer) {
       costEstimatorPanel.toggle();
       costEstimatorBtn.classList.toggle('active', costEstimatorPanel.isOpen);
     });
+  }
+  if (currentContextPolygon) {
+    void costEstimatorPanel.syncRoadEdgesForContextPolygon(currentContextPolygon);
   }
 
   if (townSearchMount) {
