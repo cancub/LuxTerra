@@ -3492,6 +3492,32 @@ input:focus, select:focus {
   }
 }
 
+@media (max-width: 767px) {
+  .layers-drawer {
+    position: fixed;
+    top: 60px;
+    right: 60px;
+    max-width: calc(100vw - 72px);
+    padding: 7px 8px;
+    flex-wrap: nowrap;
+    transform: translateY(-4px);
+    z-index: 35;
+  }
+
+  .layers-widget.is-open .layers-drawer {
+    transform: translateY(0);
+  }
+
+  .layers-drawer .layers-tiles-row {
+    gap: 6px;
+  }
+
+  .layers-drawer .layer-tile-thumb {
+    width: 42px;
+    height: 42px;
+  }
+}
+
 /* ==========================================================================
    Quebec Solar System Cost Estimator Panel (Nordic Daylight Studio)
    ========================================================================== */

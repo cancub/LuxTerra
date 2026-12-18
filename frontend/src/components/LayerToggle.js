@@ -116,9 +116,8 @@ export class LayerToggle {
     this.wrapper = document.createElement('div');
     this.wrapper.className = 'layers-widget';
     this.wrapper.innerHTML = `
-      <div class="glass-panel layers-drawer" role="region" aria-label="Shadow Box layers">
+      <div class="glass-panel layers-drawer" role="region" aria-label="Shadow Box &amp; map layers">
         <div class="layers-group">
-          <div class="layers-group-label">Shadow Box</div>
           <div class="layers-tiles-row">
             <button type="button" class="layer-tile-btn" data-overlay="geology" title="Toggle terrain &amp; geology shaded relief inside Shadow Box">
               <div class="layer-tile-thumb">${THUMB_ART.geology}</div>
@@ -136,11 +135,6 @@ export class LayerToggle {
               <div class="layer-tile-thumb">${THUMB_ART.potential}</div>
               <span class="layer-tile-label">Potential</span>
             </button>
-          </div>
-        </div>
-        <div class="layers-group">
-          <div class="layers-group-label">Satellite</div>
-          <div class="layers-tiles-row">
             <button type="button" class="layer-tile-btn" data-satellite-labels title="Toggle city, street &amp; river labels on Satellite map">
               <div class="layer-tile-thumb">${THUMB_ART.labels}</div>
               <span class="layer-tile-label">Labels</span>
@@ -207,8 +201,9 @@ export class LayerToggle {
       });
     }
 
-    // Desktop hover open/close with short grace timer
-    this.wrapper.addEventListener('mouseenter', () => {
+    // Desktop mouse hover open/close with short grace timer (ignore touch pointerenter)
+    this.wrapper.addEventListener('pointerenter', (e) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
       if (this._hoverCloseTimer) {
         clearTimeout(this._hoverCloseTimer);
         this._hoverCloseTimer = null;
@@ -216,7 +211,8 @@ export class LayerToggle {
       this.setDrawerOpen(true);
     });
 
-    this.wrapper.addEventListener('mouseleave', () => {
+    this.wrapper.addEventListener('pointerleave', (e) => {
+      if (e.pointerType && e.pointerType !== 'mouse') return;
       if (this._hoverCloseTimer) clearTimeout(this._hoverCloseTimer);
       this._hoverCloseTimer = setTimeout(() => {
         this._hoverCloseTimer = null;
