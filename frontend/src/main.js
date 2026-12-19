@@ -24,7 +24,8 @@ import { SolarDashboard } from './components/SolarDashboard.js';
 import { SolarPanel3DLayer } from './components/SolarPanel3DLayer.js';
 import { Building3DLayer } from './components/Building3DLayer.js';
 import { rasterizePanelShadowMask, base64ToBytes, decodeBitmask } from './utils/maskDecoder.js';
-import { normalizeBboxCoords as normalizeBboxKey, normalizePolygonCoords as normalizePolygonKey } from './utils/geometry.js';
+import { computePolygonDimensions, normalizeBboxCoords as normalizeBboxKey, normalizePolygonCoords as normalizePolygonKey } from './utils/geometry.js';
+import { buildProfileReportHtml } from './utils/profileReport.js';
 import { runSimulation } from './services/api.js';
 import { initTelemetry, recordClientAction, recordFrameRenderMs, recordSimCacheLookup } from './utils/telemetry.js';
 import {
@@ -1586,6 +1587,7 @@ if (appContainer) {
     onGetHomePoint: () => costEstimatorPanel?.homePoint || null,
     onSetRoadOverlayVisible: (visible) => costEstimatorPanel?.setRoadOverlayVisible?.(visible),
     onCheckRoadBufferOverlap: (polygon) => costEstimatorPanel?.checkClearingRoadBufferOverlap?.(polygon) || { overlaps: false, roadName: null },
+    onGenerateFullReport: () => void generateFullProfileReport(),
     onGetSuggestedName: () => costEstimatorPanel?.selectedLocation?.name || '',
     onRestoreView: (view) => {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];
@@ -1667,8 +1669,338 @@ if (appContainer) {
   });
   syncLayerAvailability();
 
+  let isGeneratingProfileReport = false;
+
+  async function generateFullProfileReport() {
+    if (isGeneratingProfileReport) return;
+    const effectiveBbox = currentContextBbox || currentBbox;
+    if (!effectiveBbox || !hasUserPanelArea()) {
+      showToast('Select a profile or draw a solar panel area first to generate a report.', 'info', 3500);
+      return;
+    }
+
+    const reportWin = window.open('', '_blank', 'width=1020,height=860');
+    if (!reportWin) {
+      showToast('Popup blocked — allow popups to open the Full Profile Report.', 'warning', 4000);
+      return;
+    }
+
+    const setWinStatus = (msg) => {
+      try {
+        if (!reportWin.closed) {
+          reportWin.document.open();
+          reportWin.document.write(`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Generating LuxTerra Report…</title><style>body{font-family:system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f8fafc;color:#0f172a}.card{background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:28px 32px;max-width:420px;text-align:center;box-shadow:0 10px 30px rgba(15,23,42,.08)}h1{font-size:1.1rem;margin:0 0 8px}p{color:#475569;font-size:.9rem;margin:0}</style></head><body><div class="card"><h1>Generating Full Profile Report…</h1><p>${msg}</p></div></body></html>`);
+          reportWin.document.close();
+        }
+      } catch (_) {}
+    };
+    setWinStatus('Loading 12-month HRDEM LiDAR simulation &amp; Québec GIS constraints…');
+
+    isGeneratingProfileReport = true;
+    if (playbackEngine) playbackEngine.pause();
+
+    // Save current map & UI state so we restore cleanly afterwards
+    const savedCam = {
+      center: [map.getCenter().lng, map.getCenter().lat],
+      zoom: map.getZoom(),
+      pitch: map.getPitch(),
+      bearing: map.getBearing()
+    };
+    const savedBaseLayer = activeBaseLayer;
+    const savedOverlays = { ...layerOverlays };
+    const savedPotential = isSolarPotentialMode;
+    const savedDate = dateSelector?.getDate?.() || '2026-06-21';
+    const savedCloud = currentCloudCover;
+    const savedStep = latestScrubMetric?.step ?? null;
+    const savedVisibleOverrideType = boxDrawer?.visibleOverrideType ?? null;
+    const savedRawSim = rawSimulationData;
+    const savedSim = currentSimulationData;
+    const savedChm = currentChmBytes;
+    const savedGeo = currentGeologyBytes;
+    const savedOutMask = currentOutsideMaskBytes;
+
+    const waitForIdleAndCapture = async () => {
+      await new Promise((resolve) => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          resolve();
+        };
+        const t = setTimeout(finish, 1800);
+        map.once('idle', () => {
+          clearTimeout(t);
+          finish();
+        });
+        map.triggerRepaint();
+      });
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      try {
+        return map.getCanvas().toDataURL('image/jpeg', 0.88);
+      } catch (err) {
+        console.warn('Report canvas capture failed:', err);
+        return null;
+      }
+    };
+
+    const fetchDaySimulation = async (targetDate) => {
+      if (savedRawSim && savedDate === targetDate) {
+        return savedRawSim;
+      }
+      const pvConfig = pvConfigPanel.getConfig();
+      const simKey = buildSimulationKey(effectiveBbox, targetDate, pvConfig, currentOverrides);
+      const cached = getCachedSimulation(simKey);
+      if (cached) return cached;
+      const payload = {
+        bbox: {
+          min_lon: (currentBbox || effectiveBbox)[0],
+          min_lat: (currentBbox || effectiveBbox)[1],
+          max_lon: (currentBbox || effectiveBbox)[2],
+          max_lat: (currentBbox || effectiveBbox)[3]
+        },
+        context_bbox: currentContextBbox ? {
+          min_lon: currentContextBbox[0],
+          min_lat: currentContextBbox[1],
+          max_lon: currentContextBbox[2],
+          max_lat: currentContextBbox[3]
+        } : undefined,
+        context_polygon: currentContextPolygon || undefined,
+        polygon: currentPolygon || undefined,
+        polygons: (Array.isArray(currentPolygons) && currentPolygons.length > 0) ? currentPolygons : undefined,
+        date: targetDate,
+        time_step_minutes: 1,
+        deployment_mode: pvConfig.deploymentMode,
+        module_efficiency: pvConfig.moduleEfficiency,
+        system_derate: pvConfig.systemDerate,
+        gcr: pvConfig.gcr,
+        include_tree_canopy: pvConfig.includeTreeCanopy !== undefined ? pvConfig.includeTreeCanopy : true,
+        canopy_mode: pvConfig.canopyMode || 'seasonal',
+        shade_overrides: currentOverrides.map((ov) => ({
+          type: ov.type,
+          ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m }),
+          ...(ov.building ? { building: ov.building } : {})
+        }))
+      };
+      const data = await runSimulation(payload);
+      setCachedSimulation(simKey, data);
+      return data;
+    };
+
+    const findStepClosestToHour = (timeseries, targetHour) => {
+      if (!Array.isArray(timeseries) || timeseries.length === 0) return null;
+      const targetMin = Math.round(targetHour * 60);
+      let best = null;
+      let bestDiff = Infinity;
+      for (let i = 0; i < timeseries.length; i++) {
+        const ts = timeseries[i]?.timestamp;
+        if (!ts || String(ts).length < 16) continue;
+        const hh = parseInt(String(ts).slice(11, 13), 10);
+        const mm = parseInt(String(ts).slice(14, 16), 10);
+        if (!Number.isFinite(hh) || !Number.isFinite(mm)) continue;
+        const diff = Math.abs(hh * 60 + mm - targetMin);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = { idx: i, pt: timeseries[i], timeStr: String(ts).slice(11, 16) };
+        }
+      }
+      return best;
+    };
+
+    try {
+      syncCostEstimatorContext();
+      const reportData = await costEstimatorPanel.ensureReportDataLoaded();
+      if (reportWin.closed) return;
+
+      // Frame the site cleanly top-down on Esri satellite
+      if (layerToggle && activeBaseLayer !== 'esri') {
+        layerToggle.setLayer('esri');
+      }
+      map.fitBounds(
+        [[effectiveBbox[0], effectiveBbox[1]], [effectiveBbox[2], effectiveBbox[3]]],
+        { padding: 70, pitch: 0, bearing: 0, duration: 0, maxZoom: 18 }
+      );
+      boxDrawer.setHandlesVisible(false);
+      boxDrawer.setFillVisible(false);
+
+      const visuals = {
+        siteOverview: null,
+        solarPotential: null,
+        canopyGeology: null,
+        winterShadows: [],
+        summerShadows: []
+      };
+
+      // 1. Site Overview & Constraints
+      setWinStatus('Capturing Site Overview &amp; GIS Constraints…');
+      boxDrawer.setVisibleOverrideType(null);
+      layerToggle.setOverlays({ shadows: false, potential: false, canopy: false, geology: false });
+      costEstimatorPanel.setConstraintsOverlayForced(true);
+      visuals.siteOverview = await waitForIdleAndCapture();
+      costEstimatorPanel.setConstraintsOverlayForced(false);
+
+      // 2. Solar Potential Heatmap
+      setWinStatus('Capturing Daily Solar Potential Heatmap…');
+      if (currentSimulationData?.solar_potential_b64) {
+        layerToggle.setOverlays({ shadows: false, potential: true, canopy: false, geology: false });
+        visuals.solarPotential = await waitForIdleAndCapture();
+      }
+
+      // 3. LiDAR Canopy & Site Modifications
+      setWinStatus('Capturing LiDAR Canopy &amp; Site Modifications…');
+      boxDrawer.setVisibleOverrideType('__all__');
+      layerToggle.setOverlays({ shadows: false, potential: false, canopy: true, geology: true });
+      visuals.canopyGeology = await waitForIdleAndCapture();
+      boxDrawer.setVisibleOverrideType(null);
+
+      // 4. Winter Solstice (Dec 21, Clear Sky)
+      setWinStatus('Simulating &amp; capturing Winter Solstice (Dec 21) shadows…');
+      let winterRaw = null;
+      try {
+        winterRaw = await fetchDaySimulation('2026-12-21');
+      } catch (err) {
+        console.warn('Winter solstice report simulation failed:', err);
+      }
+      if (winterRaw && !reportWin.closed) {
+        currentCloudCover = 0;
+        applySimulationData(winterRaw, '__report_winter__');
+        layerToggle.setOverlays({ shadows: true, potential: false, canopy: false, geology: false });
+        for (const [hr, label] of [[9.5, '09:30 AM'], [12.0, '12:00 PM (Solar Noon)'], [14.5, '02:30 PM']]) {
+          const hit = findStepClosestToHour(currentSimulationData?.timeseries, hr);
+          if (!hit) continue;
+          latestScrubMetric = { ...hit.pt, step: hit.idx };
+          renderScrubFrame();
+          const dataUrl = await waitForIdleAndCapture();
+          if (dataUrl) {
+            const kw = Number(hit.pt.ac_power_kw) || 0;
+            visuals.winterShadows.push({
+              dataUrl,
+              label: `${label} (${hit.timeStr})`,
+              caption: `AC Output: ${kw.toFixed(1)} kW · Sun elev: ${(Number(hit.pt.solar_elevation_deg) || 0).toFixed(1)}°`
+            });
+          }
+        }
+      }
+
+      // 5. Summer Solstice (Jun 21, Clear Sky)
+      setWinStatus('Simulating &amp; capturing Summer Solstice (Jun 21) shadows…');
+      let summerRaw = null;
+      try {
+        summerRaw = await fetchDaySimulation('2026-06-21');
+      } catch (err) {
+        console.warn('Summer solstice report simulation failed:', err);
+      }
+      if (summerRaw && !reportWin.closed) {
+        currentCloudCover = 0;
+        applySimulationData(summerRaw, '__report_summer__');
+        layerToggle.setOverlays({ shadows: true, potential: false, canopy: false, geology: false });
+        for (const [hr, label] of [[9.0, '09:00 AM'], [12.0, '12:00 PM (Solar Noon)'], [15.5, '03:30 PM']]) {
+          const hit = findStepClosestToHour(currentSimulationData?.timeseries, hr);
+          if (!hit) continue;
+          latestScrubMetric = { ...hit.pt, step: hit.idx };
+          renderScrubFrame();
+          const dataUrl = await waitForIdleAndCapture();
+          if (dataUrl) {
+            const kw = Number(hit.pt.ac_power_kw) || 0;
+            visuals.summerShadows.push({
+              dataUrl,
+              label: `${label} (${hit.timeStr})`,
+              caption: `AC Output: ${kw.toFixed(1)} kW · Sun elev: ${(Number(hit.pt.solar_elevation_deg) || 0).toFixed(1)}°`
+            });
+          }
+        }
+      }
+
+      if (reportWin.closed) return;
+
+      // Summarize overrides by type
+      const ovTypes = [
+        { type: 'to_geology', label: 'Mark Geology', color: '#f59e0b' },
+        { type: 'building', label: 'Buildings', color: '#8b5cf6' },
+        { type: 'already_cleared', label: 'Already Cleared', color: '#14b8a6' },
+        { type: 'remove_canopy', label: 'Remove Canopy', color: '#ef4444' }
+      ];
+      const overridesSummary = ovTypes
+        .map((meta) => {
+          const items = (currentOverrides || []).filter((ov) => ov?.type === meta.type);
+          const areaM2 = items.reduce((sum, ov) => {
+            if (Array.isArray(ov.polygon) && ov.polygon.length >= 3) {
+              return sum + (computePolygonDimensions(ov.polygon)?.areaM2 || 0);
+            }
+            if (Number.isFinite(ov.radius_m) && ov.radius_m > 0) {
+              return sum + Math.PI * ov.radius_m * ov.radius_m;
+            }
+            return sum;
+          }, 0);
+          return { ...meta, count: items.length, areaM2 };
+        })
+        .filter((row) => row.count > 0);
+
+      const activeView = shapeToolbar?.savedViews?.find((v) => v.id === shapeToolbar?.activeViewId) || null;
+      const profileName = activeView?.name || reportData.selectedLocation?.name || 'Solar Site Profile';
+      const layout = savedSim?.layout || currentSimulationData?.layout || {};
+      const dcKw = Number(layout.installed_dc_kw || costEstimatorPanel.context.installedDcKw) || 0;
+      const acKw = Number(layout.ac_capacity_kw || costEstimatorPanel.context.acCapacityKw) || 0;
+
+      const html = buildProfileReportHtml({
+        profileName,
+        location: reportData.selectedLocation,
+        centerCoords: savedCam.center,
+        system: {
+          panelCount: Number(layout.panel_count || costEstimatorPanel.context.panelCount) || 0,
+          installedDcKw: dcKw,
+          acCapacityKw: acKw,
+          dcAcRatio: acKw > 0 ? dcKw / acKw : 0,
+          deploymentMode: costEstimatorPanel.context.deploymentMode || 'ground_mount'
+        },
+        estimate: reportData.estimate,
+        siteConstraints: reportData.siteConstraints,
+        overridesSummary,
+        visuals,
+        winterTimeseries: winterRaw?.timeseries || null,
+        summerTimeseries: summerRaw?.timeseries || null
+      });
+
+      reportWin.document.open();
+      reportWin.document.write(html);
+      reportWin.document.close();
+    } catch (err) {
+      console.error('Full profile report generation failed:', err);
+      showToast('Failed to generate full report. Please try again.', 'warning', 4000);
+      try { if (!reportWin.closed) reportWin.close(); } catch (_) {}
+    } finally {
+      // Restore user's exact previous state
+      costEstimatorPanel.setConstraintsOverlayForced(false);
+      currentCloudCover = savedCloud;
+      rawSimulationData = savedRawSim;
+      currentSimulationData = savedSim;
+      currentChmBytes = savedChm;
+      currentGeologyBytes = savedGeo;
+      currentOutsideMaskBytes = savedOutMask;
+      if (savedSim) {
+        shadowCanvasLayer.setPatchBounds(savedSim.metadata?.patch_bounds_wgs84);
+        if (hasUserPanelArea()) {
+          solarPanel3DLayer.setLayout(savedSim.layout);
+        }
+        timeScrubber?.setTimeseries?.(savedSim.timeseries || []);
+      }
+      boxDrawer.setVisibleOverrideType(savedVisibleOverrideType);
+      if (layerToggle) {
+        if (activeBaseLayer !== savedBaseLayer) layerToggle.setLayer(savedBaseLayer);
+        layerToggle.setOverlays({ ...savedOverlays, potential: savedPotential });
+      }
+      if (savedStep !== null && savedSim?.timeseries?.[savedStep]) {
+        latestScrubMetric = { ...savedSim.timeseries[savedStep], step: savedStep };
+        renderScrubFrame();
+      }
+      map.jumpTo(savedCam);
+      syncCostEstimatorContext();
+      isGeneratingProfileReport = false;
+    }
+  }
+
   costEstimatorPanel = new CostEstimatorPanel(map, {
     showToast,
+    onGenerateFullReport: () => void generateFullProfileReport(),
     onCostUpdated: (est) => {
       if (costEstimatorBtn) {
         costEstimatorBtn.classList.toggle('active', Boolean(costEstimatorPanel?.isOpen));

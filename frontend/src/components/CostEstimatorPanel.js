@@ -104,6 +104,7 @@ export class CostEstimatorPanel {
     this.showToast = options.showToast || (() => {});
     this.onCostUpdated = options.onCostUpdated || (() => {});
     this.onSiteLayoutChanged = options.onSiteLayoutChanged || (() => {});
+    this.onGenerateFullReport = options.onGenerateFullReport || null;
 
     this.config = this._loadConfig();
     this.homePoint = this._loadHomePoint();
@@ -111,6 +112,7 @@ export class CostEstimatorPanel {
     this.frontEdgeIndex = null;
     this.roadEdges = [];
     this.forceShowRoadOverlay = false;
+    this.forceShowConstraintsOverlay = false;
     this._lastRoadContextKey = null;
     this._roadDetectAbort = null;
     this.isOpen = false;
@@ -205,6 +207,34 @@ export class CostEstimatorPanel {
     this.forceShowRoadOverlay = next;
     this._ensureMapLayers();
     this._updateConstraintsGeoJSON();
+  }
+
+  setConstraintsOverlayForced(visible) {
+    const next = Boolean(visible);
+    if (this.forceShowConstraintsOverlay === next) return;
+    this.forceShowConstraintsOverlay = next;
+    this._ensureMapLayers();
+    this._updateConstraintsGeoJSON();
+  }
+
+  async ensureReportDataLoaded() {
+    const tasks = [];
+    if (Array.isArray(this.context.bbox) && this.context.bbox.length >= 4) {
+      tasks.push(this._refreshConstraintsIfNeeded(false));
+    }
+    if (this.context.installedDcKw > 0) {
+      tasks.push(this._refreshAnnualIfNeeded(false));
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
+    }
+    this.recomputeAndRender();
+    return {
+      estimate: this.latestEstimate,
+      siteConstraints: this.siteConstraints,
+      annualSimulation: this.annualSimulation,
+      selectedLocation: this.selectedLocation || null
+    };
   }
 
   checkClearingRoadBufferOverlap(polygon) {
@@ -914,7 +944,7 @@ export class CostEstimatorPanel {
   _updateConstraintsGeoJSON() {
     if (!this.map || typeof this.map.getSource !== 'function') return;
     const empty = { type: 'FeatureCollection', features: [] };
-    const show = Boolean(this.isOpen && this.showConstraintsOverlay);
+    const show = Boolean((this.isOpen || this.forceShowConstraintsOverlay) && this.showConstraintsOverlay);
 
     const wSrc = this.map.getSource(WETLANDS_SOURCE_ID);
     if (wSrc) {
@@ -926,7 +956,7 @@ export class CostEstimatorPanel {
     }
     const fSrc = this.map.getSource(FRONT_BUFFER_SOURCE_ID);
     if (fSrc) {
-      const showRoad = this.isOpen || this.forceShowRoadOverlay;
+      const showRoad = this.isOpen || this.forceShowRoadOverlay || this.forceShowConstraintsOverlay;
       if (!showRoad) {
         fSrc.setData(empty);
       } else {
@@ -958,12 +988,12 @@ export class CostEstimatorPanel {
     }
     const rSrc = this.map.getSource(RIPARIAN_CONFLICT_SOURCE_ID);
     if (rSrc) {
-      const conflictGeo = this.isOpen ? this.latestEstimate?.permitReadiness?.riparianConflictGeoJSON : null;
+      const conflictGeo = (this.isOpen || this.forceShowConstraintsOverlay) ? this.latestEstimate?.permitReadiness?.riparianConflictGeoJSON : null;
       rSrc.setData(conflictGeo && Array.isArray(conflictGeo.features) ? conflictGeo : empty);
     }
     const cSrc = this.map.getSource(CADASTRE_LOT_SOURCE_ID);
     if (cSrc) {
-      const cadGeo = this.isOpen ? this.siteConstraints?.cadastre?.geojson : null;
+      const cadGeo = (this.isOpen || this.forceShowConstraintsOverlay) ? this.siteConstraints?.cadastre?.geojson : null;
       cSrc.setData(cadGeo && Array.isArray(cadGeo.features) ? cadGeo : empty);
     }
   }
@@ -1773,6 +1803,11 @@ export class CostEstimatorPanel {
     this.bodyEl.querySelector('#cost-reset-rates-btn')?.addEventListener('click', () => {
       this._updateConfig({ ...DEFAULT_COST_CONFIG });
     });
+    this.bodyEl.querySelector('#cost-full-report-btn')?.addEventListener('click', () => {
+      if (typeof this.onGenerateFullReport === 'function') {
+        this.onGenerateFullReport();
+      }
+    });
     this.bodyEl.querySelector('#cost-print-permit-btn')?.addEventListener('click', () => {
       this._openPrintablePermitSummary(this.latestEstimate);
     });
@@ -1868,6 +1903,11 @@ export class CostEstimatorPanel {
           ${setbackText ? `<span class="cost-data-pill">${escapeHtml(setbackText)}</span>` : ''}
         </div>
         <div class="cost-permit-actions">
+          ${this.onGenerateFullReport ? `
+            <button type="button" class="btn btn-sm btn-accent" id="cost-full-report-btn" title="Generate full visual solar &amp; site assessment report (PDF / HTML)">
+              📊 Full Report
+            </button>
+          ` : ''}
           <button type="button" class="btn btn-sm" id="cost-print-permit-btn" title="Open printable solar & tree-cutting permit summary package">
             📄 Permit Summary
           </button>

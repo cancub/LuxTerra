@@ -97,6 +97,7 @@ export function initMap(containerId = 'map', options = {}) {
     maxPitch: 85,
     pitch: pitch,
     bearing: bearing,
+    preserveDrawingBuffer: true,
     attributionControl: false
   });
 
