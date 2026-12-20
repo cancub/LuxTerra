@@ -300,6 +300,10 @@ def analyze_roof_from_arrays(
         minor_idx = 1 - major_idx
         for axis_idx in (major_idx, minor_idx):
             ux, uy = float(eigvecs[0, axis_idx]), float(eigvecs[1, axis_idx])
+            # Canonicalize axis into [0, 180) compass azimuth half-plane so perp sign
+            # matches evaluate_denoised_roof_heights(sin(az), cos(az)) after % 180 folding.
+            if ux < 0.0 or (abs(ux) < 1e-12 and uy < 0.0):
+                ux, uy = -ux, -uy
             # Signed perpendicular distance to line along (ux, uy)
             perp = -uy * x + ux * y
             neg = perp < 0.0
