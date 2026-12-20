@@ -1103,14 +1103,8 @@ if (appContainer) {
     return [cLon - dLon, cLat - dLat, cLon + dLon, cLat + dLat];
   }
 
-  async function triggerSimulation() {
-    const effectiveBbox = getEffectiveSimulationBbox();
-    if (!effectiveBbox) return;
-
-    const pvConfig = pvConfigPanel.getConfig();
-    const date = dateSelector.getDate();
-
-    const simKey = JSON.stringify({
+  function buildSimulationKey(effectiveBbox, date, pvConfig, overrides) {
+    return JSON.stringify({
       bbox: normalizeBboxKey(effectiveBbox),
       polygon: normalizePolygonKey(currentPolygon),
       polygons: Array.isArray(currentPolygons) ? currentPolygons.map((p) => normalizePolygonKey(p)) : null,
@@ -1123,12 +1117,22 @@ if (appContainer) {
       gcr: pvConfig.gcr,
       include_tree_canopy: pvConfig.includeTreeCanopy,
       canopy_mode: pvConfig.canopyMode,
-      shade_overrides: currentOverrides.map((ov) => ({
+      shade_overrides: (overrides || []).map((ov) => ({
         type: ov.type,
         ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m }),
         ...(ov.building ? { building: ov.building } : {})
       }))
     });
+  }
+
+  async function triggerSimulation() {
+    const effectiveBbox = getEffectiveSimulationBbox();
+    if (!effectiveBbox) return;
+
+    const pvConfig = pvConfigPanel.getConfig();
+    const date = dateSelector.getDate();
+
+    const simKey = buildSimulationKey(effectiveBbox, date, pvConfig, currentOverrides);
 
     if (lastSimulationKey === simKey && currentSimulationData) {
       clearSimulationLoadingUI();
@@ -1711,7 +1715,8 @@ if (appContainer) {
     const savedPotential = isSolarPotentialMode;
     const savedDate = dateSelector?.getDate?.() || '2026-06-21';
     const savedCloud = currentCloudCover;
-    const savedStep = latestScrubMetric?.step ?? null;
+    const savedStep = Number.isInteger(timeScrubber?.currentIndex) ? timeScrubber.currentIndex : null;
+    const savedLastSimKey = lastSimulationKey;
     const savedVisibleOverrideType = boxDrawer?.visibleOverrideType ?? null;
     const savedRawSim = rawSimulationData;
     const savedSim = currentSimulationData;
@@ -1840,7 +1845,7 @@ if (appContainer) {
 
       // 2. Solar Potential Heatmap
       setWinStatus('Capturing Daily Solar Potential Heatmap…');
-      if (currentSimulationData?.solar_potential_b64) {
+      if (rawSimulationData?.solar_potential || currentSimulationData?.solar_potential) {
         layerToggle.setOverlays({ shadows: false, potential: true, canopy: false, geology: false });
         visuals.solarPotential = await waitForIdleAndCapture();
       }
@@ -1946,7 +1951,7 @@ if (appContainer) {
         location: reportData.selectedLocation,
         centerCoords: savedCam.center,
         system: {
-          panelCount: Number(layout.panel_count || costEstimatorPanel.context.panelCount) || 0,
+          panelCount: Number(layout.total_panels ?? layout.panel_count ?? costEstimatorPanel.context.panelCount) || 0,
           installedDcKw: dcKw,
           acCapacityKw: acKw,
           dcAcRatio: acKw > 0 ? dcKw / acKw : 0,
@@ -1971,6 +1976,7 @@ if (appContainer) {
       // Restore user's exact previous state
       costEstimatorPanel.setConstraintsOverlayForced(false);
       currentCloudCover = savedCloud;
+      lastSimulationKey = savedLastSimKey;
       rawSimulationData = savedRawSim;
       currentSimulationData = savedSim;
       currentChmBytes = savedChm;
@@ -1981,7 +1987,11 @@ if (appContainer) {
         if (hasUserPanelArea()) {
           solarPanel3DLayer.setLayout(savedSim.layout);
         }
-        timeScrubber?.setTimeseries?.(savedSim.timeseries || []);
+        timeScrubber?.setTimeseries?.(
+          savedSim.timeseries || [],
+          savedSim.daily_summary || null,
+          savedRawSim?.timeseries || null
+        );
       }
       boxDrawer.setVisibleOverrideType(savedVisibleOverrideType);
       if (layerToggle) {
@@ -1989,7 +1999,8 @@ if (appContainer) {
         layerToggle.setOverlays({ ...savedOverlays, potential: savedPotential });
       }
       if (savedStep !== null && savedSim?.timeseries?.[savedStep]) {
-        latestScrubMetric = { ...savedSim.timeseries[savedStep], step: savedStep };
+        timeScrubber?.setStep?.(savedStep);
+        latestScrubMetric = savedSim.timeseries[savedStep];
         renderScrubFrame();
       }
       map.jumpTo(savedCam);

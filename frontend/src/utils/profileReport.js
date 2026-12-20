@@ -219,11 +219,13 @@ export function buildMonthlyProductionSvg(monthlyProfile) {
   `;
 }
 
+const SAFE_IMAGE_DATA_URI_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+
 function renderSnapshotCard(imgDataUrl, title, caption = '') {
-  if (!imgDataUrl) return '';
+  if (typeof imgDataUrl !== 'string' || !SAFE_IMAGE_DATA_URI_RE.test(imgDataUrl.trim())) return '';
   return `
     <figure class="snap-card">
-      <img src="${imgDataUrl}" alt="${escapeHtml(title)}" />
+      <img src="${escapeHtml(imgDataUrl.trim())}" alt="${escapeHtml(title)}" />
       <figcaption>
         <strong>${escapeHtml(title)}</strong>
         ${caption ? `<span>${escapeHtml(caption)}</span>` : ''}
@@ -775,7 +777,7 @@ export function buildProfileReportHtml({
         var url = URL.createObjectURL(blob);
         var a = document.createElement('a');
         a.href = url;
-        a.download = ${JSON.stringify(`${safeSlug}-report-${generatedAt}.html`)};
+        a.download = ${JSON.stringify(`${safeSlug}-report-${String(generatedAt || '').replace(/[^0-9A-Za-z_-]/g, '')}.html`).replace(/</g, '\\u003c')};
         document.body.appendChild(a);
         a.click();
         a.remove();
