@@ -1521,10 +1521,6 @@ if (appContainer) {
     }
   });
 
-  boxDrawer.onOverridePreviewChange = (polygon) => {
-    shadowCanvasLayer.setHighlightPolygon(polygon);
-  };
-
   boxDrawer.onOverrideModeChange = (active, type) => {
     if (typeof document !== 'undefined' && document.body?.classList?.contains('wizard-active')) {
       setOverrideToggleVisible(false, null);

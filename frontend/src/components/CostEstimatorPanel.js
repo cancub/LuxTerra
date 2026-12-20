@@ -37,7 +37,6 @@ const FRONT_BUFFER_SOURCE_ID = 'luxterra-front-buffer-source';
 const FRONT_BUFFER_FILL_LAYER_ID = 'luxterra-front-buffer-fill';
 const FRONT_BUFFER_LINE_LAYER_ID = 'luxterra-front-buffer-line';
 const FRONT_EDGE_LINE_LAYER_ID = 'luxterra-front-edge-line';
-const FRONT_EDGE_PREVIEW_LAYER_ID = 'luxterra-front-edge-preview';
 const RIPARIAN_CONFLICT_SOURCE_ID = 'luxterra-riparian-conflict-source';
 const RIPARIAN_CONFLICT_FILL_LAYER_ID = 'luxterra-riparian-conflict-fill';
 const RIPARIAN_CONFLICT_LINE_LAYER_ID = 'luxterra-riparian-conflict-line';
@@ -118,7 +117,6 @@ export class CostEstimatorPanel {
     this.isOpen = false;
     this.isPickingHome = false;
     this.isPickingWaypoint = false;
-    this.isPickingRoadEdge = false;
     this.showAdvancedRates = false;
     this.showConstraintsOverlay = true;
 
@@ -472,7 +470,7 @@ export class CostEstimatorPanel {
 
   _onKeyDown(e) {
     if (e.key === 'Escape') {
-      if (this.isPickingHome || this.isPickingWaypoint || this.isPickingRoadEdge) {
+      if (this.isPickingHome || this.isPickingWaypoint) {
         this.stopPickingMode();
       } else if (this.isOpen) {
         this.close();
@@ -661,32 +659,6 @@ export class CostEstimatorPanel {
     if (render) this.recomputeAndRender();
   }
 
-  _findNearestPolygonEdgeIndex(ring, clickPt) {
-    if (!Array.isArray(ring) || ring.length < 3) return null;
-    const last = ring[ring.length - 1];
-    const pts = ring.length > 1 && ring[0][0] === last[0] && ring[0][1] === last[1]
-      ? ring.slice(0, -1)
-      : ring;
-    let bestIdx = 0;
-    let bestDist = Infinity;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % pts.length];
-      const dx = b[0] - a[0];
-      const dy = b[1] - a[1];
-      const lenSq = dx * dx + dy * dy;
-      const t = lenSq > 0 ? Math.max(0, Math.min(1, ((clickPt[0] - a[0]) * dx + (clickPt[1] - a[1]) * dy) / lenSq)) : 0;
-      const px = a[0] + t * dx;
-      const py = a[1] + t * dy;
-      const d = Math.hypot(clickPt[0] - px, clickPt[1] - py);
-      if (d < bestDist) {
-        bestDist = d;
-        bestIdx = i;
-      }
-    }
-    return bestIdx;
-  }
-
   _onMapClickPick(e) {
     if (!e?.lngLat) return;
     const pt = [e.lngLat.lng, e.lngLat.lat];
@@ -819,23 +791,10 @@ export class CostEstimatorPanel {
             id: FRONT_EDGE_LINE_LAYER_ID,
             type: 'line',
             source: FRONT_BUFFER_SOURCE_ID,
-            filter: ['all', ['==', '$type', 'LineString'], ['!=', ['get', 'preview'], true]],
-            paint: {
-              'line-color': ['case', ['boolean', ['get', 'hovered'], false], '#fde047', '#f59e0b'],
-              'line-width': ['case', ['boolean', ['get', 'hovered'], false], 5, 3.5]
-            }
-          });
-        }
-        if (!this.map.getLayer(FRONT_EDGE_PREVIEW_LAYER_ID)) {
-          this.map.addLayer({
-            id: FRONT_EDGE_PREVIEW_LAYER_ID,
-            type: 'line',
-            source: FRONT_BUFFER_SOURCE_ID,
-            filter: ['all', ['==', '$type', 'LineString'], ['==', ['get', 'preview'], true]],
+            filter: ['==', '$type', 'LineString'],
             paint: {
               'line-color': '#f59e0b',
-              'line-width': 3.5,
-              'line-dasharray': [2, 2]
+              'line-width': 3.5
             }
           });
         }

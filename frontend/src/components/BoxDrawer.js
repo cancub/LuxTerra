@@ -842,7 +842,6 @@ export class BoxDrawer {
       : null;
     if (!Array.isArray(polygon) || polygon.length < 3) {
       if (previewSrc) previewSrc.setData({ type: 'FeatureCollection', features: [] });
-      if (typeof this.onOverridePreviewChange === 'function') this.onOverridePreviewChange(null);
       return;
     }
     const closed = polygon[0][0] === polygon[polygon.length - 1][0] && polygon[0][1] === polygon[polygon.length - 1][1]
@@ -867,9 +866,6 @@ export class BoxDrawer {
           }
         ]
       });
-    }
-    if (typeof this.onOverridePreviewChange === 'function') {
-      this.onOverridePreviewChange(closed);
     }
   }
 

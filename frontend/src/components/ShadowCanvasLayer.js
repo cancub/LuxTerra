@@ -14,8 +14,6 @@ export class ShadowCanvasLayer {
     this.layerId = 'shadow-canvas-layer';
     this.currentBounds = null; // [minLon, minLat, maxLon, maxLat]
     this.isLayerAttached = false;
-    this._lastChm = null;
-    this._highlightPolygon = null;
     this._shadowOpacity = 1.0;
     this.visible = true;
   }
@@ -178,34 +176,6 @@ export class ShadowCanvasLayer {
 
     this.shadowRenderer.renderFullShade(rows, cols, polygonCoords, patchBounds || this.currentBounds);
     this._flushCanvasToMap();
-  }
-
-  /**
-   * Renders pure canopy height visualization (CHM bytes) onto the map-projected canvas.
-   */
-  renderCanopyOnly(chmBytes, rows, cols) {
-    if (!chmBytes || rows <= 0 || cols <= 0) {
-      this._lastChm = null;
-      this.clear();
-      return;
-    }
-
-    this._lastChm = { chmBytes, rows, cols };
-    this.shadowRenderer.renderCanopyOnly(
-      chmBytes,
-      rows,
-      cols,
-      this.currentBounds,
-      this._highlightPolygon
-    );
-    this._flushCanvasToMap();
-  }
-
-  setHighlightPolygon(polygon) {
-    this._highlightPolygon = Array.isArray(polygon) && polygon.length >= 3 ? polygon : null;
-    if (this.shadowRenderer.currentMaskBase64 === '__CANOPY_ONLY__' && this._lastChm) {
-      this.renderCanopyOnly(this._lastChm.chmBytes, this._lastChm.rows, this._lastChm.cols);
-    }
   }
 
   renderSolarPotential(potentialBytes, rows, cols, scale = 'colorblind') {
