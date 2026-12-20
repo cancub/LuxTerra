@@ -6,7 +6,12 @@
 
 import maplibregl from 'maplibre-gl';
 import { METERS_PER_DEG_LAT } from '../utils/geometry.js';
-import { buildBuilding3DMesh } from '../utils/buildingGeometry.js';
+import {
+  buildBuilding3DMesh,
+  extractBuildingRoofFaces,
+  findRoofFaceAtPoint,
+  buildFlushRooftopPanels3D
+} from '../utils/buildingGeometry.js';
 
 const MercatorCoordinate =
   maplibregl.MercatorCoordinate || (maplibregl.default && maplibregl.default.MercatorCoordinate);
@@ -99,6 +104,10 @@ export class Building3DLayer {
     this.previewBuilding = null;
     this.hiddenBuildingIds = new Set();
     this.highlightedRoofFace = null;
+    this.rooftopPanelPolygons = [];
+    this.hiddenPanelIndices = new Set();
+    this.rooftopDrawPreview = null;
+    this._lastMVPMatrix = null;
 
     this._overlayCanvas = null;
     this._overlayBounds = null; // [minLon, minLat, maxLon, maxLat]
@@ -255,6 +264,161 @@ export class Building3DLayer {
     this._rebuildGeometry();
   }
 
+  /**
+   * Sets active panel polygons so any panel area placed on a 3D roof face renders
+   * flush on top of the 3D roof at its actual elevation instead of flat on the ground.
+   */
+  setRooftopPanelPolygons(polygons, hiddenIndices = null) {
+    this.rooftopPanelPolygons = Array.isArray(polygons) ? polygons : [];
+    if (hiddenIndices !== null) {
+      this.hiddenPanelIndices = new Set(Array.from(hiddenIndices));
+    }
+    this._rebuildGeometry();
+  }
+
+  setHiddenPanelIndices(indices) {
+    this.hiddenPanelIndices = new Set(indices ? Array.from(indices) : []);
+    this._rebuildGeometry();
+  }
+
+  /**
+   * Renders in-progress polygon drawing lines directly on the selected 3D roof plane.
+   */
+  setRooftopDrawPreview(preview) {
+    const next = preview && preview.face?.kind === '3d_roof_face' && Array.isArray(preview.points) && preview.points.length > 0
+      ? preview
+      : null;
+    this.rooftopDrawPreview = next;
+    this._rebuildGeometry();
+  }
+
+  _projectWorldToScreen(lon, lat, z) {
+    if (!this._lastMVPMatrix || !MercatorCoordinate || !this.map) return null;
+    const canvas = typeof this.map.getCanvas === 'function' ? this.map.getCanvas() : null;
+    const width = canvas?.clientWidth || canvas?.width || 0;
+    const height = canvas?.clientHeight || canvas?.height || 0;
+    if (width <= 0 || height <= 0) return null;
+
+    const m = this._lastMVPMatrix;
+    const merc = MercatorCoordinate.fromLngLat([lon, lat], z || 0);
+    const x = merc.x;
+    const y = merc.y;
+    const mz = merc.z || 0;
+    const cx = m[0] * x + m[4] * y + m[8] * mz + m[12];
+    const cy = m[1] * x + m[5] * y + m[9] * mz + m[13];
+    const cz = m[2] * x + m[6] * y + m[10] * mz + m[14];
+    const cw = m[3] * x + m[7] * y + m[11] * mz + m[15];
+    if (Math.abs(cw) < 1e-9 || cw <= 0) return null;
+    const ndcX = cx / cw;
+    const ndcY = cy / cw;
+    const ndcZ = cz / cw;
+    return {
+      x: (ndcX + 1) * 0.5 * width,
+      y: (1 - ndcY) * 0.5 * height,
+      ndcZ
+    };
+  }
+
+  /**
+   * True 3D screen-space roof face picking: projects each 3D roof triangle through the
+   * live camera MVP matrix so hovering/clicking a pitched 3D roof hits the exact roof face
+   * and recovers the exact [lon, lat] directly under the cursor (zero parallax offset).
+   */
+  pickRoofFaceAtScreenPoint(screenPoint, roofFaces) {
+    if (!screenPoint || !this._lastMVPMatrix || !Array.isArray(roofFaces) || roofFaces.length === 0) {
+      return null;
+    }
+    const px = screenPoint.x;
+    const py = screenPoint.y;
+    let best = null;
+
+    for (const face of roofFaces) {
+      if (!face || face.kind !== '3d_roof_face' || !Array.isArray(face.tris3D) || !Array.isArray(face.center)) {
+        continue;
+      }
+      const [cLon, cLat] = face.center;
+      const mPerLon = face.mPerLon || 1;
+      for (const tri of face.tris3D) {
+        const ll0 = [cLon + tri.p0[0] / mPerLon, cLat + tri.p0[1] / METERS_PER_DEG_LAT];
+        const ll1 = [cLon + tri.p1[0] / mPerLon, cLat + tri.p1[1] / METERS_PER_DEG_LAT];
+        const ll2 = [cLon + tri.p2[0] / mPerLon, cLat + tri.p2[1] / METERS_PER_DEG_LAT];
+        const s0 = this._projectWorldToScreen(ll0[0], ll0[1], tri.p0[2]);
+        const s1 = this._projectWorldToScreen(ll1[0], ll1[1], tri.p1[2]);
+        const s2 = this._projectWorldToScreen(ll2[0], ll2[1], tri.p2[2]);
+        if (!s0 || !s1 || !s2) continue;
+
+        const denom = (s1.y - s2.y) * (s0.x - s2.x) + (s2.x - s1.x) * (s0.y - s2.y);
+        if (Math.abs(denom) < 1e-6) continue;
+        const w0 = ((s1.y - s2.y) * (px - s2.x) + (s2.x - s1.x) * (py - s2.y)) / denom;
+        const w1 = ((s2.y - s0.y) * (px - s2.x) + (s0.x - s2.x) * (py - s2.y)) / denom;
+        const w2 = 1.0 - w0 - w1;
+        if (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4) {
+          const ndcZ = w0 * s0.ndcZ + w1 * s1.ndcZ + w2 * s2.ndcZ;
+          if (!best || ndcZ < best.ndcZ) {
+            best = {
+              face,
+              lngLat: [
+                w0 * ll0[0] + w1 * ll1[0] + w2 * ll2[0],
+                w0 * ll0[1] + w1 * ll1[1] + w2 * ll2[1]
+              ],
+              ndcZ
+            };
+          }
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Projects a [lon, lat] point lying on a 3D roof face into CSS screen pixels.
+   */
+  projectRoofLngLatToScreen(lngLat, face) {
+    if (!Array.isArray(lngLat) || lngLat.length < 2 || !face || face.kind !== '3d_roof_face' || !Array.isArray(face.center)) {
+      return null;
+    }
+    const [cLon, cLat] = face.center;
+    const mPerLon = face.mPerLon || 1;
+    const x = (lngLat[0] - cLon) * mPerLon;
+    const y = (lngLat[1] - cLat) * METERS_PER_DEG_LAT;
+    const z = (typeof face.evalRoofZ === 'function' ? face.evalRoofZ(x, y) : 0) + 0.16;
+    return this._projectWorldToScreen(lngLat[0], lngLat[1], z);
+  }
+
+  /**
+   * Projects a screen cursor directly onto a locked 3D roof face (clamped to its perimeter).
+   */
+  projectScreenPointToRoofFace(screenPoint, face) {
+    if (!screenPoint || !face || face.kind !== '3d_roof_face' || !this._lastMVPMatrix) return null;
+    const hit = this.pickRoofFaceAtScreenPoint(screenPoint, [face]);
+    if (hit) return hit.lngLat;
+
+    // Cursor is outside the roof face on screen: clamp to nearest projected 3D perimeter edge
+    const [cLon, cLat] = face.center || [0, 0];
+    const mPerLon = face.mPerLon || 1;
+    let bestDistSq = Infinity;
+    let bestLngLat = null;
+    for (const edge of face.perimeterEdges3D || []) {
+      const ll0 = [cLon + edge.p0[0] / mPerLon, cLat + edge.p0[1] / METERS_PER_DEG_LAT];
+      const ll1 = [cLon + edge.p1[0] / mPerLon, cLat + edge.p1[1] / METERS_PER_DEG_LAT];
+      const s0 = this._projectWorldToScreen(ll0[0], ll0[1], edge.p0[2]);
+      const s1 = this._projectWorldToScreen(ll1[0], ll1[1], edge.p1[2]);
+      if (!s0 || !s1) continue;
+      const dx = s1.x - s0.x;
+      const dy = s1.y - s0.y;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, ((screenPoint.x - s0.x) * dx + (screenPoint.y - s0.y) * dy) / lenSq)) : 0;
+      const qx = s0.x + t * dx;
+      const qy = s0.y + t * dy;
+      const d2 = (screenPoint.x - qx) ** 2 + (screenPoint.y - qy) ** 2;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestLngLat = [ll0[0] + t * (ll1[0] - ll0[0]), ll0[1] + t * (ll1[1] - ll0[1])];
+      }
+    }
+    return bestLngLat;
+  }
+
   setVisible(visible) {
     this.visible = Boolean(visible);
     if (this.map) this.map.triggerRepaint();
@@ -404,6 +568,90 @@ export class Building3DLayer {
       }
     }
 
+    // Emit flush-mounted 3D rooftop solar panels on top of visible 3D buildings
+    if (this.rooftopPanelPolygons.length > 0 && this.buildings.length > 0) {
+      const visibleBuildings = this.buildings.filter((b) => !(this.hiddenBuildingIds && this.hiddenBuildingIds.has(b.id)));
+      const roofFaces = extractBuildingRoofFaces(visibleBuildings);
+      const panelFillCol = [0.10, 0.19, 0.36, 0.96];
+      const panelGridCol = [0.72, 0.80, 0.90, 0.88];
+      const panelBorderCol = [0.22, 0.74, 0.97, 0.98];
+
+      this.rooftopPanelPolygons.forEach((poly, pIdx) => {
+        if (this.hiddenPanelIndices && this.hiddenPanelIndices.has(pIdx)) return;
+        if (!Array.isArray(poly) || poly.length < 3) return;
+        let cx = 0;
+        let cy = 0;
+        let n = 0;
+        for (const pt of poly) {
+          cx += pt[0];
+          cy += pt[1];
+          n++;
+        }
+        if (n < 3) return;
+        const face = findRoofFaceAtPoint([cx / n, cy / n], roofFaces);
+        if (!face || face.kind !== '3d_roof_face') return;
+
+        const flush = buildFlushRooftopPanels3D(poly, face);
+        if (!flush) return;
+        const [fLon, fLat] = flush.center;
+        const fMPerLon = flush.mPerLon;
+        const toFlushWorld = (pt) => {
+          const lon = fLon + pt[0] / fMPerLon;
+          const lat = fLat + pt[1] / METERS_PER_DEG_LAT;
+          return {
+            merc: MercatorCoordinate.fromLngLat([lon, lat], pt[2]),
+            dLon: lon - this.anchorLonLat[0],
+            dLat: lat - this.anchorLonLat[1]
+          };
+        };
+        for (const tri of flush.triangles) {
+          const w0 = toFlushWorld(tri.p0);
+          const w1 = toFlushWorld(tri.p1);
+          const w2 = toFlushWorld(tri.p2);
+          pushVert(faceArr, w0.merc, panelFillCol, w0.dLon, w0.dLat, 0.0);
+          pushVert(faceArr, w1.merc, panelFillCol, w1.dLon, w1.dLat, 0.0);
+          pushVert(faceArr, w2.merc, panelFillCol, w2.dLon, w2.dLat, 0.0);
+        }
+        for (const edge of flush.gridEdges) {
+          const w0 = toFlushWorld(edge.p0);
+          const w1 = toFlushWorld(edge.p1);
+          pushVert(lineArr, w0.merc, panelGridCol, w0.dLon, w0.dLat, 0.0);
+          pushVert(lineArr, w1.merc, panelGridCol, w1.dLon, w1.dLat, 0.0);
+        }
+        for (const edge of flush.perimeterEdges) {
+          const w0 = toFlushWorld(edge.p0);
+          const w1 = toFlushWorld(edge.p1);
+          pushVert(lineArr, w0.merc, panelBorderCol, w0.dLon, w0.dLat, 0.0);
+          pushVert(lineArr, w1.merc, panelBorderCol, w1.dLon, w1.dLat, 0.0);
+        }
+      });
+    }
+
+    // Emit in-progress 3D rooftop drawing preview lines right on the roof plane
+    if (this.rooftopDrawPreview) {
+      const { face, points, previewCoord } = this.rooftopDrawPreview;
+      const [fLon, fLat] = face.center;
+      const fMPerLon = face.mPerLon || 1;
+      const liftPreview = ([lon, lat]) => {
+        const x = (lon - fLon) * fMPerLon;
+        const y = (lat - fLat) * METERS_PER_DEG_LAT;
+        const z = (typeof face.evalRoofZ === 'function' ? face.evalRoofZ(x, y) : 0) + 0.16;
+        return {
+          merc: MercatorCoordinate.fromLngLat([lon, lat], z),
+          dLon: lon - this.anchorLonLat[0],
+          dLat: lat - this.anchorLonLat[1]
+        };
+      };
+      const pts = previewCoord ? [...points, previewCoord] : [...points];
+      const drawCol = [0.22, 0.74, 0.97, 1.0];
+      for (let i = 0; i < pts.length - 1; i++) {
+        const w0 = liftPreview(pts[i]);
+        const w1 = liftPreview(pts[i + 1]);
+        pushVert(lineArr, w0.merc, drawCol, w0.dLon, w0.dLat, 0.0);
+        pushVert(lineArr, w1.merc, drawCol, w1.dLon, w1.dLat, 0.0);
+      }
+    }
+
     const faceData = new Float32Array(faceArr);
     const lineData = new Float32Array(lineArr);
     this.faceVertexCount = faceData.length / 10;
@@ -431,6 +679,8 @@ export class Building3DLayer {
     if (!matrix || matrix.length < 16) {
       return;
     }
+    if (!this._lastMVPMatrix) this._lastMVPMatrix = new Float64Array(16);
+    for (let i = 0; i < 16; i++) this._lastMVPMatrix[i] = matrix[i];
 
     // Apply RTC translation to projection matrix using pre-allocated scratch buffers
     const rtcMatrix = this._rtcMatrix64;

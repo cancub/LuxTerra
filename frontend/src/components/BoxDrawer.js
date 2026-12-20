@@ -72,6 +72,10 @@ export class BoxDrawer {
     this.onPanelPolygonCommitted = null;
     this.onDeploymentModeDetected = null;
     this.onHighlightRoofFace = null;
+    this.pick3DRoofFace = null;
+    this.projectScreenTo3DRoofFace = null;
+    this.project3DRoofPointToScreen = null;
+    this.onRooftopDrawPreview = null;
     this.activeRoofFaceConstraint = null;
     this.hoveredRoofFace = null;
     this._cachedRoofFaces = null;
@@ -774,6 +778,7 @@ export class BoxDrawer {
     this.activeRoofFaceConstraint = null;
     this.hoveredRoofFace = null;
     this._cachedRoofFaces = null;
+    this.onRooftopDrawPreview?.(null);
     this.renderOverlapHighlight();
 
     this.rectState = 'idle';
@@ -1726,16 +1731,19 @@ export class BoxDrawer {
       const isPanelDraw = this.drawMode !== 'override-polygon' && this.drawMode !== 'override-pick';
 
       if (this.points.length === 0) {
-        // First point: detect whether user clicked a designated building roof face or open ground
+        // First point: true 3D screen-space roof face hit-test, falling back to 2D geology footprint
+        let firstLngLat = rawClickLngLat;
         if (isPanelDraw) {
-          const face = findRoofFaceAtPoint(rawClickLngLat, this._cachedRoofFaces || []);
+          const hit3D = this.pick3DRoofFace?.(e.point, this._cachedRoofFaces || []);
+          const face = hit3D?.face || findRoofFaceAtPoint(rawClickLngLat, this._cachedRoofFaces || []);
+          if (hit3D?.lngLat) firstLngLat = hit3D.lngLat;
           this.activeRoofFaceConstraint = face;
           this.hoveredRoofFace = face;
           this.renderOverlapHighlight();
           this.onDeploymentModeDetected?.(face ? 'rooftop' : 'ground_mount', face);
         }
-        this.points.push(rawClickLngLat);
-        this.updateDrawingPreview(e.lngLat, e.point);
+        this.points.push(firstLngLat);
+        this.updateDrawingPreview({ lng: firstLngLat[0], lat: firstLngLat[1] }, e.point);
         return;
       }
 
@@ -1746,9 +1754,16 @@ export class BoxDrawer {
       }
 
       // Constrain subsequent vertices to the selected roof face / building footprint when in rooftop draw
-      const clickLngLat = (isPanelDraw && this.activeRoofFaceConstraint?.polygon)
-        ? clampPointToPolygon(rawClickLngLat, this.activeRoofFaceConstraint.polygon)
-        : rawClickLngLat;
+      let clickLngLat = rawClickLngLat;
+      if (isPanelDraw && this.activeRoofFaceConstraint?.polygon) {
+        if (this.activeRoofFaceConstraint.kind === '3d_roof_face' && this.projectScreenTo3DRoofFace) {
+          const proj = this.projectScreenTo3DRoofFace(e.point, this.activeRoofFaceConstraint);
+          if (proj) clickLngLat = proj;
+          else clickLngLat = clampPointToPolygon(rawClickLngLat, this.activeRoofFaceConstraint.polygon);
+        } else {
+          clickLngLat = clampPointToPolygon(rawClickLngLat, this.activeRoofFaceConstraint.polygon);
+        }
+      }
 
       // Add next point in sequence
       this.points.push(clickLngLat);
@@ -2077,7 +2092,8 @@ export class BoxDrawer {
       this.clearDrawingSources();
       let tipMsg = 'Ground-Mount — click map to place 1st point • Esc to cancel';
       if (isPanelDraw && Array.isArray(this._cachedRoofFaces) && this._cachedRoofFaces.length > 0) {
-        const face = findRoofFaceAtPoint(rawCoord, this._cachedRoofFaces);
+        const hit3D = screenPoint ? this.pick3DRoofFace?.(screenPoint, this._cachedRoofFaces) : null;
+        const face = hit3D?.face || findRoofFaceAtPoint(rawCoord, this._cachedRoofFaces);
         if (face !== this.hoveredRoofFace) {
           this.hoveredRoofFace = face;
           this.renderOverlapHighlight();
@@ -2094,13 +2110,22 @@ export class BoxDrawer {
       return;
     }
 
-    const currentCoord = (isPanelDraw && this.activeRoofFaceConstraint?.polygon)
-      ? clampPointToPolygon(rawCoord, this.activeRoofFaceConstraint.polygon)
-      : rawCoord;
+    let currentCoord = rawCoord;
+    if (isPanelDraw && this.activeRoofFaceConstraint?.polygon) {
+      if (this.activeRoofFaceConstraint.kind === '3d_roof_face' && screenPoint && this.projectScreenTo3DRoofFace) {
+        const proj = this.projectScreenTo3DRoofFace(screenPoint, this.activeRoofFaceConstraint);
+        currentCoord = proj || clampPointToPolygon(rawCoord, this.activeRoofFaceConstraint.polygon);
+      } else {
+        currentCoord = clampPointToPolygon(rawCoord, this.activeRoofFaceConstraint.polygon);
+      }
+    }
 
     // Check snap to start point (Point 1)
     if (this.points.length >= 3) {
-      const startScreen = this.map.project(this.points[0]);
+      const startScreen =
+        (isPanelDraw && this.activeRoofFaceConstraint?.kind === '3d_roof_face' && this.project3DRoofPointToScreen)
+          ? (this.project3DRoofPointToScreen(this.points[0], this.activeRoofFaceConstraint) || this.map.project(this.points[0]))
+          : this.map.project(this.points[0]);
       const curScreen = screenPoint || this.map.project(currentCoord);
       const dist = Math.hypot(curScreen.x - startScreen.x, curScreen.y - startScreen.y);
       this.isSnapToStart = dist < 28 || this.isShiftHeld;
@@ -2109,6 +2134,17 @@ export class BoxDrawer {
     }
 
     const previewCoord = this.isSnapToStart ? this.points[0] : currentCoord;
+
+    if (isPanelDraw && this.activeRoofFaceConstraint?.kind === '3d_roof_face') {
+      this.onRooftopDrawPreview?.({
+        face: this.activeRoofFaceConstraint,
+        points: this.points,
+        previewCoord
+      });
+      this.clearDrawingSources();
+      return;
+    }
+    this.onRooftopDrawPreview?.(null);
 
     // Render in-progress lines & polygon fill
     const lineCoords = [...this.points, previewCoord];
@@ -2857,9 +2893,22 @@ export class BoxDrawer {
     const polys = (this.currentPolygons && this.currentPolygons.length > 1)
       ? this.currentPolygons
       : [coordinates];
+    const roofFaces3D = extractBuildingRoofFaces(this.overrideCircles).filter((f) => f.kind === '3d_roof_face');
+    const isOn3DRoof = (poly) => {
+      if (roofFaces3D.length === 0 || !Array.isArray(poly) || poly.length < 3) return false;
+      let cx = 0;
+      let cy = 0;
+      for (const pt of poly) {
+        cx += pt[0];
+        cy += pt[1];
+      }
+      cx /= poly.length;
+      cy /= poly.length;
+      return Boolean(findRoofFaceAtPoint([cx, cy], roofFaces3D));
+    };
     const features = polys
       .map((p, idx) => ({ p, idx }))
-      .filter(({ p, idx }) => Array.isArray(p) && p.length >= 3 && !(this.hiddenPanelIndices && this.hiddenPanelIndices.has(idx)))
+      .filter(({ p, idx }) => Array.isArray(p) && p.length >= 3 && !(this.hiddenPanelIndices && this.hiddenPanelIndices.has(idx)) && !isOn3DRoof(p))
       .map(({ p, idx }) => {
         const f = polygonToGeoJSON(p);
         f.id = idx + 1;

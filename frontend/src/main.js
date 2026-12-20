@@ -1520,6 +1520,7 @@ if (appContainer) {
       currentBbox = selection.bbox || null;
       currentPolygon = selection.polygon || null;
       currentPolygons = selection.polygons || (selection.polygon ? [selection.polygon] : null);
+      building3DLayer?.setRooftopPanelPolygons?.(currentPolygons || []);
       if (currentPolygons && currentPolygons.length > 0 && pvConfigPanel) {
         const autoMode = detectDeploymentModeForPolygons(currentPolygons, currentOverrides);
         pvConfigPanel.setMode(autoMode, { silent: true });
@@ -1566,6 +1567,7 @@ if (appContainer) {
       updateSelectionState(null);
       shadowCanvasLayer.clear();
       solarPanel3DLayer.clear();
+      building3DLayer?.setRooftopPanelPolygons?.([]);
       rawSimulationData = null;
       currentSimulationData = null;
       currentChmBytes = null;
@@ -1586,6 +1588,15 @@ if (appContainer) {
 
   boxDrawer.onHighlightRoofFace = (face) => {
     building3DLayer?.setHighlightedRoofFace?.(face);
+  };
+  boxDrawer.pick3DRoofFace = (screenPoint, roofFaces) =>
+    building3DLayer?.pickRoofFaceAtScreenPoint?.(screenPoint, roofFaces) || null;
+  boxDrawer.projectScreenTo3DRoofFace = (screenPoint, face) =>
+    building3DLayer?.projectScreenPointToRoofFace?.(screenPoint, face) || null;
+  boxDrawer.project3DRoofPointToScreen = (lngLat, face) =>
+    building3DLayer?.projectRoofLngLatToScreen?.(lngLat, face) || null;
+  boxDrawer.onRooftopDrawPreview = (preview) => {
+    building3DLayer?.setRooftopDrawPreview?.(preview);
   };
 
   boxDrawer.onDeploymentModeDetected = (mode, face) => {
@@ -1682,8 +1693,9 @@ if (appContainer) {
     onCheckRoadBufferOverlap: (polygon) => costEstimatorPanel?.checkClearingRoadBufferOverlap?.(polygon) || { overlaps: false, roadName: null },
     onGenerateFullReport: () => void generateFullProfileReport(),
     onGetSuggestedName: () => costEstimatorPanel?.selectedLocation?.name || '',
-    onVisualVisibilityChange: ({ hiddenPanelPolygons }) => {
+    onVisualVisibilityChange: ({ hiddenPanelIndices, hiddenPanelPolygons }) => {
       solarPanel3DLayer?.setHiddenPanelPolygons?.(hiddenPanelPolygons || []);
+      building3DLayer?.setHiddenPanelIndices?.(hiddenPanelIndices || []);
     },
     onRestoreView: (view) => {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];

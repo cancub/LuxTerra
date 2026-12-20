@@ -946,6 +946,8 @@ export function extractBuildingRoofFaces(overrides) {
           tiltDeg: Number(tiltDeg.toFixed(1)),
           azimuthDeg: Number(azimuthDeg.toFixed(1)),
           normal: [nx, ny, nz],
+          planeD,
+          evalRoofZ,
           center: [cLon, cLat],
           mPerLon,
           tris3D,
@@ -1006,6 +1008,118 @@ export function findRoofFaceAtPoint(lngLat, roofFaces) {
     }
   }
   return fallback;
+}
+
+/**
+ * Builds flush-mounted 3D rooftop panel geometry (solar-blue panel surface triangles,
+ * module grid seam lines, and perimeter outline) lifted directly onto a 3D roof face plane.
+ */
+export function buildFlushRooftopPanels3D(polygon, face) {
+  if (!Array.isArray(polygon) || polygon.length < 3 || !face || face.kind !== '3d_roof_face' || !Array.isArray(face.center)) {
+    return null;
+  }
+  const [cLon, cLat] = face.center;
+  const mPerLon = face.mPerLon || metersPerDegLon(cLat);
+  const open = openPolygonRing(polygon);
+  if (open.length < 3) return null;
+
+  const local2D = open.map(([lon, lat]) => [
+    (lon - cLon) * mPerLon,
+    (lat - cLat) * METERS_PER_DEG_LAT
+  ]);
+  let signedA = 0;
+  for (let i = 0; i < local2D.length; i++) {
+    const j = (i + 1) % local2D.length;
+    signedA += local2D[i][0] * local2D[j][1] - local2D[j][0] * local2D[i][1];
+  }
+  if (Math.abs(signedA) < 0.1) return null;
+  if (signedA < 0) local2D.reverse();
+
+  const evalZ = (x, y) => {
+    if (typeof face.evalRoofZ === 'function') return face.evalRoofZ(x, y);
+    const [nx, ny, nz] = face.normal || [0, 0, 1];
+    return Math.max(0, ((face.planeD || 0) - nx * x - ny * y) / Math.max(0.05, nz));
+  };
+
+  const tris2D = triangulatePolygon2D(local2D);
+  if (tris2D.length === 0) return null;
+
+  const lift = ([x, y], dz) => [x, y, evalZ(x, y) + dz];
+  const triangles = tris2D.map(([a, b, c]) => ({
+    p0: lift(a, 0.13),
+    p1: lift(b, 0.13),
+    p2: lift(c, 0.13)
+  }));
+
+  const perimeterEdges = [];
+  for (let i = 0; i < local2D.length; i++) {
+    perimeterEdges.push({
+      p0: lift(local2D[i], 0.15),
+      p1: lift(local2D[(i + 1) % local2D.length], 0.15)
+    });
+  }
+
+  // Generate module grid seam lines aligned with the longest edge of the panel polygon
+  let bestLenSq = 0;
+  let uDir = [1, 0];
+  for (let i = 0; i < local2D.length; i++) {
+    const a = local2D[i];
+    const b = local2D[(i + 1) % local2D.length];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const l2 = dx * dx + dy * dy;
+    if (l2 > bestLenSq) {
+      bestLenSq = l2;
+      const l = Math.sqrt(l2);
+      uDir = [dx / l, dy / l];
+    }
+  }
+  const vDir = [-uDir[1], uDir[0]];
+
+  const uvPts = local2D.map(([x, y]) => [x * uDir[0] + y * uDir[1], x * vDir[0] + y * vDir[1]]);
+  let uMin = Infinity, uMax = -Infinity, vMin = Infinity, vMax = -Infinity;
+  for (const [u, v] of uvPts) {
+    if (u < uMin) uMin = u;
+    if (u > uMax) uMax = u;
+    if (v < vMin) vMin = v;
+    if (v > vMax) vMax = v;
+  }
+
+  const gridEdges = [];
+  const uvToXY = (u, v) => [u * uDir[0] + v * vDir[0], u * uDir[1] + v * vDir[1]];
+  const clipLineAxis = (isU, val) => {
+    const hits = [];
+    for (let i = 0; i < uvPts.length; i++) {
+      const a = uvPts[i];
+      const b = uvPts[(i + 1) % uvPts.length];
+      const av = isU ? a[0] : a[1];
+      const bv = isU ? b[0] : b[1];
+      if ((av <= val && bv > val) || (bv <= val && av > val)) {
+        const t = (val - av) / (bv - av);
+        const other = isU ? a[1] + t * (b[1] - a[1]) : a[0] + t * (b[0] - a[0]);
+        hits.push(other);
+      }
+    }
+    hits.sort((x, y) => x - y);
+    for (let k = 0; k + 1 < hits.length; k += 2) {
+      const p0 = isU ? uvToXY(val, hits[k]) : uvToXY(hits[k], val);
+      const p1 = isU ? uvToXY(val, hits[k + 1]) : uvToXY(hits[k + 1], val);
+      gridEdges.push({ p0: lift(p0, 0.145), p1: lift(p1, 0.145) });
+    }
+  };
+
+  const MODULE_W = 1.134;
+  const MODULE_H = 1.762;
+  for (let u = uMin + MODULE_W; u < uMax - 0.15; u += MODULE_W) clipLineAxis(true, u);
+  for (let v = vMin + MODULE_H; v < vMax - 0.15; v += MODULE_H) clipLineAxis(false, v);
+
+  return {
+    center: [cLon, cLat],
+    mPerLon,
+    triangles,
+    gridEdges,
+    perimeterEdges
+  };
 }
 
 /**
