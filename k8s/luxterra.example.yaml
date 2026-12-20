@@ -33,11 +33,21 @@ spec:
               value: "all"
             - name: NVIDIA_DRIVER_CAPABILITIES
               value: "compute,utility"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           volumeMounts:
             - name: dtm-cache
               mountPath: /app/data/dtm
             - name: dsm-cache
               mountPath: /app/data/dsm
+            - name: profiles-data
+              mountPath: /app/data/profiles
           livenessProbe:
             httpGet:
               path: /api/health
@@ -65,6 +75,10 @@ spec:
         - name: dsm-cache
           hostPath:
             path: /path/to/LuxTerra/data/dsm
+            type: DirectoryOrCreate
+        - name: profiles-data
+          hostPath:
+            path: /path/to/LuxTerra/data/profiles
             type: DirectoryOrCreate
 ---
 apiVersion: v1

@@ -26,10 +26,13 @@ COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY backend/app/ ./backend/app/
-COPY scripts/ ./scripts/
-RUN mkdir -p data/dtm data/dsm data/profiles
+RUN groupadd -g 1000 appuser && useradd -u 1000 -g 1000 -m -s /bin/sh appuser \
+    && mkdir -p data/dtm data/dsm data/profiles \
+    && chown -R appuser:appuser /app/data
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
+
+USER appuser
 
 EXPOSE 8000
 
-CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--timeout-graceful-shutdown", "30"]
+CMD ["uvicorn", "backend.app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "10.42.0.0/16,10.43.0.0/16,127.0.0.1", "--timeout-graceful-shutdown", "30"]
