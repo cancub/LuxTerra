@@ -2,9 +2,13 @@
 FastAPI router for solar potential and terrain occlusion simulation.
 """
 
+import asyncio
 import logging
+import threading
 import time
-from fastapi import APIRouter, Depends, HTTPException, status
+import weakref
+from typing import Any, Callable, TypeVar
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 
 from ..schemas.simulate import (
     SimulateRequest,
@@ -21,7 +25,7 @@ from ..dependencies import (
     get_solar_engine,
     get_occlusion_engine,
 )
-from ..services.simulator import SimulationOrchestrator
+from ..services.simulator import SimulationCancelledError, SimulationOrchestrator
 from ..telemetry import (
     record_span_exception,
     set_active_span_attributes,
@@ -34,6 +38,61 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["Simulation"])
 
+_T = TypeVar("_T")
+_SIMULATION_LOOP_LOCKS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _get_simulation_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _SIMULATION_LOOP_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _SIMULATION_LOOP_LOCKS[loop] = lock
+    return lock
+
+
+async def _run_serialized_with_disconnect_cancel(
+    raw_request: Request,
+    fn: Callable[..., _T],
+    *args: Any,
+) -> _T:
+    """
+    Serialize full simulation memory allocations (elevation rasters, NumPy grids,
+    GPU raymarching, and base64 payload encoding) to one in-flight request at a time,
+    and abort immediately when the HTTP client disconnects (e.g. rapid Undo/Redo).
+    """
+    if await raw_request.is_disconnected():
+        raise SimulationCancelledError("Client disconnected before acquiring simulation lock")
+
+    async with _get_simulation_lock():
+        if await raw_request.is_disconnected():
+            raise SimulationCancelledError("Client disconnected while waiting for simulation lock")
+
+        cancel_event = threading.Event()
+
+        async def _watch_disconnect() -> None:
+            while not cancel_event.is_set():
+                await asyncio.sleep(0.15)
+                try:
+                    if await raw_request.is_disconnected():
+                        cancel_event.set()
+                        return
+                except Exception:
+                    return
+
+        watcher = asyncio.create_task(_watch_disconnect())
+        try:
+            return await asyncio.to_thread(fn, *args, cancel_event)
+        finally:
+            cancel_event.set()
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
+
 
 @router.post(
     "/simulate",
@@ -45,12 +104,13 @@ router = APIRouter(prefix="/api", tags=["Simulation"])
         "and usable electrical generation (kW) for any patch up to 100,000 m² in Quebec."
     )
 )
-def simulate(
+async def simulate(
     request: SimulateRequest,
+    raw_request: Request,
     elevation_provider: ElevationProvider = Depends(get_elevation_provider),
     solar_engine: SolarEngine = Depends(get_solar_engine),
     occlusion_engine: OcclusionEngine = Depends(get_occlusion_engine),
-) -> SimulateResponse:
+) -> Any:
     """
     Executes full-day batch simulation.
     """
@@ -63,7 +123,11 @@ def simulate(
     start_ms = time.perf_counter() * 1000.0
     canopy_mode = str(getattr(request, "canopy_mode", "seasonal") or "seasonal")
     try:
-        response = orchestrator.run_simulation(request)
+        response = await _run_serialized_with_disconnect_cancel(
+            raw_request,
+            orchestrator.run_simulation,
+            request,
+        )
         duration_ms = time.perf_counter() * 1000.0 - start_ms
         area_m2 = float(getattr(response.metadata, "patch_area_m2", 0.0) or 0.0)
         simulations_counter.add(1, {"outcome": "success", "canopy_mode": canopy_mode})
@@ -77,6 +141,10 @@ def simulate(
             "luxterra.simulation.duration_ms": round(duration_ms, 2),
         })
         return response
+    except SimulationCancelledError:
+        simulations_counter.add(1, {"outcome": "cancelled", "canopy_mode": canopy_mode})
+        logger.info("Simulation cancelled: client disconnected")
+        return Response(status_code=499)
     except FileNotFoundError as e:
         simulations_counter.add(1, {"outcome": "not_found", "canopy_mode": canopy_mode})
         logger.warning(f"Elevation data not found: {e}")
@@ -112,12 +180,13 @@ def simulate(
         "and winter snow-soiling climatology."
     ),
 )
-def simulate_annual(
+async def simulate_annual(
     request: AnnualSimulateRequest,
+    raw_request: Request,
     elevation_provider: ElevationProvider = Depends(get_elevation_provider),
     solar_engine: SolarEngine = Depends(get_solar_engine),
     occlusion_engine: OcclusionEngine = Depends(get_occlusion_engine),
-) -> AnnualSimulateResponse:
+) -> Any:
     orchestrator = SimulationOrchestrator(
         elevation_provider=elevation_provider,
         solar_engine=solar_engine,
@@ -125,7 +194,11 @@ def simulate_annual(
     )
     start_ms = time.perf_counter() * 1000.0
     try:
-        response = orchestrator.run_annual_simulation(request)
+        response = await _run_serialized_with_disconnect_cancel(
+            raw_request,
+            orchestrator.run_annual_simulation,
+            request,
+        )
         duration_ms = time.perf_counter() * 1000.0 - start_ms
         set_active_span_attributes({
             "luxterra.annual.year": request.year,
@@ -135,6 +208,9 @@ def simulate_annual(
             "luxterra.annual.duration_ms": round(duration_ms, 2),
         })
         return response
+    except SimulationCancelledError:
+        logger.info("Annual simulation cancelled: client disconnected")
+        return Response(status_code=499)
     except FileNotFoundError as e:
         logger.warning(f"Elevation data not found for annual simulation: {e}")
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

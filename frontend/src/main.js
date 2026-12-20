@@ -945,7 +945,7 @@ if (appContainer) {
       newConfig.includeTreeCanopy !== baseSimulationConfig.includeTreeCanopy ||
       newConfig.canopyMode !== baseSimulationConfig.canopyMode
     ) {
-      triggerSimulation();
+      scheduleSimulation(250);
       return;
     }
 
@@ -994,7 +994,7 @@ if (appContainer) {
   let inFlightSimulationKey = null;
   let scratchPanelShadowBytes = null;
   let latestSimulationSeqId = 0;
-  const MAX_SIM_CACHE_SIZE = 12;
+  const MAX_SIM_CACHE_SIZE = 24;
   const simulationCache = new Map();
 
   function getCachedSimulation(key) {
@@ -1138,7 +1138,45 @@ if (appContainer) {
     });
   }
 
+  let pendingSimulationTimer = null;
+
+  function cancelPendingSimulationTimer() {
+    if (pendingSimulationTimer !== null) {
+      clearTimeout(pendingSimulationTimer);
+      pendingSimulationTimer = null;
+    }
+  }
+
+  function scheduleSimulation(delayMs = 250) {
+    const effectiveBbox = getEffectiveSimulationBbox();
+    if (!effectiveBbox) return;
+
+    const pvConfig = pvConfigPanel.getConfig();
+    const date = dateSelector.getDate();
+    const simKey = buildSimulationKey(effectiveBbox, date, pvConfig, currentOverrides);
+
+    // Instant path for already-active or cached states (e.g. rapid Undo/Redo back to a cached snapshot)
+    if ((lastSimulationKey === simKey && currentSimulationData) || getCachedSimulation(simKey)) {
+      cancelPendingSimulationTimer();
+      void triggerSimulation();
+      return;
+    }
+
+    // Abort any older in-flight simulation immediately and coalesce rapid clicks
+    if (activeSimulationAbort && inFlightSimulationKey !== simKey) {
+      activeSimulationAbort.abort();
+      activeSimulationAbort = null;
+      inFlightSimulationKey = null;
+    }
+    cancelPendingSimulationTimer();
+    pendingSimulationTimer = setTimeout(() => {
+      pendingSimulationTimer = null;
+      void triggerSimulation();
+    }, delayMs);
+  }
+
   async function triggerSimulation() {
+    cancelPendingSimulationTimer();
     const effectiveBbox = getEffectiveSimulationBbox();
     if (!effectiveBbox) return;
 
@@ -1422,7 +1460,7 @@ if (appContainer) {
   dateSelector = new DateSelector(dateSelectorMount, savedState.date || '2026-06-21', () => {
     updateDateState(dateSelector.getDate());
     shapeToolbar?.refreshModificationState();
-    triggerSimulation();
+    scheduleSimulation(250);
   }, {
     onOpenChange: (isOpen) => {
       timeScrubber?.setHoverExpansionDisabled?.(isOpen);
@@ -1480,8 +1518,9 @@ if (appContainer) {
         contextPolygon: selection.contextPolygon || null,
         shapeType: 'polygon'
       });
-      triggerSimulation();
+      scheduleSimulation(250);
     } else {
+      cancelPendingSimulationTimer();
       latestSimulationSeqId++;
       if (activeSimulationAbort) {
         activeSimulationAbort.abort();
@@ -1561,7 +1600,7 @@ if (appContainer) {
       updateShadeOverridesState(currentOverrides);
       building3DLayer.setBuildingsFromOverrides(currentOverrides);
       if (currentBbox || currentContextBbox) {
-        triggerSimulation();
+        scheduleSimulation(250);
       }
     },
     getSiteLayoutExtras: () => costEstimatorPanel?.getPerViewState?.() || null,

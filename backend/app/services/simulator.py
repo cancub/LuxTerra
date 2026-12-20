@@ -65,6 +65,15 @@ TZ_QUEBEC = zoneinfo.ZoneInfo(DEFAULT_TIMEZONE)
 _SIMULATION_SEMAPHORE = threading.Semaphore(1)
 
 
+class SimulationCancelledError(Exception):
+    """Raised when an in-flight simulation is cancelled because the HTTP client disconnected."""
+
+
+def _check_cancelled(cancel_event: Optional[threading.Event]) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise SimulationCancelledError("Simulation cancelled: client disconnected")
+
+
 def compute_building_roof_heights(
     xs_2d: np.ndarray,
     ys_2d: np.ndarray,
@@ -812,13 +821,22 @@ class SimulationOrchestrator:
         self.occlusion_engine = occlusion_engine
         self.packing_engine = packing_engine or PVPackingEngine()
 
-    def run_simulation(self, request: SimulateRequest) -> SimulateResponse:
+    def run_simulation(
+        self,
+        request: SimulateRequest,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> SimulateResponse:
         """
         Executes a 24-hour simulation for the requested bounding box and date.
         """
-        return self._run_simulation_impl(request)
+        return self._run_simulation_impl(request, cancel_event=cancel_event)
 
-    def _run_simulation_impl(self, request: SimulateRequest) -> SimulateResponse:
+    def _run_simulation_impl(
+        self,
+        request: SimulateRequest,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> SimulateResponse:
+        _check_cancelled(cancel_event)
         # 1. Extract elevation window (co-registered DTM, DSM, and CHM)
         # If a wider visual context bounding box is provided, use it for the patch window
         sim_bbox = request.context_bbox if request.context_bbox else request.bbox
@@ -936,6 +954,7 @@ class SimulationOrchestrator:
             ground_canopy_shade_levels_arr = None
             visual_canopy_shade_levels_arr = None
 
+            _check_cancelled(cancel_event)
             with _SIMULATION_SEMAPHORE, with_span(
                 "luxterra.simulation.raymarch",
                 {
@@ -1094,6 +1113,7 @@ class SimulationOrchestrator:
                 seasonal_tilt,
             )
 
+        _check_cancelled(cancel_event)
         # 5. PV System Configuration
         pv_cfg = _build_pv_config(request)
 
@@ -1869,15 +1889,24 @@ class SimulationOrchestrator:
             solar_potential=solar_potential,
         )
 
-    def run_annual_simulation(self, request: AnnualSimulateRequest) -> AnnualSimulateResponse:
+    def run_annual_simulation(
+        self,
+        request: AnnualSimulateRequest,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> AnnualSimulateResponse:
         """
         Executes a fast, site-specific 12-month climatology-weighted simulation using
         the site's actual HRDEM LiDAR DTM/DSM, canopy phenology (refined by MRNF forest cover),
         shade overrides, 3D Sky View Factor, and row self-shading.
         """
-        return self._run_annual_simulation_impl(request)
+        return self._run_annual_simulation_impl(request, cancel_event=cancel_event)
 
-    def _run_annual_simulation_impl(self, request: AnnualSimulateRequest) -> AnnualSimulateResponse:
+    def _run_annual_simulation_impl(
+        self,
+        request: AnnualSimulateRequest,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> AnnualSimulateResponse:
+        _check_cancelled(cancel_event)
         solar_bbox = request.bbox
         center_lon = (solar_bbox.min_lon + solar_bbox.max_lon) / 2.0
         center_lat = (solar_bbox.min_lat + solar_bbox.max_lat) / 2.0
@@ -2120,6 +2149,7 @@ class SimulationOrchestrator:
                     return res
             return np.ones((patch_h, patch_w), dtype=np.float32)
 
+        _check_cancelled(cancel_event)
         all_terrain_masks = []
         all_canopy_masks = []
         all_canopy_paths = []
