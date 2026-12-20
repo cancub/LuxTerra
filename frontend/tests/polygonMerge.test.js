@@ -116,6 +116,21 @@ test('mergeOverlappingOverrides & mergeOverlappingPanelPolygons auto-merge all s
   assert.equal(panelRes.polygons.length, 2);
 });
 
+test('overlapping building overrides are never auto-merged or flagged for merging', () => {
+  const buildings = [
+    { id: 'b1', type: 'building', label: '1-storey Shed', polygon: SQ_A, building: { mode: 'simulated', roofType: 'shed' } },
+    { id: 'b2', type: 'building', label: 'Main House + Greenhouse', polygon: SQ_B_OVERLAP, building: { mode: 'custom_mesh', vertices: [] } }
+  ];
+  assert.equal(findOverlappingOverrideGroup(buildings, 0), null);
+  assert.equal(findOverlappingOverrideGroup(buildings, 1), null);
+  const res = mergeOverlappingOverrides(buildings);
+  assert.equal(res.changed, false);
+  assert.equal(res.mergedCount, 0);
+  assert.equal(res.overrides.length, 2);
+  assert.equal(res.overrides[0].id, 'b1');
+  assert.equal(res.overrides[1].id, 'b2');
+});
+
 test('migrateSavedViewsOverlaps automatically merges overlaps in existing profiles', () => {
   const views = [
     {

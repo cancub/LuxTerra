@@ -215,7 +215,8 @@ function findConnectedOverlapComponent(rings, targetIndex, eligibleMask = null) 
 export function findOverlappingOverrideGroup(overrides, targetIndex) {
   if (!Array.isArray(overrides) || targetIndex < 0 || targetIndex >= overrides.length) return null;
   const target = overrides[targetIndex];
-  if (!target || !target.type) return null;
+  // Never merge distinct building overrides (each building has independent 3D geometry / roof mesh)
+  if (!target || !target.type || target.type === 'building') return null;
 
   const rings = overrides.map((ov) => (ov && ov.type === target.type ? getOverridePolygonRing(ov) : null));
   const eligible = overrides.map((ov) => Boolean(ov && ov.type === target.type));
@@ -347,13 +348,13 @@ export function mergeOverlappingOverrides(overrides) {
   for (let i = 0; i < overrides.length; i++) {
     if (visited.has(i)) continue;
     const ov = overrides[i];
-    if (!ov || !ov.type || !rings[i]) {
+    if (!ov || !ov.type || ov.type === 'building' || !rings[i]) {
       visited.add(i);
       result.push(ov);
       continue;
     }
 
-    const eligible = overrides.map((item, idx) => Boolean(!visited.has(idx) && item && item.type === ov.type));
+    const eligible = overrides.map((item, idx) => Boolean(!visited.has(idx) && item && item.type === ov.type && item.type !== 'building'));
     const comp = findConnectedOverlapComponent(rings, i, eligible);
     if (!comp) {
       visited.add(i);
