@@ -1919,9 +1919,12 @@ export class ShapeToolbar {
     );
 
     if (!currentShape) {
-      this.isShapeModified = false;
+      this.isShapeModified = Boolean(this.activeViewId !== null && this.loadedShapeSnapshot);
       this.isViewModified = false;
       this.isDateModified = false;
+      this.isOverridesModified = this.activeViewId !== null
+        ? !areOverridesEqual(this.currentOverrides, this.loadedOverridesSnapshot)
+        : false;
     } else if (this.activeViewId === null || !this.loadedShapeSnapshot) {
       this.isShapeModified = true;
       this.isViewModified = false;
@@ -1948,7 +1951,7 @@ export class ShapeToolbar {
     this.btnHistoryBack.disabled = !this.shapeHistory.canUndo();
     this.btnHistoryForward.disabled = !this.shapeHistory.canRedo();
     const original = this.getOriginalShapeSnapshot();
-    const canResetShape = Boolean(currentShape && original && !areShapesEqual(currentShape, original));
+    const canResetShape = Boolean(original && (!currentShape || !areShapesEqual(currentShape, original)));
     const canResetView = Boolean(this.activeViewId !== null && this.isViewModified && this.loadedViewSnapshot);
     const canReset = canResetShape || canResetView || this.isNameModified || this.isOverridesModified;
     this.btnShapeReset.style.display = this.activeViewId !== null ? '' : 'none';
@@ -2049,10 +2052,10 @@ export class ShapeToolbar {
     const idx = this.savedViews.findIndex(v => v.id === this.activeViewId);
     if (idx === -1) return;
 
-    const selection = this.boxDrawer.getSelection();
-    if (!selection || (!selection.polygon && !selection.bbox)) return;
-
-    const dims = selection.dimensions || (selection.polygon ? computePolygonDimensions(selection.polygon) : null);
+    const selection = this.boxDrawer.getSelection() || {};
+    const primaryPoly = selection.polygon || selection.contextPolygon || null;
+    const primaryBbox = selection.bbox || selection.contextBbox || null;
+    const dims = selection.dimensions || (primaryPoly ? computePolygonDimensions(primaryPoly) : null);
     const area = dims ? Math.round(dims.areaM2).toLocaleString('en-US') : '0';
     const editedName = this.shapeNameInput ? this.shapeNameInput.value.trim() : '';
     const updatedName = editedName || this.savedViews[idx].name;
@@ -2091,11 +2094,13 @@ export class ShapeToolbar {
     this.renderSavedList();
     this.refreshModificationState();
     this.showToast(`Saved changes to "${updatedName}"`, 'info');
-    this.captureAndAttachPreview(
-      this.savedViews[idx].id,
-      this.savedViews[idx].bbox,
-      this.savedViews[idx].polygon
-    );
+    if (primaryBbox) {
+      this.captureAndAttachPreview(
+        this.savedViews[idx].id,
+        primaryBbox,
+        primaryPoly
+      );
+    }
   }
 
   saveChangesToActiveView() {
@@ -2151,9 +2156,9 @@ export class ShapeToolbar {
     this.closeOverlapMergePrompt();
     this.closeRoofAnalysisPrompt();
     this.setEditSubView(null);
-    this.isBlankEditSession = false;
+    this.isBlankEditSession = !(view.polygons?.length || view.polygon || view.bbox);
     this.setActiveViewId(view.id);
-    this.loadedShapeSnapshot = (view.polygons || view.polygon || view.bbox)
+    this.loadedShapeSnapshot = (view.polygons || view.polygon || view.bbox || view.contextPolygon || view.contextBbox)
       ? {
           bbox: normalizeBbox(view.bbox),
           polygon: normalizePolygon(view.polygon),
