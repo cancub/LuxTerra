@@ -32,12 +32,15 @@ test('buildMonthlyProductionSvg renders 12-month production vs demand chart', ()
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'].map((label, i) => ({
     label,
     solarKwh: 500 + i * 100,
-    demandKwh: 1200
+    loadKwh: 1200
   }));
   const svg = buildMonthlyProductionSvg(months);
   assert.ok(svg.includes('<svg'));
   assert.ok(svg.includes('Jan'));
   assert.ok(svg.includes('Dec'));
+  // Ensure blue household demand bars have non-zero height when using loadKwh
+  assert.ok(svg.includes('fill="#3b82f6"'));
+  assert.ok(!svg.includes('height="0.0" rx="2.5" fill="#3b82f6"'));
 });
 
 test('buildProfileReportHtml includes all visuals, cost breakdown, and regulatory checks', () => {

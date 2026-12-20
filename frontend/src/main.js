@@ -1787,11 +1787,15 @@ if (appContainer) {
         });
         map.triggerRepaint();
       });
+      // With preserveDrawingBuffer: false, WebGL clears the backbuffer after compositing,
+      // so toDataURL() MUST run synchronously inside a 'render' callback (never in a bare setTimeout).
       return new Promise((resolve) => {
         let settled = false;
-        const capture = () => {
+        const onRender = () => {
           if (settled) return;
           settled = true;
+          clearTimeout(retryTimer);
+          clearTimeout(hardTimeout);
           try {
             resolve(map.getCanvas().toDataURL('image/jpeg', 0.88));
           } catch (err) {
@@ -1799,11 +1803,17 @@ if (appContainer) {
             resolve(null);
           }
         };
-        const t = setTimeout(capture, 500);
-        map.once('render', () => {
-          clearTimeout(t);
-          capture();
-        });
+        const retryTimer = setTimeout(() => {
+          if (!settled) map.triggerRepaint();
+        }, 250);
+        const hardTimeout = setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            map.off('render', onRender);
+            resolve(null);
+          }
+        }, 2000);
+        map.once('render', onRender);
         map.triggerRepaint();
       });
     };
@@ -1921,6 +1931,21 @@ if (appContainer) {
       visuals.canopyGeology = await waitForIdleAndCapture();
       boxDrawer.setVisibleOverrideType(null);
 
+      const findPeakSolarNoonStep = (timeseries) => {
+        if (!Array.isArray(timeseries) || timeseries.length === 0) return null;
+        let best = null;
+        let bestEl = -Infinity;
+        for (let i = 0; i < timeseries.length; i++) {
+          const el = Number(timeseries[i]?.solar_elevation_deg);
+          if (Number.isFinite(el) && el > bestEl) {
+            bestEl = el;
+            const ts = timeseries[i]?.timestamp;
+            best = { idx: i, pt: timeseries[i], timeStr: ts ? String(ts).slice(11, 16) : '' };
+          }
+        }
+        return best;
+      };
+
       // 3. Winter Solstice (Dec 21, Clear Sky): Solar Potential + Shadows
       setWinStatus('Simulating &amp; capturing Winter Solstice (Dec 21) solar potential &amp; shadows…');
       let winterRaw = null;
@@ -1940,8 +1965,12 @@ if (appContainer) {
           boxDrawer.setVisibleOverrideType(null);
         }
         layerToggle.setOverlays({ shadows: true, potential: false, canopy: false, geology: false });
-        for (const [hr, label] of [[9.5, '09:30 AM'], [12.0, '12:00 PM (Solar Noon)'], [14.5, '02:30 PM']]) {
-          const hit = findStepClosestToHour(currentSimulationData?.timeseries, hr);
+        const winterSlots = [
+          { hit: findStepClosestToHour(currentSimulationData?.timeseries, 9.5), label: 'Morning' },
+          { hit: findPeakSolarNoonStep(currentSimulationData?.timeseries), label: 'Solar Noon' },
+          { hit: findStepClosestToHour(currentSimulationData?.timeseries, 14.5), label: 'Afternoon' }
+        ];
+        for (const { hit, label } of winterSlots) {
           if (!hit) continue;
           latestScrubMetric = { ...hit.pt, step: hit.idx };
           renderScrubFrame();
@@ -1950,8 +1979,8 @@ if (appContainer) {
             const kw = Number(hit.pt.power_kw ?? hit.pt.ac_power_kw) || 0;
             visuals.winterShadows.push({
               dataUrl,
-              label: `${label} (${hit.timeStr})`,
-              caption: `AC Output: ${kw.toFixed(1)} kW · Sun elev: ${(Number(hit.pt.solar_elevation_deg) || 0).toFixed(1)}°`
+              label: `Winter Solstice (Dec 21) · ${label} (${hit.timeStr})`,
+              caption: `AC Output: ${kw.toFixed(1)} kW · Sun elevation: ${(Number(hit.pt.solar_elevation_deg) || 0).toFixed(1)}°`
             });
           }
         }
@@ -1976,8 +2005,12 @@ if (appContainer) {
           boxDrawer.setVisibleOverrideType(null);
         }
         layerToggle.setOverlays({ shadows: true, potential: false, canopy: false, geology: false });
-        for (const [hr, label] of [[9.0, '09:00 AM'], [12.0, '12:00 PM (Solar Noon)'], [15.5, '03:30 PM']]) {
-          const hit = findStepClosestToHour(currentSimulationData?.timeseries, hr);
+        const summerSlots = [
+          { hit: findStepClosestToHour(currentSimulationData?.timeseries, 9.0), label: 'Morning' },
+          { hit: findPeakSolarNoonStep(currentSimulationData?.timeseries), label: 'Solar Noon' },
+          { hit: findStepClosestToHour(currentSimulationData?.timeseries, 15.5), label: 'Afternoon' }
+        ];
+        for (const { hit, label } of summerSlots) {
           if (!hit) continue;
           latestScrubMetric = { ...hit.pt, step: hit.idx };
           renderScrubFrame();
@@ -1986,8 +2019,8 @@ if (appContainer) {
             const kw = Number(hit.pt.power_kw ?? hit.pt.ac_power_kw) || 0;
             visuals.summerShadows.push({
               dataUrl,
-              label: `${label} (${hit.timeStr})`,
-              caption: `AC Output: ${kw.toFixed(1)} kW · Sun elev: ${(Number(hit.pt.solar_elevation_deg) || 0).toFixed(1)}°`
+              label: `Summer Solstice (Jun 21) · ${label} (${hit.timeStr})`,
+              caption: `AC Output: ${kw.toFixed(1)} kW · Sun elevation: ${(Number(hit.pt.solar_elevation_deg) || 0).toFixed(1)}°`
             });
           }
         }

@@ -138,12 +138,13 @@ export function buildDailyPowerCurveSvg(timeseries, { title = 'Daily Power Curve
     return `<text x="${x}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#64748b">${escapeHtml(pts[i]?.time || '')}</text>`;
   }).join('');
 
+  const yDigits = yMax >= 20 ? 0 : 1;
   const yGridSvg = [0, 0.5, 1].map((f) => {
     const val = yMax * f;
     const y = yOf(val).toFixed(1);
     return `
       <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#e2e8f0" stroke-width="1" />
-      <text x="${padL - 6}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748b">${val.toFixed(val >= 10 ? 0 : 1)}</text>
+      <text x="${padL - 6}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#64748b">${val.toFixed(yDigits)}</text>
     `;
   }).join('');
 
@@ -200,7 +201,8 @@ export function buildMonthlyProductionSvg(monthlyProfile) {
 
   let maxKwh = 100;
   for (const m of monthlyProfile) {
-    maxKwh = Math.max(maxKwh, Number(m.solarKwh) || 0, Number(m.demandKwh) || 0);
+    const demand = Number(m.loadKwh ?? m.demandKwh) || 0;
+    maxKwh = Math.max(maxKwh, Number(m.solarKwh) || 0, demand);
   }
   const yMax = maxKwh * 1.12;
   const yOf = (v) => padT + innerH - (Math.max(0, v) / yMax) * innerH;
@@ -221,7 +223,7 @@ export function buildMonthlyProductionSvg(monthlyProfile) {
   const barsSvg = monthlyProfile.map((m, i) => {
     const cx = padL + slotW * (i + 0.5);
     const sVal = Math.max(0, Number(m.solarKwh) || 0);
-    const dVal = Math.max(0, Number(m.demandKwh) || 0);
+    const dVal = Math.max(0, Number(m.loadKwh ?? m.demandKwh) || 0);
     const sy = yOf(sVal);
     const dy = yOf(dVal);
     const sH = Math.max(0, baseY - sy);
@@ -282,7 +284,7 @@ function renderSolsticePotentialPage({
     : 'linear-gradient(90deg, #1e3a8a 0%, #3b82f6 25%, #e2e8f0 50%, #f87171 75%, #dc2626 100%)';
   const midLabel = isRainbow ? '50% (Green · Moderate)' : '50% (Neutral · Moderate)';
   const refClause = Number.isFinite(refKwhM2) && refKwhM2 > 0
-    ? ` (${refKwhM2.toFixed(2)} kWh/m² total clear-sky direct + diffuse irradiance on ${dateLabel})`
+    ? ` (${refKwhM2.toFixed(2)} kWh/m² total clear-sky direct + diffuse irradiance)`
     : '';
 
   return `
@@ -548,6 +550,8 @@ export function buildProfileReportHtml({
       font-size: 0.78rem;
       font-weight: 700;
       white-space: nowrap;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
     }
     .badge-ok { background: #dcfce7; color: var(--ok); }
     .badge-warn { background: #fef3c7; color: var(--warn); }
@@ -576,17 +580,11 @@ export function buildProfileReportHtml({
       page-break-after: avoid;
     }
     h3 { font-size: 0.92rem; margin: 14px 0 8px; color: var(--muted); page-break-after: avoid; }
-    .snap-grid-2 {
-      display: grid;
-      grid-template-columns: repeat(2, 1fr);
-      gap: 12px;
-      margin-bottom: 14px;
-    }
-    .snap-grid-3 {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 10px;
-      margin-bottom: 12px;
+    .snap-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      margin-bottom: 16px;
     }
     .snap-card {
       margin: 0;
@@ -600,18 +598,20 @@ export function buildProfileReportHtml({
       display: block;
       width: 100%;
       height: auto;
-      aspect-ratio: 16 / 10;
+      max-height: 440px;
       object-fit: cover;
       background: #0f172a;
     }
     .snap-card figcaption {
-      padding: 7px 10px;
-      font-size: 0.78rem;
+      padding: 9px 12px;
+      font-size: 0.8rem;
       border-top: 1px solid var(--border);
       background: var(--surface);
       display: flex;
       flex-direction: column;
       gap: 2px;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
     }
     .snap-card figcaption span { color: var(--subtle); font-size: 0.74rem; }
     .hero-snap { margin-bottom: 14px; }
@@ -643,12 +643,20 @@ export function buildProfileReportHtml({
       color: var(--subtle);
     }
     .chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
-    .chart-legend i { display: inline-block; width: 12px; height: 8px; border-radius: 2px; }
+    .chart-legend i {
+      display: inline-block;
+      width: 12px;
+      height: 8px;
+      border-radius: 2px;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
     table {
       width: 100%;
       border-collapse: collapse;
       margin: 8px 0 16px;
       font-size: 0.85rem;
+      break-inside: avoid;
     }
     th, td {
       text-align: left;
@@ -749,7 +757,7 @@ export function buildProfileReportHtml({
       .toolbar { display: none; }
       body { max-width: none; padding: 0; font-size: 11.5px; }
       .kpi-grid { gap: 8px; }
-      .snap-card img { max-height: 230px; }
+      .snap-card img { max-height: 360px; }
       .potential-hero-snap img { max-height: 430px; }
     }
   </style>
@@ -805,10 +813,16 @@ export function buildProfileReportHtml({
     pr.lotNumber ? `cadastre lot ${pr.lotNumber}` : null,
     siteConstraints ? 'mapped Québec wetlands, GRHQ streams & 15 m buffers' : null
   ].filter(Boolean).join(', '))}</div>` : ''}
-  ${visuals.canopyGeology || visuals.solarPotential ? `
-    <div class="${visuals.canopyGeology && visuals.solarPotential ? 'snap-grid-2' : 'hero-snap'}">
+  ${visuals.canopyGeology ? `
+    <div class="page-break"></div>
+    <h3>LiDAR Canopy &amp; Site Modifications</h3>
+    <div class="hero-snap">
       ${renderSnapshotCard(visuals.canopyGeology, 'LiDAR Canopy & Site Modifications', 'Green = tree canopy CHM · Amber = geology · Purple = buildings · Teal = already cleared · Red = planned clearings')}
-      ${!visuals.winterSolarPotential && !visuals.summerSolarPotential ? renderSnapshotCard(visuals.solarPotential, 'Daily Solar Potential Heatmap', 'Blue (0%) = heavily shaded · Red (100%) = peak unimpeded clear-sky sun exposure for the simulated date') : ''}
+    </div>
+  ` : ''}
+  ${!visuals.winterSolarPotential && !visuals.summerSolarPotential && visuals.solarPotential ? `
+    <div class="hero-snap">
+      ${renderSnapshotCard(visuals.solarPotential, 'Daily Solar Potential Heatmap', 'Blue (0%) = heavily shaded · Red (100%) = peak unimpeded clear-sky sun exposure for the simulated date')}
     </div>
   ` : ''}
   ${overridesRowsHtml}
@@ -841,15 +855,16 @@ export function buildProfileReportHtml({
   <h2>${visuals.winterSolarPotential || visuals.summerSolarPotential ? '4' : '2'}. Solstice Shadow Study &amp; Production Curves</h2>
   ${winterSnaps.length > 0 ? `
     <h3>Winter Solstice — December 21 (Worst-Case Low Sun)</h3>
-    <div class="snap-grid-3">
+    <div class="snap-stack">
       ${winterSnaps.map((s) => renderSnapshotCard(s.dataUrl, s.label, s.caption)).join('')}
     </div>
   ` : ''}
   ${winterCurveHtml}
 
   ${summerSnaps.length > 0 ? `
+    <div class="page-break"></div>
     <h3>Summer Solstice — June 21 (Peak Sun)</h3>
-    <div class="snap-grid-3">
+    <div class="snap-stack">
       ${summerSnaps.map((s) => renderSnapshotCard(s.dataUrl, s.label, s.caption)).join('')}
     </div>
   ` : ''}
@@ -915,8 +930,8 @@ export function buildProfileReportHtml({
         <tr><td>Year-1 Electricity Bill Savings</td><td class="num">${fmtCad(est.annualSavingsCad)}/yr</td></tr>
         <tr><td>Simple Payback (Flat Rate)</td><td class="num">${est.paybackYears ? `${est.paybackYears} years` : '—'}</td></tr>
         <tr><td>Escalated Payback (incl. rate escalation &amp; panel degradation)</td><td class="num">${proj.escalatedPaybackYears ? `${proj.escalatedPaybackYears} years` : '—'}</td></tr>
-        <tr><td>25-Year Cumulative Bill Savings</td><td class="num">${fmtCad(proj.totalSavings25Yr)}</td></tr>
-        <tr><td>25-Year Net Profit (After System Cost)</td><td class="num"><strong>${fmtCad(proj.netProfit25Yr)}</strong></td></tr>
+        <tr><td>25-Year Cumulative Bill Savings</td><td class="num">${fmtCad(proj.savings25YrCad ?? proj.totalSavings25Yr)}</td></tr>
+        <tr><td>25-Year Net Profit (After System Cost)</td><td class="num"><strong>${fmtCad(proj.netProfit25YrCad ?? proj.netProfit25Yr)}</strong></td></tr>
       </tbody>
     </table>
   ` : ''}
@@ -944,7 +959,7 @@ export function buildProfileReportHtml({
       }</td></tr>
       <tr><th>HRDEM LiDAR Clearing Grade (&gt;30% limit)</th><td>${pr.clearingAreaM2 > 0 ? `${fmtNum(pr.maxSlopePct, 1)}% max slope (${fmtNum(pr.steepAreaPct, 1)}% of clearing &gt; 30% grade)` : 'N/A — No tree clearing planned'}</td></tr>
       <tr><th>Front Wooded Buffer (Bande boisée avant)</th><td>${pr.roadEdgeCount > 0 ? (pr.frontBufferConflict ? '<strong>Conflict</strong> — Clearing intrudes into 15 m road buffer' : `Pass — Behind 15 m road buffer (${pr.roadEdgeCount} road edge${pr.roadEdgeCount > 1 ? 's' : ''})`) : 'No mapped Quebec road within 100 m'}</td></tr>
-      <tr><th>Minimum Lot-Line Setbacks</th><td>Panels: ${pr.minPanelSetbackM !== null && pr.minPanelSetbackM !== undefined ? `${pr.minPanelSetbackM} m` : 'N/A'} · Clearing: ${pr.minClearingSetbackM !== null && pr.minClearingSetbackM !== undefined ? `${pr.minClearingSetbackM} m` : 'N/A'}</td></tr>
+      <tr><th>Minimum Lot-Line Setbacks</th><td>Panels: ${pr.minPanelSetbackM !== null && pr.minPanelSetbackM !== undefined ? `${Number(pr.minPanelSetbackM).toFixed(1)} m` : 'N/A'} · Clearing: ${pr.minClearingSetbackM !== null && pr.minClearingSetbackM !== undefined ? `${Number(pr.minClearingSetbackM).toFixed(1)} m` : 'N/A'}</td></tr>
       <tr><th>Mature Canopy / Certificat d'autorisation</th><td>${pr.likelyMatureDbh ? 'Canopy ≥ 5 m (likely ≥ 10 cm DHP) — Municipal <em>Certificat d\'autorisation</em> typically required' : 'Low/no mature canopy in clearing area'}</td></tr>
       <tr><th>Surficial Geology, Forest Stand &amp; Snow Load</th><td>${escapeHtml(geo.zone || 'Québec')}${eco.deposit_code ? ` · MRNF ${escapeHtml(eco.deposit_code)}` : ''}${eco.cover_type ? ` · ${escapeHtml(eco.cover_type)}` : ''}${est.snowLoadKpa ? ` · Snow load ${est.snowLoadKpa} kPa` : ''}</td></tr>
     </tbody>
