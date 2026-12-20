@@ -1947,7 +1947,7 @@ if (appContainer) {
           renderScrubFrame();
           const dataUrl = await waitForIdleAndCapture();
           if (dataUrl) {
-            const kw = Number(hit.pt.ac_power_kw) || 0;
+            const kw = Number(hit.pt.power_kw ?? hit.pt.ac_power_kw) || 0;
             visuals.winterShadows.push({
               dataUrl,
               label: `${label} (${hit.timeStr})`,
@@ -1983,7 +1983,7 @@ if (appContainer) {
           renderScrubFrame();
           const dataUrl = await waitForIdleAndCapture();
           if (dataUrl) {
-            const kw = Number(hit.pt.ac_power_kw) || 0;
+            const kw = Number(hit.pt.power_kw ?? hit.pt.ac_power_kw) || 0;
             visuals.summerShadows.push({
               dataUrl,
               label: `${label} (${hit.timeStr})`,

@@ -15,11 +15,10 @@ test('buildDailyPowerCurveSvg renders daylight-windowed SVG with kWh and peak kW
     ts.push({
       timestamp: `2026-12-21T${String(h).padStart(2, '0')}:00:00`,
       solar_elevation_deg: isDay ? 15 : -10,
-      ac_power_kw: kw,
+      power_kw: kw,
       canopy_loss_kw: isDay ? 1.5 : 0,
-      terrain_loss_kw: isDay ? 0.5 : 0,
-      unshaded_ac_power_kw: kw + (isDay ? 2.0 : 0),
-      clear_sky_ac_power_kw: kw + (isDay ? 2.0 : 0)
+      geological_loss_kw: isDay ? 0.5 : 0,
+      unshaded_power_kw: kw + (isDay ? 2.0 : 0)
     });
   }
   const html = buildDailyPowerCurveSvg(ts, { title: 'Winter Solstice', dateLabel: 'Dec 21' });
@@ -92,14 +91,16 @@ test('buildProfileReportHtml includes all visuals, cost breakdown, and regulator
   assert.ok(html.includes('data:image/jpeg;base64,AAA'));
   assert.ok(html.includes('data:image/jpeg;base64,BBB1'));
   assert.ok(html.includes('data:image/jpeg;base64,BBB2'));
-  assert.ok(html.includes('Winter Solstice Solar Potential (Dec 21)'));
-  assert.ok(html.includes('Summer Solstice Solar Potential (Jun 21)'));
+  assert.ok(html.includes('2. Winter Solstice Solar Potential (Dec 21)'));
+  assert.ok(html.includes('3. Summer Solstice Solar Potential (Jun 21)'));
   assert.ok(html.includes('Already Cleared'));
   assert.ok(html.includes('Planned Clearings'));
   assert.ok(html.includes('What the colors show:'));
   assert.ok(html.includes('What it is relative to:'));
   assert.ok(html.includes('2.35 kWh/m²'));
   assert.ok(html.includes('7.82 kWh/m²'));
+  assert.ok(html.includes('Unverified — Québec GIS constraints data unavailable'));
+  assert.ok(html.includes('/W DC net'));
   assert.ok(html.includes('data:image/jpeg;base64,DDD'));
   assert.ok(html.includes('data:image/jpeg;base64,EEE'));
   assert.ok(html.includes('Cost Breakdown &amp; 25-Year Financial Analysis'));

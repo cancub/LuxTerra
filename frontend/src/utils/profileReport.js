@@ -37,6 +37,23 @@ function fmtExactM2(val) {
   return `${Math.round(n).toLocaleString('en-US')} m²`;
 }
 
+function getLocalIsoDate(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getPeakElevationDeg(timeseries) {
+  if (!Array.isArray(timeseries) || timeseries.length === 0) return null;
+  let peak = -Infinity;
+  for (const pt of timeseries) {
+    const el = Number(pt?.solar_elevation_deg);
+    if (Number.isFinite(el) && el > peak) peak = el;
+  }
+  return peak > 0 ? peak : null;
+}
+
 /**
  * Render a clean, print-ready SVG of a day's AC power output & shade losses
  * (clear-sky potential ceiling, terrain loss, canopy loss, actual AC power).
@@ -55,6 +72,7 @@ export function buildDailyPowerCurveSvg(timeseries, { title = 'Daily Power Curve
   let maxKw = 0.5;
   let totalKwh = 0;
   let peakActualKw = 0;
+  let hasSelfShading = false;
   let stepHours = 10 / 60;
   if (slice.length >= 2 && slice[0].timestamp && slice[1].timestamp) {
     const dtMs = new Date(slice[1].timestamp).getTime() - new Date(slice[0].timestamp).getTime();
@@ -62,19 +80,23 @@ export function buildDailyPowerCurveSvg(timeseries, { title = 'Daily Power Curve
   }
 
   const pts = slice.map((pt, i) => {
-    const actual = Math.max(0, Number(pt.ac_power_kw) || 0);
+    const actual = Math.max(0, Number(pt.power_kw ?? pt.ac_power_kw) || 0);
     const canopyLoss = Math.max(0, Number(pt.canopy_loss_kw) || 0);
-    const terrainLoss = Math.max(0, Number(pt.terrain_loss_kw) || 0);
-    const unshaded = Math.max(actual + canopyLoss + terrainLoss, Number(pt.unshaded_ac_power_kw) || 0);
-    const clearSky = Math.max(unshaded, Number(pt.clear_sky_ac_power_kw) || unshaded);
+    const terrainLoss = Math.max(0, Number(pt.geological_loss_kw ?? pt.terrain_loss_kw) || 0);
+    const selfShadingLoss = Math.max(0, Number(pt.self_shading_loss_kw) || 0);
+    if (selfShadingLoss > 0.05) hasSelfShading = true;
+    const canopyTop = actual + canopyLoss;
+    const geoTop = canopyTop + terrainLoss;
+    const unshaded = Math.max(geoTop + selfShadingLoss, Number(pt.unshaded_power_kw ?? pt.unshaded_ac_power_kw) || 0);
+    const clearSky = Math.max(unshaded, Number(pt.clear_sky_power_kw ?? pt.clear_sky_ac_power_kw) || unshaded);
     if (clearSky > maxKw) maxKw = clearSky;
     if (actual > peakActualKw) peakActualKw = actual;
     totalKwh += actual * stepHours;
     return {
       idx: i,
       actual,
-      canopyTop: actual + canopyLoss,
-      geoTop: actual + canopyLoss + terrainLoss,
+      canopyTop,
+      geoTop,
       clearSky,
       time: pt.timestamp ? String(pt.timestamp).slice(11, 16) : ''
     };
@@ -97,6 +119,14 @@ export function buildDailyPowerCurveSvg(timeseries, { title = 'Daily Power Curve
   const buildAreaPath = (getter) => {
     const top = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(getter(p)).toFixed(1)}`).join(' ');
     return `${top} L${xOf(pts.length - 1).toFixed(1)},${baseY.toFixed(1)} L${xOf(0).toFixed(1)},${baseY.toFixed(1)} Z`;
+  };
+  const buildBandPath = (upperGetter, lowerGetter) => {
+    const upper = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(upperGetter(p)).toFixed(1)}`).join(' ');
+    const lower = [];
+    for (let i = pts.length - 1; i >= 0; i--) {
+      lower.push(`L${xOf(i).toFixed(1)},${yOf(lowerGetter(pts[i])).toFixed(1)}`);
+    }
+    return `${upper} ${lower.join(' ')} Z`;
   };
   const buildLinePath = (getter) =>
     pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(getter(p)).toFixed(1)}`).join(' ');
@@ -131,10 +161,12 @@ export function buildDailyPowerCurveSvg(timeseries, { title = 'Daily Power Curve
       </div>
       <svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="${escapeHtml(title)}">
         ${yGridSvg}
-        <path d="${buildAreaPath((p) => p.geoTop)}" fill="#94a3b8" fill-opacity="0.28" />
-        <path d="${buildAreaPath((p) => p.canopyTop)}" fill="#16a34a" fill-opacity="0.22" />
+        ${hasSelfShading ? `<path d="${buildBandPath((p) => p.clearSky, (p) => p.geoTop)}" fill="#cbd5e1" fill-opacity="0.32" />` : ''}
+        <path d="${buildBandPath((p) => p.geoTop, (p) => p.canopyTop)}" fill="#94a3b8" fill-opacity="0.45" />
+        <path d="${buildBandPath((p) => p.canopyTop, (p) => p.actual)}" fill="#16a34a" fill-opacity="0.32" />
         <path d="${buildAreaPath((p) => p.actual)}" fill="#ea580c" fill-opacity="0.72" />
         <path d="${buildLinePath((p) => p.clearSky)}" fill="none" stroke="#94a3b8" stroke-width="1.2" stroke-dasharray="3 3" />
+        <path d="${buildLinePath((p) => p.geoTop)}" fill="none" stroke="#64748b" stroke-width="1" stroke-dasharray="2 2" />
         <path d="${buildLinePath((p) => p.canopyTop)}" fill="none" stroke="#15803d" stroke-width="1.2" stroke-dasharray="3 2" />
         <path d="${buildLinePath((p) => p.actual)}" fill="none" stroke="#c2410c" stroke-width="2" />
         ${xTicksSvg}
@@ -143,8 +175,9 @@ export function buildDailyPowerCurveSvg(timeseries, { title = 'Daily Power Curve
       <div class="chart-legend">
         <span><i style="background:#ea580c"></i>Actual Output</span>
         <span><i style="background:#16a34a;opacity:0.55"></i>Canopy Shade Loss</span>
-        <span><i style="background:#94a3b8;opacity:0.65"></i>Terrain Shade Loss</span>
-        <span><i style="border-top:2px dashed #94a3b8;background:none;height:0"></i>Clear-Sky Ceiling</span>
+        <span><i style="background:#94a3b8;opacity:0.75"></i>Terrain Shade Loss</span>
+        ${hasSelfShading ? '<span><i style="background:#cbd5e1"></i>Row Self-Shading</span>' : ''}
+        <span><i style="border-top:2px dashed #94a3b8;background:none;height:0"></i>Unshaded Clear-Sky Potential</span>
       </div>
     </div>
   `;
@@ -292,7 +325,7 @@ function renderSolsticePotentialPage({
  */
 export function buildProfileReportHtml({
   profileName = 'Solar Site Profile',
-  generatedAt = new Date().toISOString().slice(0, 10),
+  generatedAt = getLocalIsoDate(),
   location = null,
   centerCoords = null,
   system = {},
@@ -312,16 +345,19 @@ export function buildProfileReportHtml({
   const eco = siteConstraints?.ecoforestry || {};
   const alerts = Array.isArray(est.alerts) ? est.alerts : [];
 
-  const readinessLabel = pr.readinessStatus === 'permit_blocker'
+  const hasPanelRiparianConflict = Number(pr.panelRiparianOverlapM2) > 0;
+  const hasAnyRiparianConflict = !pr.riparianClear || hasPanelRiparianConflict;
+  const hasWarningAlert = alerts.some((a) => a.level === 'warning');
+  const readinessLabel = (pr.readinessStatus === 'permit_blocker' || hasPanelRiparianConflict)
     ? 'Permit Blocker Detected'
-    : pr.readinessStatus === 'review_needed'
-      ? 'Municipal Review Likely'
+    : (pr.readinessStatus === 'review_needed' || hasWarningAlert)
+      ? 'Site Review Recommended'
       : pr.readinessStatus === 'straightforward'
         ? 'Straightforward'
-        : 'No Tree Clearing';
-  const readinessClass = pr.readinessStatus === 'permit_blocker'
+        : 'Clear · No Warnings';
+  const readinessClass = (pr.readinessStatus === 'permit_blocker' || hasPanelRiparianConflict)
     ? 'badge-danger'
-    : pr.readinessStatus === 'review_needed'
+    : (pr.readinessStatus === 'review_needed' || hasWarningAlert)
       ? 'badge-warn'
       : 'badge-ok';
 
@@ -349,7 +385,9 @@ export function buildProfileReportHtml({
     },
     {
       label: 'Racking & Mounting Structure',
-      detail: system.deploymentMode === 'roof_mount' ? 'Roof-mount array' : 'Ground-mount steel racking',
+      detail: (system.deploymentMode === 'rooftop' || system.deploymentMode === 'roof_mount')
+        ? 'Roof-mount array'
+        : 'Ground-mount steel racking',
       cost: b.racking
     },
     ...(b.foundations > 0 ? [{
@@ -379,7 +417,9 @@ export function buildProfileReportHtml({
     }] : []),
     ...(b.serviceUpgrade > 0 ? [{
       label: 'Electrical Service Entrance Upgrade',
-      detail: 'Required above 200A / 19.2 kW AC residential threshold',
+      detail: (Number(system.acCapacityKw) || 0) > 19.2
+        ? 'Required above 200A / 19.2 kW AC residential threshold'
+        : 'Selected in cost estimator settings',
       cost: b.serviceUpgrade
     }] : []),
     {
@@ -415,7 +455,7 @@ export function buildProfileReportHtml({
     ? `
       <table class="compact-table">
         <thead>
-          <tr><th>Modification Type</th><th>Count</th><th>Total Footprint</th></tr>
+          <tr><th>Modification Type</th><th>Count</th><th>Gross Drawn Area</th></tr>
         </thead>
         <tbody>
           ${overridesSummary.map((row) => `
@@ -749,7 +789,7 @@ export function buildProfileReportHtml({
     <div class="kpi-card">
       <div class="kpi-label">Net Installed Cost</div>
       <div class="kpi-val">${fmtCad(est.netCost)}</div>
-      <div class="kpi-sub">${est.costPerWattDc ? `$${est.costPerWattDc.toFixed(2)}/W DC` : 'CAD'}${est.logisVertGrant > 0 ? ` · −${fmtCad(est.logisVertGrant)} LogisVert` : ''}</div>
+      <div class="kpi-sub">${est.costPerWattDc ? `$${est.costPerWattDc.toFixed(2)}/W DC net` : 'CAD'}${est.logisVertGrant > 0 ? ` · −${fmtCad(est.logisVertGrant)} LogisVert` : ''}</div>
     </div>
     <div class="kpi-card">
       <div class="kpi-label">Est. Payback</div>
@@ -759,7 +799,12 @@ export function buildProfileReportHtml({
   </section>
 
   <h2>1. Site Overview &amp; LiDAR Canopy</h2>
-  ${visuals.siteOverview ? `<div class="hero-snap">${renderSnapshotCard(visuals.siteOverview, 'Site Overview & Constraints', 'Satellite view with solar arrays, Home tie-in, 3D trench route, cadastre lot, wetlands, GRHQ streams, and 15 m buffers')}</div>` : ''}
+  ${visuals.siteOverview ? `<div class="hero-snap">${renderSnapshotCard(visuals.siteOverview, 'Site Overview & Constraints', [
+    'Satellite view with solar arrays',
+    est.trenchMeters > 0 ? 'Home tie-in & 3D trench route' : null,
+    pr.lotNumber ? `cadastre lot ${pr.lotNumber}` : null,
+    siteConstraints ? 'mapped Québec wetlands, GRHQ streams & 15 m buffers' : null
+  ].filter(Boolean).join(', '))}</div>` : ''}
   ${visuals.canopyGeology || visuals.solarPotential ? `
     <div class="${visuals.canopyGeology && visuals.solarPotential ? 'snap-grid-2' : 'hero-snap'}">
       ${renderSnapshotCard(visuals.canopyGeology, 'LiDAR Canopy & Site Modifications', 'Green = tree canopy CHM · Amber = geology · Purple = buildings · Teal = already cleared · Red = planned clearings')}
@@ -770,24 +815,30 @@ export function buildProfileReportHtml({
 
   ${renderSolsticePotentialPage({
     imgDataUrl: visuals.winterSolarPotential,
-    heading: 'Winter Solstice Solar Potential (Dec 21)',
+    heading: '2. Winter Solstice Solar Potential (Dec 21)',
     dateLabel: 'December 21 (Winter Solstice)',
-    seasonNote: 'Lowest sun angle of the year (~20.8° peak elevation in southern Québec) with winter deciduous canopy transmittance.',
+    seasonNote: (() => {
+      const pk = getPeakElevationDeg(winterTimeseries);
+      return `Lowest sun angle of the year (${pk ? `${pk.toFixed(1)}° peak solar elevation at this site` : '~21° peak elevation'}) with winter deciduous canopy transmittance.`;
+    })(),
     refKwhM2: visuals.winterSolarPotentialRefKwhM2,
     scale: visuals.potentialScale || 'colorblind'
   })}
 
   ${renderSolsticePotentialPage({
     imgDataUrl: visuals.summerSolarPotential,
-    heading: 'Summer Solstice Solar Potential (Jun 21)',
+    heading: '3. Summer Solstice Solar Potential (Jun 21)',
     dateLabel: 'June 21 (Summer Solstice)',
-    seasonNote: 'Highest sun angle and longest daylight duration of the year (~67.8° peak elevation in southern Québec) with full summer leaf-on canopy.',
+    seasonNote: (() => {
+      const pk = getPeakElevationDeg(summerTimeseries);
+      return `Highest sun angle and longest daylight duration of the year (${pk ? `${pk.toFixed(1)}° peak solar elevation at this site` : '~68° peak elevation'}) with full summer leaf-on canopy.`;
+    })(),
     refKwhM2: visuals.summerSolarPotentialRefKwhM2,
     scale: visuals.potentialScale || 'colorblind'
   })}
 
   <div class="page-break"></div>
-  <h2>2. Solstice Shadow Study &amp; Production Curves</h2>
+  <h2>${visuals.winterSolarPotential || visuals.summerSolarPotential ? '4' : '2'}. Solstice Shadow Study &amp; Production Curves</h2>
   ${winterSnaps.length > 0 ? `
     <h3>Winter Solstice — December 21 (Worst-Case Low Sun)</h3>
     <div class="snap-grid-3">
@@ -819,7 +870,7 @@ export function buildProfileReportHtml({
   ` : ''}
 
   <div class="page-break"></div>
-  <h2>3. Cost Breakdown &amp; 25-Year Financial Analysis (CAD)</h2>
+  <h2>${visuals.winterSolarPotential || visuals.summerSolarPotential ? '5' : '3'}. Cost Breakdown &amp; 25-Year Financial Analysis (CAD)</h2>
   <table>
     <thead>
       <tr><th>Component</th><th>Basis / Site Parameters</th><th class="num">Estimated Cost</th></tr>
@@ -837,7 +888,7 @@ export function buildProfileReportHtml({
         <td class="num">${fmtCad(est.subtotalPreTax)}</td>
       </tr>
       <tr>
-        <td colspan="2">Québec Taxes (5% GST + 9.975% QST = 14.975%)</td>
+        <td colspan="2">${est.taxesCost > 0 ? 'Québec Taxes (5% GST + 9.975% QST = 14.975%)' : 'Québec Taxes (excluded in estimator settings)'}</td>
         <td class="num">${fmtCad(est.taxesCost)}</td>
       </tr>
       <tr class="subtotal-row">
@@ -846,7 +897,7 @@ export function buildProfileReportHtml({
       </tr>
       ${est.logisVertGrant > 0 ? `
         <tr class="grant-row">
-          <td colspan="2">Hydro-Québec LogisVert Grant ($1,000/kW DC, capped at 40% pre-tax)</td>
+          <td colspan="2">Hydro-Québec LogisVert Grant ($1,000/kW DC, capped at 40% of eligible pre-tax cost; excludes batteries &amp; service upgrades)</td>
           <td class="num">−${fmtCad(est.logisVertGrant)}</td>
         </tr>
       ` : ''}
@@ -870,7 +921,7 @@ export function buildProfileReportHtml({
     </table>
   ` : ''}
 
-  <h2>4. Potential Issues, Logistics &amp; Regulatory Readiness</h2>
+  <h2>${visuals.winterSolarPotential || visuals.summerSolarPotential ? '6' : '4'}. Potential Issues, Logistics &amp; Regulatory Readiness</h2>
   <div class="alert-list">
     ${alertsHtml}
   </div>
@@ -882,11 +933,16 @@ export function buildProfileReportHtml({
       <tr><th>${pr.lotSource === 'cadastre' ? 'Cadastral Lot Area' : 'Assumed Lot Area (Shadow Border)'}</th><td>${pr.lotAreaM2 ? `${fmtNum(pr.lotAreaM2)} m² (${fmtNum(pr.lotAreaFt2)} ft² / ${(pr.lotAreaM2 / 10000).toFixed(2)} ha)` : 'Not specified'}</td></tr>
       <tr><th>Net Proposed Clearing (Déboisement)</th><td>${fmtExactM2(pr.clearingAreaM2)} (${fmtNum(pr.clearingAreaFt2)} ft²)${pr.lotAreaM2 > 0 ? ` — <strong>${pr.clearingPctOfLot}% of lot</strong>` : ''}</td></tr>
       <tr><th>MRC 1 ha Forestry Engineer Threshold</th><td>${pr.exceeds1HaThreshold ? '<strong>Conflict</strong> — Exceeds 10,000 m²; licensed forestry engineer (<em>Prescription sylvicole</em>) likely required' : 'Pass — Under 10,000 m² (1 ha)'}</td></tr>
-      <tr><th>15 m Riparian &amp; Wetland Buffers</th><td>${pr.riparianClear
-        ? 'Pass — Outside 15 m GRHQ watercourse &amp; MELCCFP wetland buffers'
-        : `<strong>Conflict</strong> — ${fmtExactM2(pr.clearingRiparianOverlapM2)} of clearing overlaps 15 m buffer${pr.panelRiparianOverlapM2 > 0 ? ` · Panels in buffer: ${fmtExactM2(pr.panelRiparianOverlapM2)}` : ''}`
+      <tr><th>15 m Riparian &amp; Wetland Buffers</th><td>${!siteConstraints
+        ? 'Unverified — Québec GIS constraints data unavailable'
+        : !hasAnyRiparianConflict
+          ? 'Pass — Outside 15 m GRHQ watercourse &amp; MELCCFP wetland buffers'
+          : `<strong>Conflict</strong> — ${[
+              !pr.riparianClear ? `${fmtExactM2(pr.clearingRiparianOverlapM2)} of clearing overlaps 15 m buffer` : null,
+              hasPanelRiparianConflict ? `${fmtExactM2(pr.panelRiparianOverlapM2)} of solar panels overlap 15 m buffer` : null
+            ].filter(Boolean).join(' · ')}`
       }</td></tr>
-      <tr><th>HRDEM LiDAR Clearing Grade (&gt;30% limit)</th><td>${fmtNum(pr.maxSlopePct, 1)}% max slope (${fmtNum(pr.steepAreaPct, 1)}% of clearing &gt; 30% grade)</td></tr>
+      <tr><th>HRDEM LiDAR Clearing Grade (&gt;30% limit)</th><td>${pr.clearingAreaM2 > 0 ? `${fmtNum(pr.maxSlopePct, 1)}% max slope (${fmtNum(pr.steepAreaPct, 1)}% of clearing &gt; 30% grade)` : 'N/A — No tree clearing planned'}</td></tr>
       <tr><th>Front Wooded Buffer (Bande boisée avant)</th><td>${pr.roadEdgeCount > 0 ? (pr.frontBufferConflict ? '<strong>Conflict</strong> — Clearing intrudes into 15 m road buffer' : `Pass — Behind 15 m road buffer (${pr.roadEdgeCount} road edge${pr.roadEdgeCount > 1 ? 's' : ''})`) : 'No mapped Quebec road within 100 m'}</td></tr>
       <tr><th>Minimum Lot-Line Setbacks</th><td>Panels: ${pr.minPanelSetbackM !== null && pr.minPanelSetbackM !== undefined ? `${pr.minPanelSetbackM} m` : 'N/A'} · Clearing: ${pr.minClearingSetbackM !== null && pr.minClearingSetbackM !== undefined ? `${pr.minClearingSetbackM} m` : 'N/A'}</td></tr>
       <tr><th>Mature Canopy / Certificat d'autorisation</th><td>${pr.likelyMatureDbh ? 'Canopy ≥ 5 m (likely ≥ 10 cm DHP) — Municipal <em>Certificat d\'autorisation</em> typically required' : 'Low/no mature canopy in clearing area'}</td></tr>
