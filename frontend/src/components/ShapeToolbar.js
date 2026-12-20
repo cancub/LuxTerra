@@ -20,7 +20,12 @@ import {
 import { captureShapeThumbnail, lookupShapeLocation } from '../utils/shapePreview.js';
 import { NewProfileWizard } from './NewProfileWizard.js';
 import { BuildingBuilderModal } from './BuildingBuilderModal.js';
-import { formatBuildingSummary, computeBuildingMetrics } from '../utils/buildingGeometry.js';
+import {
+  formatBuildingSummary,
+  computeBuildingMetrics,
+  computeCustomRoofFootprint,
+  transformCustomRoofVertices
+} from '../utils/buildingGeometry.js';
 import {
   selectCanopyObject,
   analyzeRoof,
@@ -2372,6 +2377,13 @@ export class ShapeToolbar {
         const target = this.currentOverrides.find((ov) => ov && ov.id === existing.id);
         if (!target) return;
         target.building = finalSpec;
+        if (finalSpec?.mode === 'custom_mesh') {
+          const fp = computeCustomRoofFootprint(finalSpec);
+          if (fp?.polygon) {
+            target.polygon = fp.polygon;
+            target.bbox = fp.bbox;
+          }
+        }
         target.label = formatBuildingSummary(finalSpec);
         this.boxDrawer?.setShadeOverrides?.(this.currentOverrides);
         this.renderOverrideList();
@@ -3407,10 +3419,15 @@ export class ShapeToolbar {
       const areaM2 = Array.isArray(ov.polygon) && ov.polygon.length >= 3
         ? (computePolygonDimensions(ov.polygon)?.areaM2 || 0)
         : (Number.isFinite(ov.radius_m) ? Math.PI * ov.radius_m * ov.radius_m : 0);
-      const isSimBuilding = ov.type === 'building' && ov.building?.mode === 'simulated';
-      const peakStr = isSimBuilding && Array.isArray(ov.polygon)
-        ? ` · ${computeBuildingMetrics(ov.polygon, ov.building).peakHeightM.toFixed(1)} m`
-        : '';
+      const isSimBuilding = ov.type === 'building' && (ov.building?.mode === 'simulated' || ov.building?.mode === 'custom_mesh');
+      let peakStr = '';
+      if (ov.type === 'building' && ov.building?.mode === 'custom_mesh') {
+        const verts = transformCustomRoofVertices(ov.building);
+        const pk = verts.reduce((m, v) => Math.max(m, v[2]), 0);
+        if (pk > 0) peakStr = ` · ${pk.toFixed(1)} m`;
+      } else if (isSimBuilding && Array.isArray(ov.polygon)) {
+        peakStr = ` · ${computeBuildingMetrics(ov.polygon, ov.building).peakHeightM.toFixed(1)} m`;
+      }
 
       item.innerHTML = `
         <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove modification">

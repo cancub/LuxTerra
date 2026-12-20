@@ -13,8 +13,11 @@ import {
   createDefaultBuildingSpec,
   estimateFootprintRidgeAzimuth,
   computeBuildingMetrics,
-  computeBuildingBuilderCamera
+  computeBuildingBuilderCamera,
+  computeCustomRoofFootprint,
+  transformCustomRoofVertices
 } from '../utils/buildingGeometry.js';
+import { METERS_PER_DEG_LAT, metersPerDegLon } from '../utils/geometry.js';
 
 function degToPitchTwelve(deg) {
   if (!Number.isFinite(deg) || deg <= 0.1) return '0/12';
@@ -29,6 +32,7 @@ export class BuildingBuilderModal {
     this.element = null;
     this.previousCamera = null;
     this._onKeyDown = null;
+    this._cleanupDrag = null;
   }
 
   isOpen() {
@@ -36,6 +40,10 @@ export class BuildingBuilderModal {
   }
 
   close(restoreCamera = true) {
+    if (this._cleanupDrag) {
+      this._cleanupDrag();
+      this._cleanupDrag = null;
+    }
     if (this._onKeyDown) {
       window.removeEventListener('keydown', this._onKeyDown);
       this._onKeyDown = null;
@@ -75,6 +83,11 @@ export class BuildingBuilderModal {
   open({ id = null, polygon, initialSpec = null, onSave, onCancel }) {
     this.close(false);
     if (typeof document === 'undefined' || !document.body || !Array.isArray(polygon) || polygon.length < 3) {
+      return;
+    }
+
+    if (initialSpec?.mode === 'custom_mesh' && Array.isArray(initialSpec.mesh_vertices) && initialSpec.mesh_vertices.length >= 3) {
+      this._openCustomMeshAligner({ id, polygon, initialSpec, onSave, onCancel });
       return;
     }
 
@@ -336,5 +349,313 @@ export class BuildingBuilderModal {
     window.addEventListener('keydown', this._onKeyDown);
 
     syncUIAndPreview();
+  }
+
+  _openCustomMeshAligner({ id = null, polygon, initialSpec, onSave, onCancel }) {
+    const spec = {
+      ...initialSpec,
+      mode: 'custom_mesh',
+      anchor_lng_lat: Array.isArray(initialSpec.anchor_lng_lat) && initialSpec.anchor_lng_lat.length >= 2
+        ? [Number(initialSpec.anchor_lng_lat[0]), Number(initialSpec.anchor_lng_lat[1])]
+        : [polygon[0][0], polygon[0][1]],
+      rotation_deg: Number.isFinite(Number(initialSpec.rotation_deg))
+        ? ((Number(initialSpec.rotation_deg) % 360) + 360) % 360
+        : 0,
+      scale: Number.isFinite(Number(initialSpec.scale))
+        ? Math.min(10, Math.max(0.1, Number(initialSpec.scale)))
+        : 1.0,
+      scale_z: initialSpec.scale_z !== false,
+      eave_offset_m: Number.isFinite(Number(initialSpec.eave_offset_m))
+        ? Number(initialSpec.eave_offset_m)
+        : 0.0
+    };
+
+    let isTopDown = true;
+    if (this.map && typeof this.map.getCenter === 'function') {
+      const c = this.map.getCenter();
+      this.previousCamera = {
+        center: [c.lng, c.lat],
+        zoom: this.map.getZoom(),
+        pitch: this.map.getPitch(),
+        bearing: this.map.getBearing()
+      };
+      if (typeof this.map.flyTo === 'function') {
+        this.map.flyTo({
+          center: spec.anchor_lng_lat,
+          zoom: Math.max(19.2, this.map.getZoom()),
+          pitch: 0,
+          bearing: 0,
+          duration: 750,
+          essential: true
+        });
+      }
+    }
+
+    const panel = document.createElement('div');
+    panel.className = 'glass-panel building-builder-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Align Custom 3D Roof');
+
+    const title = spec.name || 'Custom 3D Roof';
+    panel.innerHTML = `
+      <div class="building-builder-header">
+        <div>
+          <div class="building-builder-title">Align 3D Roof</div>
+          <div class="building-builder-subtitle">${title.replace(/</g, '&lt;')} · ${spec.mesh_vertices.length} vertices</div>
+        </div>
+        <button type="button" class="btn btn-sm btn-square-icon bb-close" title="Cancel (Esc)">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
+
+      <div class="building-builder-stats">
+        <div class="bb-stat">
+          <span class="bb-stat-label">Scale</span>
+          <span class="bb-stat-value bb-cm-scale-val">100%</span>
+        </div>
+        <div class="bb-stat">
+          <span class="bb-stat-label">Rotation</span>
+          <span class="bb-stat-value bb-cm-rot-val">0°</span>
+        </div>
+        <div class="bb-stat">
+          <span class="bb-stat-label">Peak Height</span>
+          <span class="bb-stat-value bb-cm-peak-val">—</span>
+        </div>
+      </div>
+
+      <div class="building-builder-section">
+        <div class="bb-label-row">
+          <label class="bb-label">Position / Displace</label>
+          <button type="button" class="btn btn-xs bb-cm-view-toggle">3D View</button>
+        </div>
+        <div style="display:flex; gap:6px; margin-bottom:6px;">
+          <button type="button" class="btn btn-sm bb-cm-drag-btn" style="flex:1;">Drag on Map to Move</button>
+        </div>
+        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:4px;">
+          <button type="button" class="btn btn-xs bb-cm-nudge" data-de="0" data-dn="0.5" title="Nudge North 0.5 m (Shift: 0.1 m)">↑ N</button>
+          <button type="button" class="btn btn-xs bb-cm-nudge" data-de="0" data-dn="-0.5" title="Nudge South 0.5 m (Shift: 0.1 m)">↓ S</button>
+          <button type="button" class="btn btn-xs bb-cm-nudge" data-de="-0.5" data-dn="0" title="Nudge West 0.5 m (Shift: 0.1 m)">← W</button>
+          <button type="button" class="btn btn-xs bb-cm-nudge" data-de="0.5" data-dn="0" title="Nudge East 0.5 m (Shift: 0.1 m)">→ E</button>
+        </div>
+      </div>
+
+      <div class="building-builder-section">
+        <div class="bb-label-row">
+          <label class="bb-label" for="bb-cm-rot">Rotate</label>
+          <div style="display:flex; gap:4px; align-items:center;">
+            <button type="button" class="btn btn-xs bb-cm-rot-step" data-delta="-1">−1°</button>
+            <button type="button" class="btn btn-xs bb-cm-rot-step" data-delta="1">+1°</button>
+            <button type="button" class="btn btn-xs bb-cm-rot-step" data-delta="90">+90°</button>
+          </div>
+        </div>
+        <input id="bb-cm-rot" class="bb-slider bb-cm-rot-slider" type="range" min="0" max="359" step="1" value="${Math.round(spec.rotation_deg)}" />
+      </div>
+
+      <div class="building-builder-section">
+        <div class="bb-label-row">
+          <label class="bb-label" for="bb-cm-scale">Shrink / Grow</label>
+          <span class="bb-value-pill bb-cm-scale-pill">100%</span>
+        </div>
+        <input id="bb-cm-scale" class="bb-slider bb-cm-scale-slider" type="range" min="25" max="250" step="1" value="${Math.round(spec.scale * 100)}" />
+        <label style="display:flex; align-items:center; gap:6px; margin-top:6px; font-size:0.78rem; cursor:pointer;">
+          <input type="checkbox" class="bb-cm-scale-z" ${spec.scale_z ? 'checked' : ''} />
+          <span>Scale height with footprint (Uniform XYZ)</span>
+        </label>
+      </div>
+
+      <div class="building-builder-section">
+        <div class="bb-label-row">
+          <label class="bb-label" for="bb-cm-zoff">Height Offset</label>
+          <span class="bb-value-pill bb-cm-zoff-pill">0.0 m</span>
+        </div>
+        <input id="bb-cm-zoff" class="bb-slider bb-cm-zoff-slider" type="range" min="-5" max="10" step="0.1" value="${spec.eave_offset_m.toFixed(1)}" />
+      </div>
+
+      <div class="building-builder-actions">
+        <button type="button" class="btn btn-sm bb-cancel">Cancel</button>
+        <button type="button" class="btn btn-sm btn-accent bb-save">Save Alignment</button>
+      </div>
+    `;
+
+    const scaleValEl = panel.querySelector('.bb-cm-scale-val');
+    const rotValEl = panel.querySelector('.bb-cm-rot-val');
+    const peakValEl = panel.querySelector('.bb-cm-peak-val');
+    const scalePillEl = panel.querySelector('.bb-cm-scale-pill');
+    const zoffPillEl = panel.querySelector('.bb-cm-zoff-pill');
+    const rotSlider = panel.querySelector('.bb-cm-rot-slider');
+    const scaleSlider = panel.querySelector('.bb-cm-scale-slider');
+    const scaleZCheckbox = panel.querySelector('.bb-cm-scale-z');
+    const zoffSlider = panel.querySelector('.bb-cm-zoff-slider');
+    const dragBtn = panel.querySelector('.bb-cm-drag-btn');
+    const viewToggleBtn = panel.querySelector('.bb-cm-view-toggle');
+
+    const syncUI = () => {
+      const rotNorm = Math.round(((spec.rotation_deg % 360) + 360) % 360);
+      const scalePct = Math.round(spec.scale * 100);
+      rotSlider.value = String(rotNorm);
+      scaleSlider.value = String(Math.min(250, Math.max(25, scalePct)));
+      rotValEl.textContent = `${rotNorm}°`;
+      scaleValEl.textContent = `${scalePct}%`;
+      scalePillEl.textContent = `${scalePct}% (${spec.scale.toFixed(2)}×)`;
+      zoffPillEl.textContent = `${spec.eave_offset_m >= 0 ? '+' : ''}${spec.eave_offset_m.toFixed(1)} m`;
+
+      const verts = transformCustomRoofVertices(spec);
+      const peakH = verts.reduce((m, v) => Math.max(m, v[2]), 0);
+      peakValEl.textContent = `${peakH.toFixed(1)} m`;
+
+      const fp = computeCustomRoofFootprint(spec);
+      const previewPoly = fp?.polygon || polygon;
+      this.building3DLayer?.setPreviewBuilding?.({
+        id,
+        polygon: previewPoly,
+        building: { ...spec }
+      });
+    };
+
+    let isDragMode = false;
+    let isPointerDragging = false;
+    let dragStartLngLat = null;
+    let dragOrigAnchor = null;
+
+    const onMapDown = (e) => {
+      if (!isDragMode || !e?.lngLat) return;
+      e.preventDefault?.();
+      isPointerDragging = true;
+      dragStartLngLat = e.lngLat;
+      dragOrigAnchor = [...spec.anchor_lng_lat];
+      if (this.map?.getCanvas) this.map.getCanvas().style.cursor = 'grabbing';
+    };
+    const onMapMove = (e) => {
+      if (!isPointerDragging || !dragStartLngLat || !dragOrigAnchor || !e?.lngLat) return;
+      const dLon = e.lngLat.lng - dragStartLngLat.lng;
+      const dLat = e.lngLat.lat - dragStartLngLat.lat;
+      spec.anchor_lng_lat = [
+        Number((dragOrigAnchor[0] + dLon).toFixed(7)),
+        Number((dragOrigAnchor[1] + dLat).toFixed(7))
+      ];
+      syncUI();
+    };
+    const onMapUp = () => {
+      if (!isPointerDragging) return;
+      isPointerDragging = false;
+      dragStartLngLat = null;
+      dragOrigAnchor = null;
+      if (this.map?.getCanvas) this.map.getCanvas().style.cursor = isDragMode ? 'grab' : '';
+    };
+
+    const setDragMode = (enabled) => {
+      isDragMode = Boolean(enabled);
+      dragBtn.classList.toggle('btn-accent', isDragMode);
+      dragBtn.textContent = isDragMode ? 'Dragging Enabled (Click to Stop)' : 'Drag on Map to Move';
+      if (this.map) {
+        if (isDragMode) {
+          this.map.dragPan?.disable?.();
+          if (this.map.getCanvas) this.map.getCanvas().style.cursor = 'grab';
+          this.map.on?.('mousedown', onMapDown);
+          this.map.on?.('mousemove', onMapMove);
+          window.addEventListener('mouseup', onMapUp);
+        } else {
+          isPointerDragging = false;
+          this.map.dragPan?.enable?.();
+          if (this.map.getCanvas) this.map.getCanvas().style.cursor = '';
+          this.map.off?.('mousedown', onMapDown);
+          this.map.off?.('mousemove', onMapMove);
+          window.removeEventListener('mouseup', onMapUp);
+        }
+      }
+    };
+    this._cleanupDrag = () => setDragMode(false);
+
+    dragBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setDragMode(!isDragMode);
+    });
+
+    viewToggleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      isTopDown = !isTopDown;
+      viewToggleBtn.textContent = isTopDown ? '3D View' : 'Top-Down';
+      if (this.map?.flyTo) {
+        this.map.flyTo({
+          center: spec.anchor_lng_lat,
+          pitch: isTopDown ? 0 : 55,
+          duration: 500,
+          essential: true
+        });
+      }
+    });
+
+    panel.querySelectorAll('.bb-cm-nudge').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const factor = e.shiftKey ? 0.2 : 1.0;
+        const dE = Number(btn.dataset.de) * factor;
+        const dN = Number(btn.dataset.dn) * factor;
+        const mPerLon = metersPerDegLon(spec.anchor_lng_lat[1]);
+        spec.anchor_lng_lat = [
+          Number((spec.anchor_lng_lat[0] + dE / mPerLon).toFixed(7)),
+          Number((spec.anchor_lng_lat[1] + dN / METERS_PER_DEG_LAT).toFixed(7))
+        ];
+        syncUI();
+      });
+    });
+
+    rotSlider.addEventListener('input', () => {
+      spec.rotation_deg = Number(rotSlider.value) || 0;
+      syncUI();
+    });
+    panel.querySelectorAll('.bb-cm-rot-step').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        spec.rotation_deg = ((spec.rotation_deg + Number(btn.dataset.delta)) % 360 + 360) % 360;
+        syncUI();
+      });
+    });
+
+    scaleSlider.addEventListener('input', () => {
+      spec.scale = Number((Number(scaleSlider.value) / 100).toFixed(2));
+      syncUI();
+    });
+    scaleZCheckbox.addEventListener('change', () => {
+      spec.scale_z = Boolean(scaleZCheckbox.checked);
+      syncUI();
+    });
+    zoffSlider.addEventListener('input', () => {
+      spec.eave_offset_m = Number(zoffSlider.value) || 0;
+      syncUI();
+    });
+
+    const handleCancel = () => {
+      this.close(true);
+      onCancel?.();
+    };
+    const handleSave = () => {
+      const finalSpec = { ...spec };
+      this.close(true);
+      onSave?.(finalSpec);
+    };
+
+    panel.querySelector('.bb-close').addEventListener('click', handleCancel);
+    panel.querySelector('.bb-cancel').addEventListener('click', handleCancel);
+    panel.querySelector('.bb-save').addEventListener('click', handleSave);
+
+    this._onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (isDragMode) {
+          setDragMode(false);
+        } else {
+          handleCancel();
+        }
+      }
+    };
+    window.addEventListener('keydown', this._onKeyDown);
+
+    this.element = panel;
+    document.body.appendChild(panel);
+    syncUI();
   }
 }

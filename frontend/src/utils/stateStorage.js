@@ -211,6 +211,55 @@ const VALID_ROOF_TYPES = new Set(['flat', 'shed', 'gable', 'hip', 'gambrel', 'a_
 
 function validateBuildingSpec(spec) {
   if (!spec || typeof spec !== 'object') return null;
+  if (spec.mode === 'custom_mesh' && Array.isArray(spec.mesh_vertices) && spec.mesh_vertices.length >= 3) {
+    const mesh_vertices = spec.mesh_vertices
+      .filter((v) => Array.isArray(v) && v.length >= 3 && Number.isFinite(Number(v[0])) && Number.isFinite(Number(v[1])) && Number.isFinite(Number(v[2])))
+      .slice(0, 2000)
+      .map((v) => [Number(v[0]), Number(v[1]), Number(v[2])]);
+    if (mesh_vertices.length < 3) return null;
+    const mesh_faces = Array.isArray(spec.mesh_faces)
+      ? spec.mesh_faces
+          .filter((f) => Array.isArray(f) && f.length >= 3 && f.every((i) => Number.isInteger(Number(i)) && Number(i) >= 0 && Number(i) < mesh_vertices.length))
+          .slice(0, 4000)
+          .map((f) => [Number(f[0]), Number(f[1]), Number(f[2])])
+      : [];
+    const mesh_hull_indices = Array.isArray(spec.mesh_hull_indices)
+      ? spec.mesh_hull_indices
+          .map((i) => Number(i))
+          .filter((i) => Number.isInteger(i) && i >= 0 && i < mesh_vertices.length)
+          .slice(0, 500)
+      : [];
+    const anchor_lng_lat = Array.isArray(spec.anchor_lng_lat) && spec.anchor_lng_lat.length >= 2 &&
+      Number.isFinite(Number(spec.anchor_lng_lat[0])) && Number.isFinite(Number(spec.anchor_lng_lat[1]))
+      ? [Number(spec.anchor_lng_lat[0]), Number(spec.anchor_lng_lat[1])]
+      : null;
+    const rotation_deg = Number.isFinite(Number(spec.rotation_deg))
+      ? ((Number(spec.rotation_deg) % 360) + 360) % 360
+      : 0;
+    const scale = Number.isFinite(Number(spec.scale))
+      ? Math.min(10, Math.max(0.1, Number(spec.scale)))
+      : 1;
+    const scale_z = spec.scale_z !== false;
+    const eave_offset_m = Number.isFinite(Number(spec.eave_offset_m))
+      ? Math.min(30, Math.max(-20, Number(spec.eave_offset_m)))
+      : 0;
+    const eave_height_m = Number.isFinite(Number(spec.eave_height_m))
+      ? Math.min(35, Math.max(1, Number(spec.eave_height_m)))
+      : 6;
+    return {
+      mode: 'custom_mesh',
+      ...(typeof spec.name === 'string' && spec.name.trim() ? { name: spec.name.trim().slice(0, 120) } : {}),
+      mesh_vertices,
+      mesh_faces,
+      mesh_hull_indices,
+      ...(anchor_lng_lat ? { anchor_lng_lat } : {}),
+      rotation_deg,
+      scale,
+      scale_z,
+      eave_offset_m,
+      eave_height_m,
+    };
+  }
   const mode = spec.mode === 'from_canopy' ? 'from_canopy' : 'simulated';
   const storeys = Number.isFinite(Number(spec.storeys))
     ? Math.min(10, Math.max(0.5, Number(spec.storeys)))

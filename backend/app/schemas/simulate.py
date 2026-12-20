@@ -13,9 +13,10 @@ from ..services.elevation.geo_utils import calculate_bbox_area_meters, calculate
 
 
 class BuildingSpec(BaseModel):
-    """3D parametric specification for a building override."""
-    mode: Literal["from_canopy", "simulated"] = Field(
-        default="simulated", description="'from_canopy' uses LiDAR DSM height; 'simulated' rasterizes a parametric 3D roof"
+    """3D parametric or custom-mesh specification for a building override."""
+    mode: Literal["from_canopy", "simulated", "custom_mesh"] = Field(
+        default="simulated",
+        description="'from_canopy' uses LiDAR DSM height; 'simulated' rasterizes a parametric 3D roof; 'custom_mesh' rasterizes user/model-provided 3D roof vertices",
     )
     storeys: float = Field(default=2.0, ge=0.5, le=10.0, description="Number of storeys (e.g. 1, 1.5, 2, 2.5, 3)")
     eave_height_m: float = Field(default=6.0, ge=1.0, le=35.0, description="Wall/eave height above ground in meters")
@@ -31,6 +32,34 @@ class BuildingSpec(BaseModel):
     )
     use_denoised_roof: bool = Field(
         default=False, description="When mode='from_canopy', bake clean fitted LiDAR roof planes instead of raw DSM"
+    )
+    # Custom 3D roof mesh fields (used when mode == 'custom_mesh')
+    mesh_vertices: Optional[List[List[float]]] = Field(
+        default=None, max_length=2000, description="Local 3D roof vertices [[x_m, y_m, z_m], ...] in meters"
+    )
+    mesh_faces: Optional[List[List[int]]] = Field(
+        default=None, max_length=4000, description="Triangle vertex index triples [[i, j, k], ...]"
+    )
+    mesh_hull_indices: Optional[List[int]] = Field(
+        default=None, max_length=500, description="Ordered 2D outer hull vertex indices for footprint & walls"
+    )
+    anchor_lng_lat: Optional[List[float]] = Field(
+        default=None, min_length=2, max_length=2, description="WGS84 [lon, lat] placement anchor for custom_mesh"
+    )
+    rotation_deg: float = Field(
+        default=0.0, ge=-360.0, le=360.0, description="Clockwise rotation of custom_mesh in degrees"
+    )
+    scale: float = Field(
+        default=1.0, ge=0.1, le=10.0, description="Scale multiplier for custom_mesh footprint (and height if scale_z is True)"
+    )
+    scale_z: bool = Field(
+        default=True, description="True = uniform XYZ scaling; False = XY-footprint-only scaling preserving Z heights"
+    )
+    eave_offset_m: float = Field(
+        default=0.0, ge=-20.0, le=30.0, description="Optional vertical Z offset in meters for custom_mesh"
+    )
+    name: Optional[str] = Field(
+        default=None, max_length=120, description="Optional human-readable label for the building"
     )
 
     @field_validator("ridge_line")

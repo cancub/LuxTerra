@@ -32,6 +32,7 @@ from ..interfaces.solar_engine import SolarEngine
 from ..interfaces.occlusion_engine import OcclusionEngine
 from .elevation.geo_utils import transform_geometry, get_transformer
 from .serializer import encode_masks_batch, encode_mask_bitmask
+from .elevation.roof_mesh import rasterize_custom_roof_heights
 from .solar.phenology import (
     calculate_canopy_transmittance,
     SUMMER_DIFFUSE,
@@ -225,7 +226,24 @@ def _apply_shade_overrides(
             dtm_sub[mask] = np.maximum(dtm_sub[mask], dsm_sub[mask])
         elif ov.type == "building":
             spec = getattr(ov, "building", None)
-            if spec is not None and getattr(spec, "mode", "from_canopy") == "simulated":
+            b_mode = getattr(spec, "mode", "from_canopy") if spec is not None else "from_canopy"
+            if spec is not None and b_mode == "custom_mesh" and getattr(spec, "mesh_vertices", None):
+                xs_1d = b_min_x + (np.arange(c0, c1, dtype=np.float64) + 0.5) * dx
+                ys_1d = b_max_y - (np.arange(r0, r1, dtype=np.float64) + 0.5) * dy
+                xs_2d, ys_2d = np.meshgrid(xs_1d, ys_1d)
+                anchor_ll = getattr(spec, "anchor_lng_lat", None)
+                if anchor_ll and len(anchor_ll) >= 2:
+                    ax_m, ay_m = transformer.transform(float(anchor_ll[0]), float(anchor_ll[1]))
+                else:
+                    ax_m = 0.5 * (min_x + max_x)
+                    ay_m = 0.5 * (min_y + max_y)
+                roof_mask, roof_h = rasterize_custom_roof_heights(xs_2d, ys_2d, spec, ax_m, ay_m)
+                eff_mask = roof_mask if np.any(roof_mask) else mask
+                base_z = float(np.median(dtm_sub[eff_mask]))
+                target_z = base_z + roof_h
+                dtm_sub[eff_mask] = np.maximum(dtm_sub[eff_mask], target_z[eff_mask])
+                dsm_sub[eff_mask] = np.maximum(dsm_sub[eff_mask], dtm_sub[eff_mask])
+            elif spec is not None and b_mode == "simulated":
                 xs_1d = b_min_x + (np.arange(c0, c1, dtype=np.float64) + 0.5) * dx
                 ys_1d = b_max_y - (np.arange(r0, r1, dtype=np.float64) + 0.5) * dy
                 xs_2d, ys_2d = np.meshgrid(xs_1d, ys_1d)

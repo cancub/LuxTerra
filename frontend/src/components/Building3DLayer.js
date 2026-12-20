@@ -157,7 +157,7 @@ export class Building3DLayer {
         Array.isArray(ov.polygon) &&
         ov.polygon.length >= 3 &&
         ov.building &&
-        ov.building.mode === 'simulated'
+        (ov.building.mode === 'simulated' || ov.building.mode === 'custom_mesh')
     );
     this._rebuildGeometry();
   }

@@ -47,9 +47,65 @@ export function formatBuildingSummary(spec) {
   if (!spec || spec.mode === 'from_canopy') {
     return spec?.use_denoised_roof ? 'From LiDAR Canopy (Denoised)' : 'From LiDAR Canopy';
   }
+  if (spec.mode === 'custom_mesh') {
+    const label = spec.name || 'Custom 3D Roof';
+    const scalePct = Math.round((Number(spec.scale) || 1) * 100);
+    const rotDeg = Math.round(((Number(spec.rotation_deg) || 0) % 360 + 360) % 360);
+    return `${label} · ${scalePct}% · ${rotDeg}°`;
+  }
   const roofLabel = ROOF_TYPE_PRESETS.find((r) => r.id === spec.roof_type)?.label || 'Gable';
   const storeysStr = `${spec.storeys ?? 2}-storey`;
   return `${storeysStr} ${roofLabel}`;
+}
+
+export function transformCustomRoofVertices(spec) {
+  const verts = Array.isArray(spec?.mesh_vertices) ? spec.mesh_vertices : [];
+  if (verts.length < 3) return [];
+  const scaleXY = Math.max(0.1, Math.min(10.0, Number(spec.scale) || 1.0));
+  const scaleZ = spec.scale_z === false ? 1.0 : scaleXY;
+  const rad = ((Number(spec.rotation_deg) || 0) * Math.PI) / 180;
+  const cosA = Math.cos(rad);
+  const sinA = Math.sin(rad);
+  const zOff = Number(spec.eave_offset_m) || 0;
+
+  return verts.map((v) => {
+    const x = (Number(v[0]) || 0) * scaleXY;
+    const y = (Number(v[1]) || 0) * scaleXY;
+    const rx = x * cosA + y * sinA;
+    const ry = -x * sinA + y * cosA;
+    const rz = Math.max(0, (Number(v[2]) || 0) * scaleZ + zOff);
+    return [rx, ry, rz];
+  });
+}
+
+export function computeCustomRoofFootprint(spec) {
+  const anchor = Array.isArray(spec?.anchor_lng_lat) && spec.anchor_lng_lat.length >= 2
+    ? [Number(spec.anchor_lng_lat[0]), Number(spec.anchor_lng_lat[1])]
+    : null;
+  if (!anchor) return null;
+  const transformed = transformCustomRoofVertices(spec);
+  if (transformed.length < 3) return null;
+
+  const hullIdx = Array.isArray(spec.mesh_hull_indices) && spec.mesh_hull_indices.length >= 3
+    ? spec.mesh_hull_indices
+    : transformed.map((_, i) => i);
+  const mPerLon = metersPerDegLon(anchor[1]);
+
+  const ring = [];
+  for (const idx of hullIdx) {
+    const pt = transformed[idx];
+    if (!pt) continue;
+    ring.push([
+      Number((anchor[0] + pt[0] / mPerLon).toFixed(7)),
+      Number((anchor[1] + pt[1] / METERS_PER_DEG_LAT).toFixed(7))
+    ]);
+  }
+  if (ring.length < 3) return null;
+  if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) {
+    ring.push([ring[0][0], ring[0][1]]);
+  }
+  const dims = computePolygonDimensions(ring);
+  return { polygon: ring, bbox: dims.bbox };
 }
 
 /**
@@ -372,6 +428,62 @@ function computeTriNormal(p0, p1, p2) {
  * coordinates [xEast, yNorth, zUp] relative to the footprint centroid.
  */
 export function buildBuilding3DMesh(polygon, spec, options = {}) {
+  if (spec?.mode === 'custom_mesh' && Array.isArray(spec.mesh_vertices) && spec.mesh_vertices.length >= 3) {
+    const isPreview = Boolean(options.isPreview);
+    const transformed = transformCustomRoofVertices(spec);
+    const metricFallback = polygonToLocalMetric(polygon);
+    const center = Array.isArray(spec.anchor_lng_lat) && spec.anchor_lng_lat.length >= 2
+      ? [Number(spec.anchor_lng_lat[0]), Number(spec.anchor_lng_lat[1])]
+      : (metricFallback?.center || [0, 0]);
+    const mPerLon = metersPerDegLon(center[1]);
+
+    const wallBaseColor = isPreview ? [0.95, 0.91, 0.84, 0.96] : [0.89, 0.91, 0.94, 0.96];
+    const roofBaseColor = isPreview ? [0.86, 0.36, 0.14, 0.98] : [0.36, 0.42, 0.50, 0.98];
+    const edgeColor = isPreview ? [0.98, 0.78, 0.32, 0.95] : [0.18, 0.22, 0.28, 0.85];
+
+    const triangles = [];
+    const edges = [];
+
+    const faces = Array.isArray(spec.mesh_faces) ? spec.mesh_faces : [];
+    for (const tri of faces) {
+      if (!Array.isArray(tri) || tri.length < 3) continue;
+      const p0 = transformed[tri[0]];
+      const p1 = transformed[tri[1]];
+      const p2 = transformed[tri[2]];
+      if (!p0 || !p1 || !p2) continue;
+      let [nx, ny, nz] = computeTriNormal(p0, p1, p2);
+      if (nz < 0) {
+        nx = -nx;
+        ny = -ny;
+        nz = -nz;
+      }
+      triangles.push({ p0, p1, p2, color: shadeColor(roofBaseColor, nx, ny, nz) });
+      edges.push({ p0: [p0[0], p0[1], p0[2] + 0.03], p1: [p1[0], p1[1], p1[2] + 0.03], color: edgeColor });
+      edges.push({ p0: [p1[0], p1[1], p1[2] + 0.03], p1: [p2[0], p2[1], p2[2] + 0.03], color: edgeColor });
+      edges.push({ p0: [p2[0], p2[1], p2[2] + 0.03], p1: [p0[0], p0[1], p0[2] + 0.03], color: edgeColor });
+    }
+
+    // Extrude vertical exterior walls down from the 2D outer hull to z = 0
+    const hullIdx = Array.isArray(spec.mesh_hull_indices) && spec.mesh_hull_indices.length >= 3
+      ? spec.mesh_hull_indices
+      : [];
+    for (let i = 0; i < hullIdx.length; i++) {
+      const a = transformed[hullIdx[i]];
+      const b = transformed[hullIdx[(i + 1) % hullIdx.length]];
+      if (!a || !b) continue;
+      const g0 = [a[0], a[1], 0];
+      const g1 = [b[0], b[1], 0];
+      const edx = b[0] - a[0];
+      const edy = b[1] - a[1];
+      const wCol = shadeColor(wallBaseColor, edy, -edx, 0);
+      triangles.push({ p0: g0, p1: g1, p2: b, color: wCol });
+      triangles.push({ p0: g0, p1: b, p2: a, color: wCol });
+      edges.push({ p0: g0, p1: a, color: edgeColor });
+    }
+
+    return { center, mPerLon, triangles, edges };
+  }
+
   const metric = polygonToLocalMetric(polygon);
   if (!metric) return null;
 
