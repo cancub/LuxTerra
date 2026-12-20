@@ -2961,12 +2961,16 @@ export class BoxDrawer {
   }
 
   setSelection({ bbox, polygon, polygons = null, contextBbox = null, contextPolygon = null, shapeType = null }) {
+    const hasCtx = (contextPolygon && Array.isArray(contextPolygon) && contextPolygon.length >= 3) ||
+      (contextBbox && Array.isArray(contextBbox) && contextBbox.length === 4);
     if (polygons && Array.isArray(polygons) && polygons.some((p) => Array.isArray(p) && p.length >= 3)) {
       this.setPolygons(polygons, false);
     } else if (polygon && Array.isArray(polygon) && polygon.length >= 3) {
       this.setPolygon(polygon, shapeType, false);
     } else if (bbox && Array.isArray(bbox) && bbox.length === 4) {
       this.setBox(bbox, false);
+    } else if (hasCtx) {
+      this.clearBox();
     } else {
       this.clearSelection();
       return;

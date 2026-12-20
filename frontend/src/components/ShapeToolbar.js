@@ -1765,7 +1765,9 @@ export class ShapeToolbar {
 
   getCurrentShapeSnapshot() {
     const selection = this.boxDrawer.getSelection();
-    if (!selection || (!selection.polygon && !selection.bbox && (!selection.polygons || selection.polygons.length === 0))) return null;
+    const hasPanel = Boolean(selection?.polygon || selection?.bbox || (selection?.polygons && selection.polygons.length > 0));
+    const hasContext = Boolean(selection?.contextPolygon || selection?.contextBbox);
+    if (!selection || (!hasPanel && !hasContext)) return null;
     return {
       bbox: normalizeBbox(selection.bbox),
       polygon: normalizePolygon(selection.polygon),
@@ -1838,6 +1840,16 @@ export class ShapeToolbar {
         this.newProfileWizard?.refresh?.();
       }
     } else {
+      if (!this.isApplyingHistory && this.shapeHistory.entries.length > 0) {
+        const currentShape = this.getCurrentShapeSnapshot() || {
+          bbox: null,
+          polygon: null,
+          polygons: null,
+          contextBbox: null,
+          contextPolygon: null,
+        };
+        this.shapeHistory.push(currentShape);
+      }
       if (this.btnMoveShadowBorder) {
         this.btnMoveShadowBorder.disabled = !state.hasContext;
       }
