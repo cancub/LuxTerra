@@ -11,6 +11,7 @@ import {
   openPolygonRing,
   computePolygonDimensions
 } from './geometry.js';
+import { unionPolygonRings } from './polygonMerge.js';
 
 export const FEET_PER_METER = 3.28084;
 
@@ -823,100 +824,71 @@ export function extractBuildingRoofFaces(overrides) {
       const mPerLon = mesh.mPerLon;
 
       groups.forEach((g, faceIndex) => {
-        // Cancel internal shared edges to extract the exact outer boundary loop(s) of this roof face
-        const keyOf = (p) => `${Math.round(p[0] * 200)}:${Math.round(p[1] * 200)}`;
-        const ptByKey = new Map();
-        const directed = new Map(); // "u->v" => { u, v }
-
-        for (const tri of g.tris) {
-          let a = tri.p0;
-          let b = tri.p1;
-          let c = tri.p2;
-          const area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-          if (area2 < 0) {
-            const tmp = b;
-            b = c;
-            c = tmp;
-          }
-          const verts = [a, b, c];
-          const keys = verts.map((p) => {
-            const k = keyOf(p);
-            if (!ptByKey.has(k)) ptByKey.set(k, [p[0], p[1]]);
-            return k;
-          });
-          for (let i = 0; i < 3; i++) {
-            const u = keys[i];
-            const v = keys[(i + 1) % 3];
-            if (u === v) continue;
-            const revKey = `${v}->${u}`;
-            if (directed.has(revKey)) {
-              directed.delete(revKey);
-            } else {
-              directed.set(`${u}->${v}`, { u, v });
-            }
-          }
-        }
-
-        // Chain remaining boundary edges into closed loops
-        const nextMap = new Map();
-        for (const { u, v } of directed.values()) {
-          if (!nextMap.has(u)) nextMap.set(u, []);
-          nextMap.get(u).push(v);
-        }
-
-        const usedEdges = new Set();
-        let bestLoop = null;
-        let bestArea = 0;
-
-        for (const { u, v } of directed.values()) {
-          const startEdge = `${u}->${v}`;
-          if (usedEdges.has(startEdge)) continue;
-          const loopKeys = [u];
-          let currU = u;
-          let currV = v;
-          let guard = 0;
-          while (guard++ < 500) {
-            usedEdges.add(`${currU}->${currV}`);
-            if (currV === u) break;
-            loopKeys.push(currV);
-            const candidates = nextMap.get(currV) || [];
-            const nextV = candidates.find((cand) => !usedEdges.has(`${currV}->${cand}`));
-            if (!nextV) break;
-            currU = currV;
-            currV = nextV;
-          }
-          if (loopKeys.length >= 3) {
-            const pts = loopKeys.map((k) => ptByKey.get(k));
-            let sArea = 0;
-            for (let i = 0; i < pts.length; i++) {
-              const p1 = pts[i];
-              const p2 = pts[(i + 1) % pts.length];
-              sArea += p1[0] * p2[1] - p2[0] * p1[1];
-            }
-            const absA = Math.abs(sArea) * 0.5;
-            if (absA > bestArea) {
-              bestArea = absA;
-              bestLoop = pts;
-            }
-          }
-        }
-
-        if (!bestLoop || bestLoop.length < 3 || bestArea < 0.5) return;
-
-        const ring = bestLoop.map(([x, y]) => [
-          Number((cLon + x / mPerLon).toFixed(7)),
-          Number((cLat + y / METERS_PER_DEG_LAT).toFixed(7))
-        ]);
-        ring.push([ring[0][0], ring[0][1]]);
-
         const [nx, ny, nz] = g.normal;
+        // Convert each roof triangle in this coplanar face to a closed 2D WGS84 ring
+        // and compute their exact 2D geometric union so concave/fan-triangulated roofs
+        // never drop a triangular chunk.
+        const triRingsWgs84 = [];
+        for (const tri of g.tris) {
+          const area2 =
+            (tri.p1[0] - tri.p0[0]) * (tri.p2[1] - tri.p0[1]) -
+            (tri.p1[1] - tri.p0[1]) * (tri.p2[0] - tri.p0[0]);
+          if (Math.abs(area2) < 1e-4) continue;
+          const pts3 = area2 >= 0 ? [tri.p0, tri.p1, tri.p2] : [tri.p0, tri.p2, tri.p1];
+          const r = pts3.map((p) => [
+            Number((cLon + p[0] / mPerLon).toFixed(7)),
+            Number((cLat + p[1] / METERS_PER_DEG_LAT).toFixed(7))
+          ]);
+          r.push([r[0][0], r[0][1]]);
+          triRingsWgs84.push(r);
+        }
+        if (triRingsWgs84.length === 0) return;
+
+        const ring = triRingsWgs84.length === 1
+          ? triRingsWgs84[0]
+          : unionPolygonRings(triRingsWgs84);
+        if (!ring || ring.length < 4) return;
+
+        const dims = computePolygonDimensions(ring);
+        const areaM2 = dims.areaM2 || 0;
+        if (areaM2 < 0.5) return;
+
+        // Build exact 3D perimeter edges & clean 3D fill triangles lying on the roof plane
+        const openRing = openPolygonRing(ring);
+        const perimeterLocal3D = openRing.map(([lon, lat]) => {
+          const x = (lon - cLon) * mPerLon;
+          const y = (lat - cLat) * METERS_PER_DEG_LAT;
+          const z = Math.max(0, (g.d - nx * x - ny * y) / nz);
+          return [x, y, z];
+        });
+        const perimeterEdges3D = [];
+        for (let i = 0; i < perimeterLocal3D.length; i++) {
+          perimeterEdges3D.push({
+            p0: perimeterLocal3D[i],
+            p1: perimeterLocal3D[(i + 1) % perimeterLocal3D.length]
+          });
+        }
+
+        // Triangulate the clean outer boundary in 2D and lift to the roof plane for crisp 3D highlight fill
+        const local2D = perimeterLocal3D.map(([x, y]) => [x, y]);
+        let signedA = 0;
+        for (let i = 0; i < local2D.length; i++) {
+          const j = (i + 1) % local2D.length;
+          signedA += local2D[i][0] * local2D[j][1] - local2D[j][0] * local2D[i][1];
+        }
+        if (signedA < 0) local2D.reverse();
+        const fillTris2D = triangulatePolygon2D(local2D);
+        const lift3D = ([x, y]) => [x, y, Math.max(0, (g.d - nx * x - ny * y) / nz)];
+        const tris3D = fillTris2D.length > 0
+          ? fillTris2D.map(([a, b, c]) => ({ p0: lift3D(a), p1: lift3D(b), p2: lift3D(c) }))
+          : g.tris.map((t) => ({ p0: t.p0, p1: t.p1, p2: t.p2 }));
+
         const tiltDeg = (Math.acos(Math.max(-1, Math.min(1, nz))) * 180) / Math.PI;
         const azimuthDeg = ((Math.atan2(nx, ny) * 180) / Math.PI + 360) % 360;
         const faceLabel =
           tiltDeg < 2.0
             ? 'Flat Roof'
             : `Roof Face · ${Math.round(tiltDeg)}° ${compassDirectionFromAzimuth(azimuthDeg)}`;
-        const dims = computePolygonDimensions(ring);
 
         faces.push({
           kind: '3d_roof_face',
@@ -924,10 +896,14 @@ export function extractBuildingRoofFaces(overrides) {
           faceIndex,
           polygon: ring,
           bbox: dims.bbox,
-          areaM2: bestArea,
+          areaM2,
           tiltDeg: Number(tiltDeg.toFixed(1)),
           azimuthDeg: Number(azimuthDeg.toFixed(1)),
           normal: [nx, ny, nz],
+          center: [cLon, cLat],
+          mPerLon,
+          tris3D,
+          perimeterEdges3D,
           label: faceLabel
         });
       });

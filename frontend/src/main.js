@@ -1581,6 +1581,10 @@ if (appContainer) {
     }
   });
 
+  boxDrawer.onHighlightRoofFace = (face) => {
+    building3DLayer?.setHighlightedRoofFace?.(face);
+  };
+
   boxDrawer.onDeploymentModeDetected = (mode, face) => {
     if (!pvConfigPanel) return;
     const prev = pvConfigPanel.deploymentMode;

@@ -98,6 +98,7 @@ export class Building3DLayer {
     this.buildings = [];
     this.previewBuilding = null;
     this.hiddenBuildingIds = new Set();
+    this.highlightedRoofFace = null;
 
     this._overlayCanvas = null;
     this._overlayBounds = null; // [minLon, minLat, maxLon, maxLat]
@@ -244,6 +245,16 @@ export class Building3DLayer {
     this._rebuildGeometry();
   }
 
+  /**
+   * Highlights a selected/hovered 3D roof face directly at its actual 3D roof elevation.
+   */
+  setHighlightedRoofFace(face) {
+    const next = face && face.kind === '3d_roof_face' && Array.isArray(face.tris3D) ? face : null;
+    if (next === this.highlightedRoofFace) return;
+    this.highlightedRoofFace = next;
+    this._rebuildGeometry();
+  }
+
   setVisible(visible) {
     this.visible = Boolean(visible);
     if (this.map) this.map.triggerRepaint();
@@ -359,6 +370,37 @@ export class Building3DLayer {
         const w1 = toWorld(edge.p1);
         pushVert(lineArr, w0.merc, edge.color, w0.dLon, w0.dLat, 0.0);
         pushVert(lineArr, w1.merc, edge.color, w1.dLon, w1.dLat, 0.0);
+      }
+    }
+
+    // Emit 3D roof face highlight directly onto the roof plane (elevated +0.05m / +0.08m)
+    if (this.highlightedRoofFace && Array.isArray(this.highlightedRoofFace.center)) {
+      const [hLon, hLat] = this.highlightedRoofFace.center;
+      const hMPerLon = this.highlightedRoofFace.mPerLon || 1;
+      const toHighlightWorld = (pt, zLift) => {
+        const lon = hLon + pt[0] / hMPerLon;
+        const lat = hLat + pt[1] / METERS_PER_DEG_LAT;
+        return {
+          merc: MercatorCoordinate.fromLngLat([lon, lat], (pt[2] || 0) + zLift),
+          dLon: lon - this.anchorLonLat[0],
+          dLat: lat - this.anchorLonLat[1]
+        };
+      };
+      const fillCol = [0.98, 0.76, 0.16, 0.34];
+      const strokeCol = [1.0, 0.94, 0.48, 0.98];
+      for (const tri of this.highlightedRoofFace.tris3D || []) {
+        const w0 = toHighlightWorld(tri.p0, 0.05);
+        const w1 = toHighlightWorld(tri.p1, 0.05);
+        const w2 = toHighlightWorld(tri.p2, 0.05);
+        pushVert(faceArr, w0.merc, fillCol, w0.dLon, w0.dLat, 0.0);
+        pushVert(faceArr, w1.merc, fillCol, w1.dLon, w1.dLat, 0.0);
+        pushVert(faceArr, w2.merc, fillCol, w2.dLon, w2.dLat, 0.0);
+      }
+      for (const edge of this.highlightedRoofFace.perimeterEdges3D || []) {
+        const w0 = toHighlightWorld(edge.p0, 0.08);
+        const w1 = toHighlightWorld(edge.p1, 0.08);
+        pushVert(lineArr, w0.merc, strokeCol, w0.dLon, w0.dLat, 0.0);
+        pushVert(lineArr, w1.merc, strokeCol, w1.dLon, w1.dLat, 0.0);
       }
     }
 

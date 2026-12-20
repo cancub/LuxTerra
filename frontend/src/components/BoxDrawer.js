@@ -71,6 +71,7 @@ export class BoxDrawer {
     this.previewOverridePolygon = null;
     this.onPanelPolygonCommitted = null;
     this.onDeploymentModeDetected = null;
+    this.onHighlightRoofFace = null;
     this.activeRoofFaceConstraint = null;
     this.hoveredRoofFace = null;
     this._cachedRoofFaces = null;
@@ -1123,11 +1124,11 @@ export class BoxDrawer {
     const src = typeof this.map.getSource === 'function' ? this.map.getSource('draw-overlap-highlight-source') : null;
     if (!src) return;
     let rings = this.overlapHighlightPolygons || [];
+    const activeFace = this.activeRoofFaceConstraint || this.hoveredRoofFace || null;
+    this.onHighlightRoofFace?.(activeFace?.kind === '3d_roof_face' ? activeFace : null);
     if (rings.length === 0) {
-      if (this.activeRoofFaceConstraint?.polygon) {
-        rings = [this.activeRoofFaceConstraint.polygon];
-      } else if (this.hoveredRoofFace?.polygon) {
-        rings = [this.hoveredRoofFace.polygon];
+      if (activeFace && activeFace.kind !== '3d_roof_face' && activeFace.polygon) {
+        rings = [activeFace.polygon];
       } else if (this.hoveredPanelIndex !== null) {
         const panelPolys = this._getActivePolygonsList();
         const target = panelPolys[this.hoveredPanelIndex];
