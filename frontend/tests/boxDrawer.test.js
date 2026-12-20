@@ -955,6 +955,13 @@ test('BoxDrawer: Shift+Click deletes panel vertex (disabling boxZoom) and toggle
   assert.ok(Math.abs(drawer.currentPolygon[0][1] - 45.5025) < 1e-6);
   assert.equal(drawer.currentContextPolygon[0][0], ctxPoly[0][0]);
   assert.equal(drawer.currentContextPolygon[0][1], ctxPoly[0][1]);
+
+  // Deleting the last panel area clears panels but preserves the shadow border (contextPolygon)
+  drawer.removePolygonAt(0);
+  assert.equal(drawer.currentPolygon, null);
+  assert.equal(drawer.currentPolygons.length, 0);
+  assert.ok(Array.isArray(drawer.currentContextPolygon));
+  assert.equal(drawer.currentContextPolygon[0][0], ctxPoly[0][0]);
 });
 
 

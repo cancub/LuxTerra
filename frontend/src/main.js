@@ -1503,6 +1503,9 @@ if (appContainer) {
       currentBbox = selection.bbox || null;
       currentPolygon = selection.polygon || null;
       currentPolygons = selection.polygons || (selection.polygon ? [selection.polygon] : null);
+      if (!currentPolygons || currentPolygons.length === 0) {
+        solarPanel3DLayer.clear();
+      }
       currentContextBbox = selection.contextBbox || null;
       currentContextPolygon = selection.contextPolygon || null;
       void costEstimatorPanel?.syncRoadEdgesForContextPolygon?.(currentContextPolygon);

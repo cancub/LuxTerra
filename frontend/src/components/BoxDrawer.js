@@ -2935,7 +2935,14 @@ export class BoxDrawer {
     if (index < 0 || index >= list.length) return;
     const nextList = list.filter((_, i) => i !== index);
     if (nextList.length === 0) {
-      this.clearSelection();
+      if (this.isMoveMode && !this.moveContextOnly) {
+        this.stopMoveMode();
+      }
+      this.clearBox();
+      this.notifyState();
+      if (notify) {
+        this.notifySelection();
+      }
       return;
     }
     this.currentPolygons = nextList;
@@ -3133,8 +3140,8 @@ export class BoxDrawer {
     if (this.isMoveMode || this.isMovingShape) {
       this.stopMoveMode();
     }
-    this.clearContext(false);
     this.clearBox();
+    this.clearContext(false);
     this.notifyState();
     this.onSelectionComplete({
       bbox: null,

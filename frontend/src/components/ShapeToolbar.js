@@ -1839,18 +1839,18 @@ export class ShapeToolbar {
       }
     } else {
       if (this.btnMoveShadowBorder) {
-        this.btnMoveShadowBorder.disabled = true;
+        this.btnMoveShadowBorder.disabled = !state.hasContext;
       }
       if (this.btnMovePanelArea) {
         this.btnMovePanelArea.disabled = true;
       }
       if (this.replaceShadowBorderLabel) {
-        this.replaceShadowBorderLabel.textContent = 'Draw Border';
+        this.replaceShadowBorderLabel.textContent = state.hasContext ? 'Replace Border' : 'Draw Border';
       }
       this.hideSaveNamePopover();
       if (this.cardMode === 'wizard') {
         // Stay in wizard mode while user is progressing through steps
-      } else if (state.isDrawingActive || this.isBlankEditSession) {
+      } else if (state.isDrawingActive || this.isBlankEditSession || state.hasContext) {
         this.setCardMode('edit');
       } else if (this.cardMode === 'edit') {
         this.setCardMode(null);
