@@ -61,37 +61,84 @@ export class Building3DLayer {
     this.previewBuilding = null;
   }
 
-  onAdd(map, gl) {
-    this.map = map;
-    this.gl = gl;
-
+  _initGLResources(gl) {
     const vs = gl.createShader(gl.VERTEX_SHADER);
     gl.shaderSource(vs, VERTEX_SHADER_SRC);
     gl.compileShader(vs);
+    if (typeof gl.getShaderParameter === 'function' && !gl.getShaderParameter(vs, gl.COMPILE_STATUS)) {
+      console.error('Building3DLayer vertex shader compile error:', gl.getShaderInfoLog?.(vs));
+      gl.deleteShader(vs);
+      this.program = null;
+      return;
+    }
 
     const fs = gl.createShader(gl.FRAGMENT_SHADER);
     gl.shaderSource(fs, FRAGMENT_SHADER_SRC);
     gl.compileShader(fs);
+    if (typeof gl.getShaderParameter === 'function' && !gl.getShaderParameter(fs, gl.COMPILE_STATUS)) {
+      console.error('Building3DLayer fragment shader compile error:', gl.getShaderInfoLog?.(fs));
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      this.program = null;
+      return;
+    }
 
-    this.program = gl.createProgram();
-    gl.attachShader(this.program, vs);
-    gl.attachShader(this.program, fs);
-    gl.linkProgram(this.program);
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
 
     gl.deleteShader(vs);
     gl.deleteShader(fs);
 
+    if (typeof gl.getProgramParameter === 'function' && !gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      console.error('Building3DLayer program link error:', gl.getProgramInfoLog?.(program));
+      gl.deleteProgram(program);
+      this.program = null;
+      return;
+    }
+
+    this.program = program;
     this.aPosLocation = gl.getAttribLocation(this.program, 'a_pos');
     this.aColorLocation = gl.getAttribLocation(this.program, 'a_color');
     this.uMatrixLocation = gl.getUniformLocation(this.program, 'u_matrix');
 
     this.faceBuffer = gl.createBuffer();
     this.lineBuffer = gl.createBuffer();
-
     this._rebuildGeometry();
   }
 
+  onAdd(map, gl) {
+    this.map = map;
+    this.gl = gl;
+    this._initGLResources(gl);
+
+    const canvas = typeof map?.getCanvas === 'function' ? map.getCanvas() : null;
+    if (canvas && typeof canvas.addEventListener === 'function') {
+      this._onContextLost = () => {
+        this.program = null;
+        this.faceBuffer = null;
+        this.lineBuffer = null;
+      };
+      this._onContextRestored = () => {
+        if (this.gl) {
+          this._initGLResources(this.gl);
+          this.map?.triggerRepaint?.();
+        }
+      };
+      canvas.addEventListener('webglcontextlost', this._onContextLost);
+      canvas.addEventListener('webglcontextrestored', this._onContextRestored);
+    }
+  }
+
   onRemove(map, gl) {
+    const canvas = typeof map?.getCanvas === 'function' ? map.getCanvas() : null;
+    if (canvas && typeof canvas.removeEventListener === 'function') {
+      if (this._onContextLost) canvas.removeEventListener('webglcontextlost', this._onContextLost);
+      if (this._onContextRestored) canvas.removeEventListener('webglcontextrestored', this._onContextRestored);
+    }
+    this._onContextLost = null;
+    this._onContextRestored = null;
     if (this.faceBuffer) gl.deleteBuffer(this.faceBuffer);
     if (this.lineBuffer) gl.deleteBuffer(this.lineBuffer);
     if (this.program) gl.deleteProgram(this.program);

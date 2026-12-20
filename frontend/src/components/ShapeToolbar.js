@@ -464,7 +464,7 @@ export class ShapeToolbar {
     } catch (e) {
       const isQuota = e && (e.name === 'QuotaExceededError' || e.code === 22 || e.code === 1014);
       if (isQuota && Array.isArray(views)) {
-        // Evict base64 preview thumbnails from oldest entries first until storage fits
+        // Pass 1: Evict top-level base64 preview thumbnails from oldest entries first
         let stripped = 0;
         for (let i = views.length - 1; i >= 0; i--) {
           if (views[i] && views[i].thumbnail) {
@@ -482,8 +482,33 @@ export class ShapeToolbar {
             } catch (_) {}
           }
         }
-        if (stripped > 0 && typeof this.showToast === 'function') {
-          logTelemetryEvent('ERROR', 'localStorage quota exceeded; shape could not be persisted');
+        // Pass 2: Evict nested shadeOverrides[].thumbnail entries
+        for (let i = views.length - 1; i >= 0; i--) {
+          const ovs = views[i]?.shadeOverrides;
+          if (!Array.isArray(ovs)) continue;
+          let removedInView = false;
+          for (let j = 0; j < ovs.length; j++) {
+            if (ovs[j] && ovs[j].thumbnail) {
+              delete ovs[j].thumbnail;
+              stripped++;
+              removedInView = true;
+            }
+          }
+          if (removedInView) {
+            try {
+              localStorage.setItem(STORAGE_KEY, JSON.stringify(views));
+              logTelemetryEvent('WARN', 'localStorage quota exceeded; evicted override thumbnails', {
+                evicted_count: stripped,
+              });
+              if (typeof this.showToast === 'function') {
+                this.showToast('Storage full: cleared older preview thumbnails to save shape.', 'warning');
+              }
+              return;
+            } catch (_) {}
+          }
+        }
+        logTelemetryEvent('ERROR', 'localStorage quota exceeded; shape could not be persisted');
+        if (typeof this.showToast === 'function') {
           this.showToast('Browser storage quota exceeded; shape could not be persisted.', 'error');
         }
       }

@@ -121,9 +121,13 @@ export class ShadowCanvasLayer {
       }
 
       this.isLayerAttached = true;
+      this._pendingAttach = false;
     } catch (err) {
       // Initial style may not be parsed yet; retry once style is ready
+      if (this._pendingAttach) return;
+      this._pendingAttach = true;
       this.map.once('styledata', () => {
+        this._pendingAttach = false;
         const latestCoords = this.currentBounds
           ? [
               [this.currentBounds[0], this.currentBounds[3]],

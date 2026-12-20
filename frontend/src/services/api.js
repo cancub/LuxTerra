@@ -256,16 +256,27 @@ export async function analyzeRoof(polygon, options = {}) {
   return postJsonWithTimeout('/api/elevation/analyze-roof', payload, options.signal || null, 15000, 'Roof analysis failed');
 }
 
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 10000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    return res;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Merge local device profiles/state into the backend session linked to the user's email.
  */
 export async function mergeEmailSession(payload) {
-  const res = await fetch('/api/profiles/merge', {
+  const res = await fetchJsonWithTimeout('/api/profiles/merge', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload || {}),
-  });
+  }, 15000);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
@@ -275,7 +286,7 @@ export async function mergeEmailSession(payload) {
  */
 export async function upsertEmailProfile(profile) {
   if (!profile?.id) return null;
-  const res = await fetch(`/api/profiles/${encodeURIComponent(profile.id)}`, {
+  const res = await fetchJsonWithTimeout(`/api/profiles/${encodeURIComponent(profile.id)}`, {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -290,7 +301,7 @@ export async function upsertEmailProfile(profile) {
  */
 export async function deleteEmailProfile(profileId) {
   if (!profileId) return null;
-  const res = await fetch(`/api/profiles/${encodeURIComponent(profileId)}`, {
+  const res = await fetchJsonWithTimeout(`/api/profiles/${encodeURIComponent(profileId)}`, {
     method: 'DELETE',
     credentials: 'same-origin',
   });
@@ -302,7 +313,7 @@ export async function deleteEmailProfile(profileId) {
  * Persist active profile ID and/or app state in the user's email-linked backend session.
  */
 export async function updateEmailSessionState(payload) {
-  const res = await fetch('/api/profiles/state', {
+  const res = await fetchJsonWithTimeout('/api/profiles/state', {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },

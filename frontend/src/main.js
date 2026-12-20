@@ -25,7 +25,6 @@ import { SolarPanel3DLayer } from './components/SolarPanel3DLayer.js';
 import { Building3DLayer } from './components/Building3DLayer.js';
 import { rasterizePanelShadowMask, base64ToBytes, decodeBitmask } from './utils/maskDecoder.js';
 import { computePolygonDimensions, normalizeBboxCoords as normalizeBboxKey, normalizePolygonCoords as normalizePolygonKey } from './utils/geometry.js';
-import { buildProfileReportHtml } from './utils/profileReport.js';
 import { runSimulation } from './services/api.js';
 import { initTelemetry, recordClientAction, recordFrameRenderMs, recordSimCacheLookup } from './utils/telemetry.js';
 import {
@@ -1972,6 +1971,7 @@ if (appContainer) {
       const dcKw = Number(layout.installed_dc_kw || costEstimatorPanel.context.installedDcKw) || 0;
       const acKw = Number(layout.ac_capacity_kw || costEstimatorPanel.context.acCapacityKw) || 0;
 
+      const { buildProfileReportHtml } = await import('./utils/profileReport.js');
       const html = buildProfileReportHtml({
         profileName,
         location: reportData.selectedLocation,

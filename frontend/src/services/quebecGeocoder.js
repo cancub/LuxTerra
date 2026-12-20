@@ -308,6 +308,38 @@ export async function searchQuebecTowns(query, options = {}) {
   const signal = options.signal;
   const addressMode = isAddressLikeQuery(trimmed);
   let results = [];
+  const fetchWithProviderTimeout = async (url, opts = {}, timeoutMs = 5000) => {
+    if (typeof AbortController === 'undefined') {
+      return fetchImpl(url, { ...opts, signal });
+    }
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const onParentAbort = () => ctrl.abort();
+    if (signal) {
+      if (signal.aborted) {
+        ctrl.abort();
+      } else {
+        signal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, timeoutMs);
+    try {
+      return await fetchImpl(url, { ...opts, signal: ctrl.signal });
+    } catch (err) {
+      if (timedOut && !(signal && signal.aborted)) {
+        const timeoutErr = new Error('Geocoder provider timed out');
+        timeoutErr.name = 'TimeoutError';
+        throw timeoutErr;
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onParentAbort);
+    }
+  };
 
   if (!addressMode) {
     try {
@@ -317,7 +349,7 @@ export async function searchQuebecTowns(query, options = {}) {
         concise: GEONAMES_CONCISE_CODES,
         num: '25'
       });
-      const res = await fetchImpl(`${GEONAMES_ENDPOINT}?${geoParams.toString()}`, { signal });
+      const res = await fetchWithProviderTimeout(`${GEONAMES_ENDPOINT}?${geoParams.toString()}`);
       if (res.ok) {
         const data = await res.json();
         results = parseGeogratisItems(data?.items);
@@ -341,8 +373,7 @@ export async function searchQuebecTowns(query, options = {}) {
         limit: '10',
         q: nomQuery
       });
-      const res = await fetchImpl(`${NOMINATIM_ENDPOINT}?${nomParams.toString()}`, {
-        signal,
+      const res = await fetchWithProviderTimeout(`${NOMINATIM_ENDPOINT}?${nomParams.toString()}`, {
         headers: { Accept: 'application/json' }
       });
       if (res.ok) {
