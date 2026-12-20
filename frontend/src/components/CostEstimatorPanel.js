@@ -223,6 +223,11 @@ export class CostEstimatorPanel {
     if (this.context.installedDcKw > 0) {
       tasks.push(this._refreshAnnualIfNeeded(false));
     }
+    if (this._roadDetectPromise) {
+      tasks.push(this._roadDetectPromise);
+    } else if (Array.isArray(this.context.contextPolygon) && this.context.contextPolygon.length >= 3 && !this._lastRoadContextKey) {
+      tasks.push(this.syncRoadEdgesForContextPolygon(this.context.contextPolygon));
+    }
     if (tasks.length > 0) {
       await Promise.allSettled(tasks);
     }
@@ -269,41 +274,50 @@ export class CostEstimatorPanel {
     const ctrl = new AbortController();
     this._roadDetectAbort = ctrl;
 
-    try {
-      const res = await detectRoadEdges(contextPolygon, { searchRadiusM: 100, signal: ctrl.signal });
-      if (this._roadDetectAbort !== ctrl) return;
-      if (!res?.available) return;
+    const run = (async () => {
+      try {
+        const res = await detectRoadEdges(contextPolygon, { searchRadiusM: 100, signal: ctrl.signal });
+        if (this._roadDetectAbort !== ctrl) return;
+        if (!res?.available) return;
 
-      const candidates = Array.isArray(res.roads)
-        ? res.roads.filter((r) => Array.isArray(r.coords) && r.coords.length >= 2)
-        : [];
-      let picked = candidates.filter((r) => Number(r.distance_m) <= 30);
-      if (picked.length === 0 && candidates.length > 0) picked = [candidates[0]];
-      picked = picked.slice(0, 4);
+        const candidates = Array.isArray(res.roads)
+          ? res.roads.filter((r) => Array.isArray(r.coords) && r.coords.length >= 2)
+          : [];
+        let picked = candidates.filter((r) => Number(r.distance_m) <= 30);
+        if (picked.length === 0 && candidates.length > 0) picked = [candidates[0]];
+        picked = picked.slice(0, 4);
 
-      const now = Date.now();
-      this.roadEdges = picked.map((r, idx) => ({
-        id: `road_auto_${now}_${idx}`,
-        name: r.name || 'Road',
-        source: 'auto',
-        classification: r.classification || null,
-        distanceM: Number.isFinite(Number(r.distance_m)) ? Number(r.distance_m) : null,
-        lengthM: Number.isFinite(Number(r.length_m)) ? Math.round(Number(r.length_m)) : null,
-        edgeIndex: Number.isInteger(r.nearest_edge_index) ? r.nearest_edge_index : null,
-        coords: r.coords.map((pt) => [Number(pt[0]), Number(pt[1])])
-      }));
-      this.frontEdgeIndex = this.roadEdges.length > 0 && Number.isInteger(this.roadEdges[0].edgeIndex)
-        ? this.roadEdges[0].edgeIndex
-        : null;
+        const now = Date.now();
+        this.roadEdges = picked.map((r, idx) => ({
+          id: `road_auto_${now}_${idx}`,
+          name: r.name || 'Road',
+          source: 'auto',
+          classification: r.classification || null,
+          distanceM: Number.isFinite(Number(r.distance_m)) ? Number(r.distance_m) : null,
+          lengthM: Number.isFinite(Number(r.length_m)) ? Math.round(Number(r.length_m)) : null,
+          edgeIndex: Number.isInteger(r.nearest_edge_index) ? r.nearest_edge_index : null,
+          coords: r.coords.map((pt) => [Number(pt[0]), Number(pt[1])])
+        }));
+        this.frontEdgeIndex = this.roadEdges.length > 0 && Number.isInteger(this.roadEdges[0].edgeIndex)
+          ? this.roadEdges[0].edgeIndex
+          : null;
 
-      this.recomputeAndRender();
-      this._ensureMapLayers();
-      this._updateConstraintsGeoJSON();
-    } catch (err) {
-      if (err?.name !== 'AbortError') {
-        console.warn('Automatic road edge detection failed:', err);
+        this.recomputeAndRender();
+        this._ensureMapLayers();
+        this._updateConstraintsGeoJSON();
+      } catch (err) {
+        if (err?.name !== 'AbortError') {
+          console.warn('Automatic road edge detection failed:', err);
+        }
+      } finally {
+        if (this._roadDetectAbort === ctrl) {
+          this._roadDetectAbort = null;
+          this._roadDetectPromise = null;
+        }
       }
-    }
+    })();
+    this._roadDetectPromise = run;
+    return run;
   }
 
   applyViewState({ homePoint = null, trenchWaypoints = [], frontEdgeIndex = null, roadEdges = [], panelPolygons = undefined } = {}) {

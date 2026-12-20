@@ -904,9 +904,14 @@ export function estimateSystemCost({
     ? Math.round(Number(annualSimulation.specific_yield_kwh_per_kwp) || (installedDcKw > 0 ? estimatedAnnualKwh / installedDcKw : 0))
     : Math.round(heuristicYield);
   const annualShadeLossPct = hasSimulatedAnnual ? Number(annualSimulation.annual_shade_loss_pct) || 0 : null;
+  const unshadedAnnualKwh = hasSimulatedAnnual ? Math.round(Number(annualSimulation.unshaded_annual_kwh) || 0) : 0;
   const annualCanopyLossKwh = hasSimulatedAnnual ? Math.round(Number(annualSimulation.annual_canopy_loss_kwh) || 0) : 0;
   const annualTerrainLossKwh = hasSimulatedAnnual ? Math.round(Number(annualSimulation.annual_terrain_loss_kwh) || 0) : 0;
+  const annualSelfShadingLossKwh = hasSimulatedAnnual ? Math.round(Number(annualSimulation.annual_self_shading_loss_kwh) || 0) : 0;
   const annualSnowLossKwh = hasSimulatedAnnual ? Math.round(Number(annualSimulation.annual_snow_loss_kwh) || 0) : 0;
+  const annualDiffuseSvfLossKwh = hasSimulatedAnnual && unshadedAnnualKwh > 0
+    ? Math.max(0, Math.round(unshadedAnnualKwh - estimatedAnnualKwh - annualCanopyLossKwh - annualTerrainLossKwh - annualSelfShadingLossKwh - annualSnowLossKwh))
+    : 0;
 
   const usageKwh = Math.max(0, Number(cfg.annualUsageKwh) || 0);
   const monthlyProfile = hasSimulatedAnnual
@@ -1059,8 +1064,11 @@ export function estimateSystemCost({
     yieldSource,
     specificYield,
     annualShadeLossPct,
+    unshadedAnnualKwh,
     annualCanopyLossKwh,
     annualTerrainLossKwh,
+    annualSelfShadingLossKwh,
+    annualDiffuseSvfLossKwh,
     annualSnowLossKwh,
     estimatedAnnualKwh,
     surplusUncreditedKwh,

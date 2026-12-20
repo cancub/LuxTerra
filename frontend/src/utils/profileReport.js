@@ -815,7 +815,6 @@ export function buildProfileReportHtml({
   ].filter(Boolean).join(', '))}</div>` : ''}
   ${visuals.canopyGeology ? `
     <div class="page-break"></div>
-    <h3>LiDAR Canopy &amp; Site Modifications</h3>
     <div class="hero-snap">
       ${renderSnapshotCard(visuals.canopyGeology, 'LiDAR Canopy & Site Modifications', 'Green = tree canopy CHM · Amber = geology · Purple = buildings · Teal = already cleared · Red = planned clearings')}
     </div>
@@ -876,9 +875,12 @@ export function buildProfileReportHtml({
       <thead><tr><th>Annual Yield &amp; Loss Breakdown</th><th class="num">Value</th></tr></thead>
       <tbody>
         <tr><td>Simulated Net Annual Output</td><td class="num"><strong>${fmtNum(est.estimatedAnnualKwh)} kWh/yr</strong></td></tr>
-        <tr><td>Annual Tree Canopy Shade Loss</td><td class="num">${fmtNum(est.annualCanopyLossKwh)} kWh/yr</td></tr>
-        <tr><td>Annual Terrain / Geology Shade Loss</td><td class="num">${fmtNum(est.annualTerrainLossKwh)} kWh/yr</td></tr>
+        <tr><td>Annual Tree Canopy Shade Loss (Direct)</td><td class="num">${fmtNum(est.annualCanopyLossKwh)} kWh/yr</td></tr>
+        <tr><td>Annual Terrain / Geology Shade Loss (Direct)</td><td class="num">${fmtNum(est.annualTerrainLossKwh)} kWh/yr</td></tr>
+        ${est.annualSelfShadingLossKwh > 0 ? `<tr><td>Annual Row Self-Shading Loss</td><td class="num">${fmtNum(est.annualSelfShadingLossKwh)} kWh/yr</td></tr>` : ''}
+        ${est.annualDiffuseSvfLossKwh > 0 ? `<tr><td>Diffuse Sky-View &amp; Horizon Obstruction Loss</td><td class="num">${fmtNum(est.annualDiffuseSvfLossKwh)} kWh/yr</td></tr>` : ''}
         <tr><td>Estimated Snow-Soiling Loss</td><td class="num">${fmtNum(est.annualSnowLossKwh)} kWh/yr</td></tr>
+        ${est.annualShadeLossPct !== null && est.annualShadeLossPct !== undefined ? `<tr><td>Total Combined Shade Loss</td><td class="num">${fmtNum(est.annualShadeLossPct, 1)}%</td></tr>` : ''}
         <tr><td>Household Self-Sufficiency</td><td class="num">${fmtNum(est.selfSufficiencyPct)}%</td></tr>
       </tbody>
     </table>
