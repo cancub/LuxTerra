@@ -1026,34 +1026,35 @@ class SimulationOrchestrator:
             if has_canopy and is_rooftop and daylight_canopy_paths and visual_daylight_paths is None:
                 visual_daylight_paths = daylight_canopy_paths
             elif has_canopy and not is_rooftop and visual_daylight_masks is None:
-                if hasattr(self.occlusion_engine, "compute_dual_shadow_masks_with_path_batch"):
-                    visual_daylight_masks, visual_daylight_canopy_masks, visual_daylight_paths = self.occlusion_engine.compute_dual_shadow_masks_with_path_batch(
-                        dtm_grid=dtm_grid,
-                        dsm_grid=dsm_grid,
-                        patch_slice_y=patch_slice_y,
-                        patch_slice_x=patch_slice_x,
-                        sun_angles=daylight_angle_pairs,
-                        resolution_m=request.resolution_m,
-                        max_search_radius_m=request.buffer_meters,
-                        is_rooftop=is_rooftop,
-                        ground_stand_height_m=stand_height,
-                        include_tree_canopy=True,
-                        top_of_canopy=True
-                    )
-                else:
-                    visual_daylight_masks, visual_daylight_canopy_masks = self.occlusion_engine.compute_dual_shadow_masks_batch(
-                        dtm_grid=dtm_grid,
-                        dsm_grid=dsm_grid,
-                        patch_slice_y=patch_slice_y,
-                        patch_slice_x=patch_slice_x,
-                        sun_angles=daylight_angle_pairs,
-                        resolution_m=request.resolution_m,
-                        max_search_radius_m=request.buffer_meters,
-                        is_rooftop=is_rooftop,
-                        ground_stand_height_m=stand_height,
-                        include_tree_canopy=True,
-                        top_of_canopy=True
-                    )
+                with _SIMULATION_SEMAPHORE:
+                    if hasattr(self.occlusion_engine, "compute_dual_shadow_masks_with_path_batch"):
+                        visual_daylight_masks, visual_daylight_canopy_masks, visual_daylight_paths = self.occlusion_engine.compute_dual_shadow_masks_with_path_batch(
+                            dtm_grid=dtm_grid,
+                            dsm_grid=dsm_grid,
+                            patch_slice_y=patch_slice_y,
+                            patch_slice_x=patch_slice_x,
+                            sun_angles=daylight_angle_pairs,
+                            resolution_m=request.resolution_m,
+                            max_search_radius_m=request.buffer_meters,
+                            is_rooftop=is_rooftop,
+                            ground_stand_height_m=stand_height,
+                            include_tree_canopy=True,
+                            top_of_canopy=True
+                        )
+                    else:
+                        visual_daylight_masks, visual_daylight_canopy_masks = self.occlusion_engine.compute_dual_shadow_masks_batch(
+                            dtm_grid=dtm_grid,
+                            dsm_grid=dsm_grid,
+                            patch_slice_y=patch_slice_y,
+                            patch_slice_x=patch_slice_x,
+                            sun_angles=daylight_angle_pairs,
+                            resolution_m=request.resolution_m,
+                            max_search_radius_m=request.buffer_meters,
+                            is_rooftop=is_rooftop,
+                            ground_stand_height_m=stand_height,
+                            include_tree_canopy=True,
+                            top_of_canopy=True
+                        )
 
             # Vectorized calculation of irradiance (incorporating optional cloud cover) for all daytime frames
             daylight_times = timestamps[daylight_indices]
@@ -1791,16 +1792,7 @@ class SimulationOrchestrator:
         solar_potential: Optional[SolarPotentialSummary] = None
         if has_context_expansion and daylight_angles:
             with with_span("luxterra.simulation.solar_potential", {"grid_rows": patch_h, "grid_cols": patch_w}):
-                if request.cloud_cover > 0.0:
-                    cs_irradiance = self.solar_engine.calculate_irradiance_series(
-                        timestamps[daylight_indices],
-                        center_lat,
-                        center_lon,
-                        daylight_angles,
-                        altitude_m=median_elev,
-                    )
-                else:
-                    cs_irradiance = daylight_irradiance
+                cs_irradiance = cs_irr_for_tilts
 
                 sin_elev_arr = np.sin(np.radians([a.elevation_deg for a in daylight_angles])).astype(np.float32)
                 bhi_cs = np.array([ir.dni_w_m2 for ir in cs_irradiance], dtype=np.float32) * sin_elev_arr

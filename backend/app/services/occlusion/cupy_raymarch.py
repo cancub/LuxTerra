@@ -86,65 +86,11 @@ class CuPyOcclusionEngine(OcclusionEngine):
         cp = self.cp
         H, W = elevation_grid.shape
 
-        d_elevation = cp.asarray(elevation_grid, dtype=cp.float32)
-        d_mask = cp.empty((patch_H, patch_W), dtype=cp.uint8)
+        try:
+            d_elevation = cp.asarray(elevation_grid, dtype=cp.float32)
+            d_mask = cp.empty((patch_H, patch_W), dtype=cp.uint8)
 
-        grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
-
-        self.kernel(
-            grid_dim,
-            block_dim,
-            (
-                d_elevation,
-                d_mask,
-                np.int32(H),
-                np.int32(W),
-                np.int32(y_offset),
-                np.int32(x_offset),
-                np.int32(patch_H),
-                np.int32(patch_W),
-                np.float32(ray_params.step_dr),
-                np.float32(ray_params.step_dc),
-                np.float32(ray_params.tan_alpha),
-                np.float32(ray_params.step_dist),
-                np.int32(ray_params.max_steps),
-            )
-        )
-
-        res = cp.asnumpy(d_mask)
-        del d_elevation, d_mask
-        self._release_vram_pool()
-        return res
-
-    def compute_shadow_masks_batch(
-        self,
-        elevation_grid: np.ndarray,
-        patch_slice_y: slice,
-        patch_slice_x: slice,
-        sun_angles: List[Tuple[float, float]],
-        resolution_m: float = 1.0,
-        max_search_radius_m: float = 1000.0
-    ) -> List[np.ndarray]:
-        """
-        Batch-computes shadow masks across multiple sun angles.
-        Uploads elevation_grid to VRAM ONCE, minimizing PCIe host-to-device traffic.
-        """
-        patch_H, patch_W, y_offset, x_offset = self._validate_slices(elevation_grid, patch_slice_y, patch_slice_x)
-        cp = self.cp
-        H, W = elevation_grid.shape
-
-        # Single upload of elevation field to GPU
-        d_elevation = cp.asarray(elevation_grid, dtype=cp.float32)
-        d_mask = cp.empty((patch_H, patch_W), dtype=cp.uint8)
-
-        grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
-
-        results = []
-        for azimuth, elevation in sun_angles:
-            ray_params = calculate_ray_step(azimuth, elevation, resolution_m, max_search_radius_m)
-            if not ray_params.is_daylight:
-                results.append(np.zeros((patch_H, patch_W), dtype=np.uint8))
-                continue
+            grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
 
             self.kernel(
                 grid_dim,
@@ -165,11 +111,69 @@ class CuPyOcclusionEngine(OcclusionEngine):
                     np.int32(ray_params.max_steps),
                 )
             )
-            results.append(cp.asnumpy(d_mask))
 
-        del d_elevation, d_mask
-        self._release_vram_pool()
-        return results
+            res = cp.asnumpy(d_mask)
+            del d_elevation, d_mask
+            return res
+        finally:
+            self._release_vram_pool()
+
+    def compute_shadow_masks_batch(
+        self,
+        elevation_grid: np.ndarray,
+        patch_slice_y: slice,
+        patch_slice_x: slice,
+        sun_angles: List[Tuple[float, float]],
+        resolution_m: float = 1.0,
+        max_search_radius_m: float = 1000.0
+    ) -> List[np.ndarray]:
+        """
+        Batch-computes shadow masks across multiple sun angles.
+        Uploads elevation_grid to VRAM ONCE, minimizing PCIe host-to-device traffic.
+        """
+        patch_H, patch_W, y_offset, x_offset = self._validate_slices(elevation_grid, patch_slice_y, patch_slice_x)
+        cp = self.cp
+        H, W = elevation_grid.shape
+
+        try:
+            # Single upload of elevation field to GPU
+            d_elevation = cp.asarray(elevation_grid, dtype=cp.float32)
+            d_mask = cp.empty((patch_H, patch_W), dtype=cp.uint8)
+
+            grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
+
+            results = []
+            for azimuth, elevation in sun_angles:
+                ray_params = calculate_ray_step(azimuth, elevation, resolution_m, max_search_radius_m)
+                if not ray_params.is_daylight:
+                    results.append(np.zeros((patch_H, patch_W), dtype=np.uint8))
+                    continue
+
+                self.kernel(
+                    grid_dim,
+                    block_dim,
+                    (
+                        d_elevation,
+                        d_mask,
+                        np.int32(H),
+                        np.int32(W),
+                        np.int32(y_offset),
+                        np.int32(x_offset),
+                        np.int32(patch_H),
+                        np.int32(patch_W),
+                        np.float32(ray_params.step_dr),
+                        np.float32(ray_params.step_dc),
+                        np.float32(ray_params.tan_alpha),
+                        np.float32(ray_params.step_dist),
+                        np.int32(ray_params.max_steps),
+                    )
+                )
+                results.append(cp.asnumpy(d_mask))
+
+            del d_elevation, d_mask
+            return results
+        finally:
+            self._release_vram_pool()
 
     def compute_dual_shadow_mask(
         self,
@@ -201,46 +205,48 @@ class CuPyOcclusionEngine(OcclusionEngine):
         cp = self.cp
         H, W = dtm_grid.shape
 
-        d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
-        d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
-        d_terrain_mask = cp.empty((patch_H, patch_W), dtype=cp.uint8)
-        d_canopy_mask = cp.empty((patch_H, patch_W), dtype=cp.uint8)
+        try:
+            d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
+            d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
+            d_terrain_mask = cp.empty((patch_H, patch_W), dtype=cp.uint8)
+            d_canopy_mask = cp.empty((patch_H, patch_W), dtype=cp.uint8)
 
-        grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
+            grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
 
-        step_3d_m = compute_canopy_step_3d_m(ray_params.step_dist, ray_params.tan_alpha)
-        self.dual_kernel(
-            grid_dim,
-            block_dim,
-            (
-                d_dtm,
-                d_dsm,
-                d_terrain_mask,
-                d_canopy_mask,
-                np.uintp(0),
-                np.int32(H),
-                np.int32(W),
-                np.int32(y_offset),
-                np.int32(x_offset),
-                np.int32(patch_H),
-                np.int32(patch_W),
-                np.float32(ray_params.step_dr),
-                np.float32(ray_params.step_dc),
-                np.float32(ray_params.tan_alpha),
-                np.float32(ray_params.step_dist),
-                np.float32(step_3d_m),
-                np.int32(ray_params.max_steps),
-                np.int32(1 if is_rooftop else 0),
-                np.float32(ground_stand_height_m),
-                np.int32(1 if include_tree_canopy else 0),
-                np.int32(1 if top_of_canopy else 0),
+            step_3d_m = compute_canopy_step_3d_m(ray_params.step_dist, ray_params.tan_alpha)
+            self.dual_kernel(
+                grid_dim,
+                block_dim,
+                (
+                    d_dtm,
+                    d_dsm,
+                    d_terrain_mask,
+                    d_canopy_mask,
+                    np.uintp(0),
+                    np.int32(H),
+                    np.int32(W),
+                    np.int32(y_offset),
+                    np.int32(x_offset),
+                    np.int32(patch_H),
+                    np.int32(patch_W),
+                    np.float32(ray_params.step_dr),
+                    np.float32(ray_params.step_dc),
+                    np.float32(ray_params.tan_alpha),
+                    np.float32(ray_params.step_dist),
+                    np.float32(step_3d_m),
+                    np.int32(ray_params.max_steps),
+                    np.int32(1 if is_rooftop else 0),
+                    np.float32(ground_stand_height_m),
+                    np.int32(1 if include_tree_canopy else 0),
+                    np.int32(1 if top_of_canopy else 0),
+                )
             )
-        )
 
-        res = cp.asnumpy(d_terrain_mask), cp.asnumpy(d_canopy_mask)
-        del d_dtm, d_dsm, d_terrain_mask, d_canopy_mask
-        self._release_vram_pool()
-        return res
+            res = cp.asnumpy(d_terrain_mask), cp.asnumpy(d_canopy_mask)
+            del d_dtm, d_dsm, d_terrain_mask, d_canopy_mask
+            return res
+        finally:
+            self._release_vram_pool()
 
     def compute_dual_shadow_masks_batch(
         self,
@@ -286,64 +292,81 @@ class CuPyOcclusionEngine(OcclusionEngine):
         cp = self.cp
         H, W = dtm_grid.shape
 
-        # Single upload of both DTM and DSM fields to GPU VRAM
-        d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
-        d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
-
-        grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
-
-        # Batch allocate GPU output tensors to avoid per-timestep PCIe syncs
         num_angles = len(sun_angles)
-        d_terrain_batch = cp.zeros((num_angles, patch_H, patch_W), dtype=cp.uint8)
-        d_canopy_batch = cp.zeros((num_angles, patch_H, patch_W), dtype=cp.uint8)
-        d_path_batch = cp.zeros((num_angles, patch_H, patch_W), dtype=cp.float32) if include_path else None
+        if num_angles == 0:
+            return [], [], []
 
-        for idx, (azimuth, elevation) in enumerate(sun_angles):
-            ray_params = calculate_ray_step(azimuth, elevation, resolution_m, max_search_radius_m)
-            if not ray_params.is_daylight:
-                continue
+        pixels_per_frame = max(1, patch_H * patch_W)
+        batch_size = max(8, min(96, int((24 * 1024 * 1024) // pixels_per_frame)))
 
-            step_3d_m = compute_canopy_step_3d_m(ray_params.step_dist, ray_params.tan_alpha)
-            path_ptr = d_path_batch[idx] if include_path else np.uintp(0)
+        t_list: List[np.ndarray] = []
+        c_list: List[np.ndarray] = []
+        p_list: List[np.ndarray] = []
 
-            self.dual_kernel(
-                grid_dim,
-                block_dim,
-                (
-                    d_dtm,
-                    d_dsm,
-                    d_terrain_batch[idx],
-                    d_canopy_batch[idx],
-                    path_ptr,
-                    np.int32(H),
-                    np.int32(W),
-                    np.int32(y_offset),
-                    np.int32(x_offset),
-                    np.int32(patch_H),
-                    np.int32(patch_W),
-                    np.float32(ray_params.step_dr),
-                    np.float32(ray_params.step_dc),
-                    np.float32(ray_params.tan_alpha),
-                    np.float32(ray_params.step_dist),
-                    np.float32(step_3d_m),
-                    np.int32(ray_params.max_steps),
-                    np.int32(1 if is_rooftop else 0),
-                    np.float32(ground_stand_height_m),
-                    np.int32(1 if include_tree_canopy else 0),
-                    np.int32(1 if top_of_canopy else 0),
-                )
-            )
+        try:
+            # Single upload of both DTM and DSM fields to GPU VRAM
+            d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
+            d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
+            grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
 
-        # Single device-to-host PCIe transfer for all timesteps
-        h_terrain = cp.asnumpy(d_terrain_batch)
-        h_canopy = cp.asnumpy(d_canopy_batch)
-        h_path = cp.asnumpy(d_path_batch) if include_path else None
-        del d_dtm, d_dsm, d_terrain_batch, d_canopy_batch, d_path_batch
-        self._release_vram_pool()
+            for start in range(0, num_angles, batch_size):
+                chunk = sun_angles[start:start + batch_size]
+                n_c = len(chunk)
+                d_terrain_batch = cp.zeros((n_c, patch_H, patch_W), dtype=cp.uint8)
+                d_canopy_batch = cp.zeros((n_c, patch_H, patch_W), dtype=cp.uint8)
+                d_path_batch = cp.zeros((n_c, patch_H, patch_W), dtype=cp.float32) if include_path else None
 
-        t_list = [h_terrain[i] for i in range(num_angles)]
-        c_list = [h_canopy[i] for i in range(num_angles)]
-        p_list = [h_path[i] for i in range(num_angles)] if include_path else []
+                for idx, (azimuth, elevation) in enumerate(chunk):
+                    ray_params = calculate_ray_step(azimuth, elevation, resolution_m, max_search_radius_m)
+                    if not ray_params.is_daylight:
+                        continue
+
+                    step_3d_m = compute_canopy_step_3d_m(ray_params.step_dist, ray_params.tan_alpha)
+                    path_ptr = d_path_batch[idx] if include_path else np.uintp(0)
+
+                    self.dual_kernel(
+                        grid_dim,
+                        block_dim,
+                        (
+                            d_dtm,
+                            d_dsm,
+                            d_terrain_batch[idx],
+                            d_canopy_batch[idx],
+                            path_ptr,
+                            np.int32(H),
+                            np.int32(W),
+                            np.int32(y_offset),
+                            np.int32(x_offset),
+                            np.int32(patch_H),
+                            np.int32(patch_W),
+                            np.float32(ray_params.step_dr),
+                            np.float32(ray_params.step_dc),
+                            np.float32(ray_params.tan_alpha),
+                            np.float32(ray_params.step_dist),
+                            np.float32(step_3d_m),
+                            np.int32(ray_params.max_steps),
+                            np.int32(1 if is_rooftop else 0),
+                            np.float32(ground_stand_height_m),
+                            np.int32(1 if include_tree_canopy else 0),
+                            np.int32(1 if top_of_canopy else 0),
+                        )
+                    )
+
+                h_terrain = cp.asnumpy(d_terrain_batch)
+                h_canopy = cp.asnumpy(d_canopy_batch)
+                h_path = cp.asnumpy(d_path_batch) if include_path else None
+                del d_terrain_batch, d_canopy_batch, d_path_batch
+                self._release_vram_pool()
+
+                t_list.extend(h_terrain[i] for i in range(n_c))
+                c_list.extend(h_canopy[i] for i in range(n_c))
+                if include_path and h_path is not None:
+                    p_list.extend(h_path[i] for i in range(n_c))
+
+            del d_dtm, d_dsm
+        finally:
+            self._release_vram_pool()
+
         return t_list, c_list, p_list
 
     def _launch_ground_and_top_batch(
@@ -356,14 +379,18 @@ class CuPyOcclusionEngine(OcclusionEngine):
         resolution_m: float = 1.0,
         max_search_radius_m: float = 1000.0,
         ground_stand_height_m: float = 1.5,
+        d_dtm=None,
+        d_dsm=None,
     ):
         """Launches the single-pass ground/top-of-canopy kernel and returns GPU arrays."""
         patch_H, patch_W, y_offset, x_offset = self._validate_slices(dtm_grid, patch_slice_y, patch_slice_x)
         cp = self.cp
         H, W = dtm_grid.shape
 
-        d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
-        d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
+        if d_dtm is None:
+            d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
+        if d_dsm is None:
+            d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
 
         grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
 
@@ -440,11 +467,14 @@ class CuPyOcclusionEngine(OcclusionEngine):
         out_t_p: List[np.ndarray] = []
 
         try:
+            d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
+            d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
             for start in range(0, num_angles, batch_size):
                 chunk = sun_angles[start:start + batch_size]
                 d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p = self._launch_ground_and_top_batch(
                     dtm_grid, dsm_grid, patch_slice_y, patch_slice_x, chunk,
                     resolution_m, max_search_radius_m, ground_stand_height_m,
+                    d_dtm=d_dtm, d_dsm=d_dsm,
                 )
                 h_g_t = cp.asnumpy(d_g_t)
                 h_g_c = cp.asnumpy(d_g_c)
@@ -514,6 +544,8 @@ class CuPyOcclusionEngine(OcclusionEngine):
 
         d_outside = None
         try:
+            d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
+            d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
             if clip_mask is not None:
                 d_outside = ~cp.asarray(clip_mask, dtype=cp.bool_)
 
@@ -523,6 +555,7 @@ class CuPyOcclusionEngine(OcclusionEngine):
                 d_g_t, d_g_c, d_g_p, d_t_t, d_t_c, d_t_p = self._launch_ground_and_top_batch(
                     dtm_grid, dsm_grid, patch_slice_y, patch_slice_x, chunk,
                     resolution_m, max_search_radius_m, ground_stand_height_m,
+                    d_dtm=d_dtm, d_dsm=d_dsm,
                 )
 
                 if tau >= 1.0:
@@ -605,44 +638,46 @@ class CuPyOcclusionEngine(OcclusionEngine):
 
         max_steps = max(2, int(np.ceil(max_search_radius_m / max(0.1, resolution_m))))
 
-        d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
-        d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
-        d_svf = cp.empty((patch_H, patch_W), dtype=cp.float32)
-        if roi_mask is not None and roi_mask.shape == (patch_H, patch_W):
-            d_roi = cp.asarray(roi_mask, dtype=cp.uint8)
-            has_roi = np.int32(1)
-        else:
-            d_roi = cp.empty((1,), dtype=cp.uint8)
-            has_roi = np.int32(0)
+        try:
+            d_dtm = cp.asarray(dtm_grid, dtype=cp.float32)
+            d_dsm = cp.asarray(dsm_grid, dtype=cp.float32)
+            d_svf = cp.empty((patch_H, patch_W), dtype=cp.float32)
+            if roi_mask is not None and roi_mask.shape == (patch_H, patch_W):
+                d_roi = cp.asarray(roi_mask, dtype=cp.uint8)
+                has_roi = np.int32(1)
+            else:
+                d_roi = cp.empty((1,), dtype=cp.uint8)
+                has_roi = np.int32(0)
 
-        grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
+            grid_dim, block_dim = self._grid_dims(patch_W, patch_H)
 
-        self.svf_kernel(
-            grid_dim,
-            block_dim,
-            (
-                d_dtm,
-                d_dsm,
-                d_svf,
-                np.int32(H),
-                np.int32(W),
-                np.int32(y_offset),
-                np.int32(x_offset),
-                np.int32(patch_H),
-                np.int32(patch_W),
-                np.int32(max(4, num_azimuths)),
-                np.int32(max_steps),
-                np.float32(resolution_m),
-                np.int32(1 if is_rooftop else 0),
-                np.float32(ground_stand_height_m),
-                np.int32(1 if include_tree_canopy else 0),
-                np.float32(canopy_transmittance),
-                d_roi,
-                has_roi,
+            self.svf_kernel(
+                grid_dim,
+                block_dim,
+                (
+                    d_dtm,
+                    d_dsm,
+                    d_svf,
+                    np.int32(H),
+                    np.int32(W),
+                    np.int32(y_offset),
+                    np.int32(x_offset),
+                    np.int32(patch_H),
+                    np.int32(patch_W),
+                    np.int32(max(4, num_azimuths)),
+                    np.int32(max_steps),
+                    np.float32(resolution_m),
+                    np.int32(1 if is_rooftop else 0),
+                    np.float32(ground_stand_height_m),
+                    np.int32(1 if include_tree_canopy else 0),
+                    np.float32(canopy_transmittance),
+                    d_roi,
+                    has_roi,
+                )
             )
-        )
 
-        res = cp.asnumpy(d_svf)
-        del d_dtm, d_dsm, d_svf, d_roi
-        self._release_vram_pool()
-        return res
+            res = cp.asnumpy(d_svf)
+            del d_dtm, d_dsm, d_svf, d_roi
+            return res
+        finally:
+            self._release_vram_pool()
