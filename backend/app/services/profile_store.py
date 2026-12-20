@@ -230,13 +230,6 @@ class ProfileStore:
                     """
                     INSERT INTO user_state (email, active_view_id, app_state_json, updated_at)
                     VALUES (?, ?, ?, ?)
-                    ON CONFLICT(email, active_view_id) DO NOTHING
-                    """,
-                    (norm_email, next_active, next_app_json, now),
-                ) if False else conn.execute(
-                    """
-                    INSERT INTO user_state (email, active_view_id, app_state_json, updated_at)
-                    VALUES (?, ?, ?, ?)
                     ON CONFLICT(email) DO UPDATE SET
                         active_view_id = excluded.active_view_id,
                         app_state_json = excluded.app_state_json,

@@ -24,12 +24,12 @@ import numpy as np
 from fastapi import APIRouter, Depends, Query
 from pyproj import Transformer
 from rasterio.features import geometry_mask
+import shapely
 from shapely.geometry import LineString, Polygon, mapping, shape
-from shapely.ops import linemerge, transform as shapely_transform, unary_union
+from shapely.ops import linemerge, unary_union
 
 from ..dependencies import get_elevation_provider
 from ..interfaces.elevation_source import ElevationProvider
-from ..services.elevation.geo_utils import get_transformer
 
 logger = logging.getLogger(__name__)
 from ..schemas.site import (
@@ -52,6 +52,10 @@ from ..services.elevation.geo_utils import calculate_polygon_area_meters, get_tr
 from ..services.solar.quebec_climatology import get_quebec_region_profile
 
 router = APIRouter(prefix="/api/site", tags=["Site Constraints"])
+
+
+def _project_geom(transformer: Transformer, geom: Any) -> Any:
+    return shapely.transform(geom, transformer.transform, interleaved=False)
 
 MELCCFP_WETLANDS_URL = (
     "https://geo.environnement.gouv.qc.ca/donnees/rest/services/"
@@ -633,7 +637,7 @@ def _buffer_features_utm(
                 continue
             if not geom.is_valid:
                 geom = geom.buffer(0)
-            utm_geom = shapely_transform(tr_to_utm.transform, geom)
+            utm_geom = _project_geom(tr_to_utm, geom)
             if buffer_meters > 0.0:
                 utm_geom = utm_geom.buffer(buffer_meters)
             if not utm_geom.is_empty:
@@ -693,15 +697,15 @@ def _check_feature_conflicts(
         return (False, [])
 
     hit_panels = any(
-        buffered_union.intersects(shapely_transform(tr_to_utm.transform, p))
+        buffered_union.intersects(_project_geom(tr_to_utm, p))
         for p in panel_shapes
     )
     hit_clearing = any(
-        buffered_union.intersects(shapely_transform(tr_to_utm.transform, c))
+        buffered_union.intersects(_project_geom(tr_to_utm, c))
         for c in clearing_shapes
     )
     hit_trench = any(
-        buffered_union.intersects(shapely_transform(tr_to_utm.transform, line))
+        buffered_union.intersects(_project_geom(tr_to_utm, line))
         for line in trench_lines
     )
 
@@ -756,8 +760,8 @@ def _compute_riparian_overlaps(
         return empty_result
     combined_buf = unary_union(combined_parts)
 
-    clearing_utm = unary_union([shapely_transform(tr_to_utm.transform, c) for c in clearing_shapes]) if clearing_shapes else None
-    panel_utm = unary_union([shapely_transform(tr_to_utm.transform, p) for p in panel_shapes]) if panel_shapes else None
+    clearing_utm = unary_union([_project_geom(tr_to_utm, c) for c in clearing_shapes]) if clearing_shapes else None
+    panel_utm = unary_union([_project_geom(tr_to_utm, p) for p in panel_shapes]) if panel_shapes else None
 
     clearing_wetland_m2 = 0.0
     clearing_stream_m2 = 0.0
@@ -775,7 +779,7 @@ def _compute_riparian_overlaps(
                 sources.append("wetland")
             if stream_buf is not None and stream_buf.intersects(part):
                 sources.append("stream")
-            wgs_poly = shapely_transform(tr_to_wgs.transform, part)
+            wgs_poly = _project_geom(tr_to_wgs, part)
             conflict_features.append({
                 "type": "Feature",
                 "properties": {
@@ -897,7 +901,7 @@ def _build_permit_profile(
             request.clearing_polygons, request.panel_polygons, request.context_polygon, fallback=fallback
         )
         clearing_area_m2 = float(
-            unary_union([shapely_transform(tr_to_utm.transform, p) for p in net_clearing]).area
+            unary_union([_project_geom(tr_to_utm, p) for p in net_clearing]).area
         )
     else:
         clearing_area_m2 = 0.0
@@ -1206,7 +1210,7 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
                 if not geom.is_valid:
                     geom = geom.buffer(0)
                 tr_to_utm, tr_to_wgs = _resolve_utm_transformers(fallback=(lon, lat))
-                utm_geom = shapely_transform(tr_to_utm.transform, geom)
+                utm_geom = _project_geom(tr_to_utm, geom)
                 a_m2 = float(utm_geom.area)
                 p_m = float(utm_geom.length)
                 simp_poly = None
@@ -1216,7 +1220,7 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
                     simp = largest.simplify(1.5, preserve_topology=True)
                     if len(simp.exterior.coords) > 65:
                         simp = largest.simplify(4.0, preserve_topology=True)
-                    wgs_simp = shapely_transform(tr_to_wgs.transform, simp)
+                    wgs_simp = _project_geom(tr_to_wgs, simp)
                     coords = [[round(float(x), 6), round(float(y), 6)] for x, y in wgs_simp.exterior.coords]
                     if len(coords) >= 4:
                         simp_poly = coords
@@ -1330,7 +1334,7 @@ async def _query_rqrr_roads(
 
     def _process_rqrr_features() -> List[DetectedRoadEdge]:
         tr_to_utm, tr_to_wgs = _resolve_utm_transformers([context_polygon], fallback=((minx + maxx) / 2.0, mid_lat))
-        lot_utm = shapely_transform(tr_to_utm.transform, lot_wgs)
+        lot_utm = _project_geom(tr_to_utm, lot_wgs)
         lot_ring_utm = [tr_to_utm.transform(float(pt[0]), float(pt[1])) for pt in context_polygon]
         clip_zone = lot_utm.buffer(float(search_radius_m))
 
@@ -1345,7 +1349,7 @@ async def _query_rqrr_roads(
                 continue
             if geom.is_empty:
                 continue
-            utm_geom = shapely_transform(tr_to_utm.transform, geom)
+            utm_geom = _project_geom(tr_to_utm, geom)
             dist = float(lot_utm.distance(utm_geom))
             if dist > search_radius_m:
                 continue
@@ -1375,7 +1379,7 @@ async def _query_rqrr_roads(
                     if seg.length < 3.0:
                         continue
                     simp = seg.simplify(1.0, preserve_topology=True)
-                    wgs_line = shapely_transform(tr_to_wgs.transform, simp)
+                    wgs_line = _project_geom(tr_to_wgs, simp)
                     coords = [[round(float(x), 7), round(float(y), 7)] for x, y in wgs_line.coords]
                     if len(coords) < 2:
                         continue

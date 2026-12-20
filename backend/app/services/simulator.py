@@ -40,7 +40,6 @@ from .solar.phenology import (
 )
 from .solar.cloud_model import (
     cloud_direct_transmittance,
-    cloud_ghi_transmittance,
     apply_cloud_cover_to_irradiance,
     decompose_anisotropic_cloud_irradiance,
 )
@@ -50,16 +49,14 @@ from .solar.quebec_climatology import (
     compute_fixed_annual_tilt,
     get_monthly_cloud_and_snow,
 )
-from ..telemetry import set_active_span_attributes, with_span
+from ..telemetry import with_span
 from .occlusion.ray_math import compute_canopy_transmittance_grid, quantize_canopy_shade_levels
 from .pv.packing_engine import PVPackingEngine
 from .pv.self_shading import (
     CELL_ROWS,
     CELL_COLS,
-    _table_lon_bounds,
     calculate_array_self_shading_fraction,
     has_south_rack_obstruction,
-    calculate_row_self_shading_fraction,
     calculate_module_rack_sky_view_factor,
     compute_split_halfcut_modules_batch,
 )

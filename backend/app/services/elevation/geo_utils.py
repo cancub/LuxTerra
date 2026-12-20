@@ -6,7 +6,7 @@ import threading
 from typing import Tuple, Dict, Any, Optional, List
 import pyproj
 import shapely
-from shapely.geometry import box, Polygon
+from shapely.geometry import box
 
 
 _thread_local = threading.local()

@@ -9,7 +9,6 @@ import threading
 import uuid
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
-import requests
 import rasterio
 from rasterio.windows import from_bounds
 from shapely.geometry import box
@@ -63,6 +62,10 @@ class TileCacheManager:
             if locks is None:
                 locks = {}
                 self._download_locks = locks
+            if len(locks) > 256:
+                stale = [k for k, lk in locks.items() if k != key and not lk.locked()]
+                for k in stale:
+                    del locks[k]
             lock = locks.get(key)
             if lock is None:
                 lock = threading.Lock()

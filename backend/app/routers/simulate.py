@@ -88,7 +88,7 @@ def simulate(
         simulations_counter.add(1, {"outcome": "validation_error", "canopy_mode": canopy_mode})
         logger.warning(f"Validation error in simulation request: {e}")
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(e)
         )
     except Exception as e:
@@ -140,7 +140,7 @@ def simulate_annual(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
         logger.warning(f"Validation error in annual simulation request: {e}")
-        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e))
     except Exception as e:
         record_span_exception(e)
         logger.error(f"Unexpected error during annual simulation: {e}", exc_info=True)

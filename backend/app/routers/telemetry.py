@@ -44,7 +44,7 @@ async def ingest_otlp_signal(signal: str, request: Request):
         try:
             if int(content_length) > _MAX_PAYLOAD_BYTES:
                 raise HTTPException(
-                    status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                    status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                     detail="Telemetry payload exceeds 2MB limit",
                 )
         except ValueError:
@@ -55,7 +55,7 @@ async def ingest_otlp_signal(signal: str, request: Request):
         chunks.extend(chunk)
         if len(chunks) > _MAX_PAYLOAD_BYTES:
             raise HTTPException(
-                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
                 detail="Telemetry payload exceeds 2MB limit",
             )
     body = bytes(chunks)

@@ -141,8 +141,8 @@ def fetch_preset(preset_key: str, cache_manager: TileCacheManager, force_synthet
 
         # Second attempt: STAC API query
         try:
-            client = NRCanClient(timeout=10)
-            tiles = client.query_tiles_by_bbox(*cfg["bbox"], limit=2)
+            with NRCanClient(timeout=10) as client:
+                tiles = client.query_tiles_by_bbox(*cfg["bbox"], limit=2)
             if tiles:
                 tile = tiles[0]
                 if tile.get("dtm_url") and not dtm_cached:
