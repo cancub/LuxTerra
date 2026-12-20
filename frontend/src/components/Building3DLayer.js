@@ -266,8 +266,15 @@ export class Building3DLayer {
     if (this.map) this.map.triggerRepaint();
   }
 
-  render(gl, matrix) {
+  render(gl, args) {
     if (!this.visible || !this.program || (this.faceVertexCount === 0 && this.lineVertexCount === 0)) {
+      return;
+    }
+
+    // MapLibre GL JS v5 passes CustomRenderMethodInput ({ defaultProjectionData: { mainMatrix }, ... })
+    // whereas v4 / tests pass a 16-element matrix directly.
+    const matrix = args?.defaultProjectionData?.mainMatrix || args?.modelViewProjectionMatrix || args;
+    if (!matrix || matrix.length < 16) {
       return;
     }
 
