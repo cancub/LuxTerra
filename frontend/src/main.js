@@ -853,21 +853,29 @@ if (appContainer) {
     }
   });
 
+  let hoverRafId = null;
+  let pendingHoverPoint = null;
   map.on('mousemove', (e) => {
     if (!solarPanel3DLayer || !solarPanel3DLayer.isVisible()) return;
-    if (costEstimatorPanel && (costEstimatorPanel.isPickingHome || costEstimatorPanel.isPickingWaypoint || costEstimatorPanel.isPickingRoadEdge)) {
+    if (costEstimatorPanel && (costEstimatorPanel.isPickingHome || costEstimatorPanel.isPickingWaypoint)) {
       return;
     }
     if (map.isMoving() || (boxDrawer && (boxDrawer.isDrawingActive || boxDrawer.isResizing))) {
+      pendingHoverPoint = null;
       solarPanel3DLayer.setHoveredPanel(null);
       return;
     }
-    const canvas = map.getCanvas();
-    if (!canvas) return;
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
-    const panel = solarPanel3DLayer.findPanelAtPoint(e.point.x, e.point.y, width, height);
-    solarPanel3DLayer.setHoveredPanel(panel);
+    pendingHoverPoint = e.point;
+    if (hoverRafId !== null) return;
+    hoverRafId = requestAnimationFrame(() => {
+      hoverRafId = null;
+      const pt = pendingHoverPoint;
+      if (!pt || !solarPanel3DLayer || !solarPanel3DLayer.isVisible()) return;
+      const canvas = map.getCanvas();
+      if (!canvas) return;
+      const panel = solarPanel3DLayer.findPanelAtPoint(pt.x, pt.y, canvas.clientWidth, canvas.clientHeight);
+      solarPanel3DLayer.setHoveredPanel(panel);
+    });
   });
 
   map.on('mouseout', () => {
@@ -1745,13 +1753,25 @@ if (appContainer) {
         });
         map.triggerRepaint();
       });
-      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      try {
-        return map.getCanvas().toDataURL('image/jpeg', 0.88);
-      } catch (err) {
-        console.warn('Report canvas capture failed:', err);
-        return null;
-      }
+      return new Promise((resolve) => {
+        let settled = false;
+        const capture = () => {
+          if (settled) return;
+          settled = true;
+          try {
+            resolve(map.getCanvas().toDataURL('image/jpeg', 0.88));
+          } catch (err) {
+            console.warn('Report canvas capture failed:', err);
+            resolve(null);
+          }
+        };
+        const t = setTimeout(capture, 500);
+        map.once('render', () => {
+          clearTimeout(t);
+          capture();
+        });
+        map.triggerRepaint();
+      });
     };
 
     const fetchDaySimulation = async (targetDate) => {

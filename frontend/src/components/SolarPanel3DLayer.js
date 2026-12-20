@@ -1235,12 +1235,16 @@ export class SolarPanel3DLayer {
     const M = this.latestMvp;
     let closestPanel = null;
     let minZ = Infinity;
+    const q = this._scratchScreenQuad || (this._scratchScreenQuad = [[0, 0], [0, 0], [0, 0], [0, 0]]);
 
     for (let i = 0; i < this.panels.length; i++) {
       const p = this.panels[i];
-      const screenQuad = [];
       let behind = false;
       let avgZ = 0;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
 
       for (let j = 0; j < 4; j++) {
         const v = p.rtcVertices[j];
@@ -1254,17 +1258,21 @@ export class SolarPanel3DLayer {
           break;
         }
 
-        const ndcX = xc / wc;
-        const ndcY = yc / wc;
-        const sx = (ndcX * 0.5 + 0.5) * width;
-        const sy = (1.0 - (ndcY * 0.5 + 0.5)) * height;
-        screenQuad.push([sx, sy]);
+        const sx = ((xc / wc) * 0.5 + 0.5) * width;
+        const sy = (1.0 - ((yc / wc) * 0.5 + 0.5)) * height;
+        q[j][0] = sx;
+        q[j][1] = sy;
+        if (sx < minX) minX = sx;
+        if (sx > maxX) maxX = sx;
+        if (sy < minY) minY = sy;
+        if (sy > maxY) maxY = sy;
         avgZ += zc / wc;
       }
 
-      if (behind || screenQuad.length < 4) continue;
+      if (behind) continue;
+      if (screenX < minX || screenX > maxX || screenY < minY || screenY > maxY) continue;
 
-      if (this.pointInQuad(screenX, screenY, screenQuad)) {
+      if (this.pointInQuad(screenX, screenY, q)) {
         if (avgZ < minZ) {
           minZ = avgZ;
           closestPanel = p;

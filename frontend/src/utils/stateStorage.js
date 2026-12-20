@@ -293,6 +293,9 @@ function validateShadeOverrides(list) {
  * Load persisted app state from localStorage.
  * Falls back to default state if not found or corrupted.
  */
+let _cachedRawDefault = null;
+let _cachedDefaultState = null;
+
 export function loadAppState(customStorage = null) {
   const storage = getStorage(customStorage);
   if (!storage) {
@@ -302,7 +305,17 @@ export function loadAppState(customStorage = null) {
   try {
     const raw = storage.getItem(APP_STATE_STORAGE_KEY);
     if (!raw) {
+      if (!customStorage) {
+        _cachedRawDefault = null;
+        _cachedDefaultState = null;
+      }
       return defaultAppStateCopy();
+    }
+    if (!customStorage && raw === _cachedRawDefault && _cachedDefaultState) {
+      return {
+        ..._cachedDefaultState,
+        map: { ..._cachedDefaultState.map, center: [..._cachedDefaultState.map.center] }
+      };
     }
 
     const parsed = JSON.parse(raw);
@@ -403,7 +416,12 @@ export function saveAppState(state, customStorage = null) {
       : DEFAULT_APP_STATE.cloudCover
   };
   try {
-    storage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(sanitized));
+    const serialized = JSON.stringify(sanitized);
+    storage.setItem(APP_STATE_STORAGE_KEY, serialized);
+    if (!customStorage) {
+      _cachedRawDefault = serialized;
+      _cachedDefaultState = sanitized;
+    }
     return true;
   } catch (err) {
     // Fallback on QuotaExceededError: strip base64 thumbnails from shadeOverrides and retry
@@ -412,7 +430,12 @@ export function saveAppState(state, customStorage = null) {
         ...sanitized,
         shadeOverrides: sanitized.shadeOverrides.map(({ thumbnail, ...rest }) => rest)
       };
-      storage.setItem(APP_STATE_STORAGE_KEY, JSON.stringify(compact));
+      const compactStr = JSON.stringify(compact);
+      storage.setItem(APP_STATE_STORAGE_KEY, compactStr);
+      if (!customStorage) {
+        _cachedRawDefault = compactStr;
+        _cachedDefaultState = compact;
+      }
       return true;
     } catch (retryErr) {
       console.warn('Failed to save app state to localStorage:', retryErr || err);
@@ -502,6 +525,10 @@ export function clearAppState(customStorage = null) {
   if (!storage) return false;
   try {
     storage.removeItem(APP_STATE_STORAGE_KEY);
+    if (!customStorage) {
+      _cachedRawDefault = null;
+      _cachedDefaultState = null;
+    }
     return true;
   } catch (err) {
     console.warn('Failed to clear app state from localStorage:', err);

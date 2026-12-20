@@ -41,6 +41,8 @@ export class Building3DLayer {
     this.type = 'custom';
     this.renderingMode = '3d';
     this.visible = options.visible !== undefined ? options.visible : true;
+    this._rtcMatrix64 = new Float64Array(16);
+    this._rtcMatrix32 = new Float32Array(16);
 
     this.map = null;
     this.gl = null;
@@ -222,8 +224,9 @@ export class Building3DLayer {
       return;
     }
 
-    // Apply RTC translation to projection matrix
-    const rtcMatrix = new Float64Array(matrix);
+    // Apply RTC translation to projection matrix using pre-allocated scratch buffers
+    const rtcMatrix = this._rtcMatrix64;
+    rtcMatrix.set(matrix);
     const ax = this.anchorMerc.x;
     const ay = this.anchorMerc.y;
     const az = this.anchorMerc.z;
@@ -232,8 +235,11 @@ export class Building3DLayer {
     rtcMatrix[14] = matrix[2] * ax + matrix[6] * ay + matrix[10] * az + matrix[14];
     rtcMatrix[15] = matrix[3] * ax + matrix[7] * ay + matrix[11] * az + matrix[15];
 
+    const rtcMatrix32 = this._rtcMatrix32;
+    for (let i = 0; i < 16; i++) rtcMatrix32[i] = rtcMatrix[i];
+
     gl.useProgram(this.program);
-    gl.uniformMatrix4fv(this.uMatrixLocation, false, new Float32Array(rtcMatrix));
+    gl.uniformMatrix4fv(this.uMatrixLocation, false, rtcMatrix32);
 
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
