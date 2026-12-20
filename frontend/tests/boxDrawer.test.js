@@ -921,12 +921,20 @@ test('BoxDrawer: Shift+Click deletes panel vertex (disabling boxZoom) and toggle
   drawer.setHandlesVisible(true);
   assert.equal(drawer.getUniqueVertexCount(), 4);
 
-  // Shift+Click via map mousedown near vertex 1 deletes it without needing layer hit-test
+  // Shift+Click firing BOTH map mousedown and draw-handles-hit mousedown with same originalEvent deletes ONLY 1 vertex
   const v1Pt = map.project(panelPoly[1]);
+  const sharedOrigEvent = { shiftKey: true, ctrlKey: false, preventDefault() {} };
   map.trigger('mousedown', {
     point: { x: v1Pt.x + 2, y: v1Pt.y - 2 },
     lngLat: { lng: panelPoly[1][0], lat: panelPoly[1][1] },
-    originalEvent: { shiftKey: true, ctrlKey: false, preventDefault() {} },
+    originalEvent: sharedOrigEvent,
+    preventDefault() {}
+  });
+  map.trigger('mousedown', 'draw-handles-hit', {
+    point: { x: v1Pt.x + 2, y: v1Pt.y - 2 },
+    lngLat: { lng: panelPoly[1][0], lat: panelPoly[1][1] },
+    features: [{ properties: { vertexIndex: 1 } }],
+    originalEvent: sharedOrigEvent,
     preventDefault() {}
   });
   assert.equal(drawer.getUniqueVertexCount(), 3);

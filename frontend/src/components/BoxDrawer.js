@@ -1897,6 +1897,7 @@ export class BoxDrawer {
       const isShift = (e.originalEvent && e.originalEvent.shiftKey) || this.isShiftHeld;
 
       if (isShift && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || Boolean(this.currentPolygon))) {
+        if (e.originalEvent && e.originalEvent === this._lastVertexDeleteEvent) return;
         this._lastVertexDeleteEvent = e.originalEvent;
         this.deletePolygonVertex(feat.properties.vertexIndex);
         return;
@@ -1915,6 +1916,7 @@ export class BoxDrawer {
       const isShift = (e.originalEvent && e.originalEvent.shiftKey) || this.isShiftHeld;
 
       if (isShift && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || Boolean(this.currentPolygon))) {
+        if (e.originalEvent && e.originalEvent === this._lastVertexDeleteEvent) return;
         this._lastVertexDeleteEvent = e.originalEvent;
         this.deletePolygonVertex(feat.properties.vertexIndex);
         return;
