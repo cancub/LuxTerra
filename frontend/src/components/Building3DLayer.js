@@ -389,16 +389,16 @@ export class Building3DLayer {
       const fillCol = [0.98, 0.76, 0.16, 0.34];
       const strokeCol = [1.0, 0.94, 0.48, 0.98];
       for (const tri of this.highlightedRoofFace.tris3D || []) {
-        const w0 = toHighlightWorld(tri.p0, 0.05);
-        const w1 = toHighlightWorld(tri.p1, 0.05);
-        const w2 = toHighlightWorld(tri.p2, 0.05);
+        const w0 = toHighlightWorld(tri.p0, 0.08);
+        const w1 = toHighlightWorld(tri.p1, 0.08);
+        const w2 = toHighlightWorld(tri.p2, 0.08);
         pushVert(faceArr, w0.merc, fillCol, w0.dLon, w0.dLat, 0.0);
         pushVert(faceArr, w1.merc, fillCol, w1.dLon, w1.dLat, 0.0);
         pushVert(faceArr, w2.merc, fillCol, w2.dLon, w2.dLat, 0.0);
       }
       for (const edge of this.highlightedRoofFace.perimeterEdges3D || []) {
-        const w0 = toHighlightWorld(edge.p0, 0.08);
-        const w1 = toHighlightWorld(edge.p1, 0.08);
+        const w0 = toHighlightWorld(edge.p0, 0.12);
+        const w1 = toHighlightWorld(edge.p1, 0.12);
         pushVert(lineArr, w0.merc, strokeCol, w0.dLon, w0.dLat, 0.0);
         pushVert(lineArr, w1.merc, strokeCol, w1.dLon, w1.dLat, 0.0);
       }

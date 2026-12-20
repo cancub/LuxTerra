@@ -824,16 +824,39 @@ export function extractBuildingRoofFaces(overrides) {
       const mPerLon = mesh.mPerLon;
 
       groups.forEach((g, faceIndex) => {
-        const [nx, ny, nz] = g.normal;
-        // Convert each roof triangle in this coplanar face to a closed 2D WGS84 ring
-        // and compute their exact 2D geometric union so concave/fan-triangulated roofs
-        // never drop a triangular chunk.
+        // Compute area-weighted plane normal & offset so tiny rounding noise in a narrow
+        // notch triangle cannot tilt the plane and cause depth-clipping across the roof.
+        let sumNx = 0;
+        let sumNy = 0;
+        let sumNz = 0;
+        let sumCx = 0;
+        let sumCy = 0;
+        let sumCz = 0;
+        let totalWeight = 0;
+        const origVerts = [];
         const triRingsWgs84 = [];
+
         for (const tri of g.tris) {
           const area2 =
             (tri.p1[0] - tri.p0[0]) * (tri.p2[1] - tri.p0[1]) -
             (tri.p1[1] - tri.p0[1]) * (tri.p2[0] - tri.p0[0]);
-          if (Math.abs(area2) < 1e-4) continue;
+          const w = Math.abs(area2);
+          if (w < 1e-4) continue;
+          let [tnx, tny, tnz] = computeTriNormal(tri.p0, tri.p1, tri.p2);
+          if (tnz < 0) {
+            tnx = -tnx;
+            tny = -tny;
+            tnz = -tnz;
+          }
+          sumNx += tnx;
+          sumNy += tny;
+          sumNz += tnz;
+          sumCx += w * ((tri.p0[0] + tri.p1[0] + tri.p2[0]) / 3);
+          sumCy += w * ((tri.p0[1] + tri.p1[1] + tri.p2[1]) / 3);
+          sumCz += w * ((tri.p0[2] + tri.p1[2] + tri.p2[2]) / 3);
+          totalWeight += w;
+          origVerts.push(tri.p0, tri.p1, tri.p2);
+
           const pts3 = area2 >= 0 ? [tri.p0, tri.p1, tri.p2] : [tri.p0, tri.p2, tri.p1];
           const r = pts3.map((p) => [
             Number((cLon + p[0] / mPerLon).toFixed(7)),
@@ -842,7 +865,14 @@ export function extractBuildingRoofFaces(overrides) {
           r.push([r[0][0], r[0][1]]);
           triRingsWgs84.push(r);
         }
-        if (triRingsWgs84.length === 0) return;
+        if (triRingsWgs84.length === 0 || totalWeight <= 0) return;
+
+        const nLen = Math.hypot(sumNx, sumNy, sumNz) || 1;
+        const nx = sumNx / nLen;
+        const ny = sumNy / nLen;
+        const nz = sumNz / nLen;
+        const planeD =
+          (nx * sumCx + ny * sumCy + nz * sumCz) / totalWeight;
 
         const ring = triRingsWgs84.length === 1
           ? triRingsWgs84[0]
@@ -853,13 +883,29 @@ export function extractBuildingRoofFaces(overrides) {
         const areaM2 = dims.areaM2 || 0;
         if (areaM2 < 0.5) return;
 
-        // Build exact 3D perimeter edges & clean 3D fill triangles lying on the roof plane
+        // Evaluate exact 3D height at each outer boundary vertex (snapping to original roof
+        // vertices when within 5 cm, otherwise evaluating the area-weighted roof plane)
+        const evalRoofZ = (x, y) => {
+          let bestZ = null;
+          let bestD2 = 0.05 * 0.05;
+          for (const v of origVerts) {
+            const dx = v[0] - x;
+            const dy = v[1] - y;
+            const d2 = dx * dx + dy * dy;
+            if (d2 < bestD2) {
+              bestD2 = d2;
+              bestZ = v[2];
+            }
+          }
+          if (bestZ !== null) return bestZ;
+          return Math.max(0, (planeD - nx * x - ny * y) / nz);
+        };
+
         const openRing = openPolygonRing(ring);
         const perimeterLocal3D = openRing.map(([lon, lat]) => {
           const x = (lon - cLon) * mPerLon;
           const y = (lat - cLat) * METERS_PER_DEG_LAT;
-          const z = Math.max(0, (g.d - nx * x - ny * y) / nz);
-          return [x, y, z];
+          return [x, y, evalRoofZ(x, y)];
         });
         const perimeterEdges3D = [];
         for (let i = 0; i < perimeterLocal3D.length; i++) {
@@ -869,7 +915,7 @@ export function extractBuildingRoofFaces(overrides) {
           });
         }
 
-        // Triangulate the clean outer boundary in 2D and lift to the roof plane for crisp 3D highlight fill
+        // Triangulate the clean outer boundary in 2D and lift each vertex to its exact roof z
         const local2D = perimeterLocal3D.map(([x, y]) => [x, y]);
         let signedA = 0;
         for (let i = 0; i < local2D.length; i++) {
@@ -878,7 +924,7 @@ export function extractBuildingRoofFaces(overrides) {
         }
         if (signedA < 0) local2D.reverse();
         const fillTris2D = triangulatePolygon2D(local2D);
-        const lift3D = ([x, y]) => [x, y, Math.max(0, (g.d - nx * x - ny * y) / nz)];
+        const lift3D = ([x, y]) => [x, y, evalRoofZ(x, y)];
         const tris3D = fillTris2D.length > 0
           ? fillTris2D.map(([a, b, c]) => ({ p0: lift3D(a), p1: lift3D(b), p2: lift3D(c) }))
           : g.tris.map((t) => ({ p0: t.p0, p1: t.p1, p2: t.p2 }));

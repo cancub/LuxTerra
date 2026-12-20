@@ -1874,9 +1874,19 @@ input:focus, select:focus {
 .shape-context-row {
   display: flex;
   width: 100%;
+  gap: 6px;
+  align-items: stretch;
 }
 
-.shape-panel-area-row .btn-add-panel-area,
+.shape-panel-area-row .btn {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  justify-content: center;
+  white-space: nowrap;
+}
+
 .shape-context-row .btn-context-toggle {
   width: 100%;
   height: 30px;
