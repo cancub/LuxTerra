@@ -1889,10 +1889,21 @@ if (appContainer) {
 
       const visuals = {
         siteOverview: null,
-        solarPotential: null,
+        winterSolarPotential: null,
+        winterSolarPotentialRefKwhM2: null,
+        summerSolarPotential: null,
+        summerSolarPotentialRefKwhM2: null,
+        potentialScale: currentPotentialScale || 'colorblind',
         canopyGeology: null,
         winterShadows: [],
         summerShadows: []
+      };
+
+      const getClearSkyRefKwhM2 = (simData) => {
+        const sp = simData?.solar_potential;
+        if (!sp) return null;
+        const totalWh = (Number(sp.clear_sky_direct_wh_m2) || 0) + (Number(sp.clear_sky_diffuse_wh_m2) || 0);
+        return totalWh > 0 ? totalWh / 1000 : null;
       };
 
       // 1. Site Overview & Constraints
@@ -1903,22 +1914,15 @@ if (appContainer) {
       visuals.siteOverview = await waitForIdleAndCapture();
       costEstimatorPanel.setConstraintsOverlayForced(false);
 
-      // 2. Solar Potential Heatmap
-      setWinStatus('Capturing Daily Solar Potential Heatmap…');
-      if (rawSimulationData?.solar_potential || currentSimulationData?.solar_potential) {
-        layerToggle.setOverlays({ shadows: false, potential: true, canopy: false, geology: false });
-        visuals.solarPotential = await waitForIdleAndCapture();
-      }
-
-      // 3. LiDAR Canopy & Site Modifications
+      // 2. LiDAR Canopy & Site Modifications
       setWinStatus('Capturing LiDAR Canopy &amp; Site Modifications…');
       boxDrawer.setVisibleOverrideType('__all__');
       layerToggle.setOverlays({ shadows: false, potential: false, canopy: true, geology: true });
       visuals.canopyGeology = await waitForIdleAndCapture();
       boxDrawer.setVisibleOverrideType(null);
 
-      // 4. Winter Solstice (Dec 21, Clear Sky)
-      setWinStatus('Simulating &amp; capturing Winter Solstice (Dec 21) shadows…');
+      // 3. Winter Solstice (Dec 21, Clear Sky): Solar Potential + Shadows
+      setWinStatus('Simulating &amp; capturing Winter Solstice (Dec 21) solar potential &amp; shadows…');
       let winterRaw = null;
       try {
         winterRaw = await fetchDaySimulation('2026-12-21');
@@ -1928,6 +1932,13 @@ if (appContainer) {
       if (winterRaw && !reportWin.closed) {
         currentCloudCover = 0;
         applySimulationData(winterRaw, '__report_winter__');
+        if (winterRaw?.solar_potential || currentSimulationData?.solar_potential) {
+          boxDrawer.setVisibleOverrideType('remove_canopy');
+          layerToggle.setOverlays({ shadows: false, potential: true, canopy: false, geology: false });
+          visuals.winterSolarPotential = await waitForIdleAndCapture();
+          visuals.winterSolarPotentialRefKwhM2 = getClearSkyRefKwhM2(winterRaw || currentSimulationData);
+          boxDrawer.setVisibleOverrideType(null);
+        }
         layerToggle.setOverlays({ shadows: true, potential: false, canopy: false, geology: false });
         for (const [hr, label] of [[9.5, '09:30 AM'], [12.0, '12:00 PM (Solar Noon)'], [14.5, '02:30 PM']]) {
           const hit = findStepClosestToHour(currentSimulationData?.timeseries, hr);
@@ -1946,8 +1957,8 @@ if (appContainer) {
         }
       }
 
-      // 5. Summer Solstice (Jun 21, Clear Sky)
-      setWinStatus('Simulating &amp; capturing Summer Solstice (Jun 21) shadows…');
+      // 4. Summer Solstice (Jun 21, Clear Sky): Solar Potential + Shadows
+      setWinStatus('Simulating &amp; capturing Summer Solstice (Jun 21) solar potential &amp; shadows…');
       let summerRaw = null;
       try {
         summerRaw = await fetchDaySimulation('2026-06-21');
@@ -1957,6 +1968,13 @@ if (appContainer) {
       if (summerRaw && !reportWin.closed) {
         currentCloudCover = 0;
         applySimulationData(summerRaw, '__report_summer__');
+        if (summerRaw?.solar_potential || currentSimulationData?.solar_potential) {
+          boxDrawer.setVisibleOverrideType('remove_canopy');
+          layerToggle.setOverlays({ shadows: false, potential: true, canopy: false, geology: false });
+          visuals.summerSolarPotential = await waitForIdleAndCapture();
+          visuals.summerSolarPotentialRefKwhM2 = getClearSkyRefKwhM2(summerRaw || currentSimulationData);
+          boxDrawer.setVisibleOverrideType(null);
+        }
         layerToggle.setOverlays({ shadows: true, potential: false, canopy: false, geology: false });
         for (const [hr, label] of [[9.0, '09:00 AM'], [12.0, '12:00 PM (Solar Noon)'], [15.5, '03:30 PM']]) {
           const hit = findStepClosestToHour(currentSimulationData?.timeseries, hr);

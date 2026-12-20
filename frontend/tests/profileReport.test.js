@@ -77,7 +77,11 @@ test('buildProfileReportHtml includes all visuals, cost breakdown, and regulator
     overridesSummary: [{ label: 'Remove Canopy', color: '#ef4444', count: 1, areaM2: 2150 }],
     visuals: {
       siteOverview: 'data:image/jpeg;base64,AAA',
-      solarPotential: 'data:image/jpeg;base64,BBB',
+      winterSolarPotential: 'data:image/jpeg;base64,BBB1',
+      winterSolarPotentialRefKwhM2: 2.35,
+      summerSolarPotential: 'data:image/jpeg;base64,BBB2',
+      summerSolarPotentialRefKwhM2: 7.82,
+      potentialScale: 'colorblind',
       canopyGeology: 'data:image/jpeg;base64,CCC',
       winterShadows: [{ dataUrl: 'data:image/jpeg;base64,DDD', label: '12:00 PM', caption: 'AC Output: 11.2 kW' }],
       summerShadows: [{ dataUrl: 'data:image/jpeg;base64,EEE', label: '12:00 PM', caption: 'AC Output: 18.9 kW' }]
@@ -86,6 +90,16 @@ test('buildProfileReportHtml includes all visuals, cost breakdown, and regulator
 
   assert.ok(html.includes('Gore &lt;Test&gt; Lot'));
   assert.ok(html.includes('data:image/jpeg;base64,AAA'));
+  assert.ok(html.includes('data:image/jpeg;base64,BBB1'));
+  assert.ok(html.includes('data:image/jpeg;base64,BBB2'));
+  assert.ok(html.includes('Winter Solstice Solar Potential (Dec 21)'));
+  assert.ok(html.includes('Summer Solstice Solar Potential (Jun 21)'));
+  assert.ok(html.includes('Already Cleared'));
+  assert.ok(html.includes('Planned Clearings'));
+  assert.ok(html.includes('What the colors show:'));
+  assert.ok(html.includes('What it is relative to:'));
+  assert.ok(html.includes('2.35 kWh/m²'));
+  assert.ok(html.includes('7.82 kWh/m²'));
   assert.ok(html.includes('data:image/jpeg;base64,DDD'));
   assert.ok(html.includes('data:image/jpeg;base64,EEE'));
   assert.ok(html.includes('Cost Breakdown &amp; 25-Year Financial Analysis'));

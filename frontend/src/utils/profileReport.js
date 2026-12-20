@@ -234,6 +234,59 @@ function renderSnapshotCard(imgDataUrl, title, caption = '') {
   `;
 }
 
+function renderSolsticePotentialPage({
+  imgDataUrl,
+  heading,
+  dateLabel,
+  seasonNote,
+  refKwhM2 = null,
+  scale = 'colorblind'
+}) {
+  if (typeof imgDataUrl !== 'string' || !SAFE_IMAGE_DATA_URI_RE.test(imgDataUrl.trim())) return '';
+  const isRainbow = scale === 'rainbow';
+  const gradientCss = isRainbow
+    ? 'linear-gradient(90deg, #1e40af 0%, #06b6d4 25%, #22c55e 50%, #facc15 75%, #ef4444 100%)'
+    : 'linear-gradient(90deg, #1e3a8a 0%, #3b82f6 25%, #e2e8f0 50%, #f87171 75%, #dc2626 100%)';
+  const midLabel = isRainbow ? '50% (Green · Moderate)' : '50% (Neutral · Moderate)';
+  const refClause = Number.isFinite(refKwhM2) && refKwhM2 > 0
+    ? ` (${refKwhM2.toFixed(2)} kWh/m² total clear-sky direct + diffuse irradiance on ${dateLabel})`
+    : '';
+
+  return `
+    <div class="page-break"></div>
+    <section class="potential-page">
+      <h2>${escapeHtml(heading)}</h2>
+      <figure class="snap-card potential-hero-snap">
+        <img src="${escapeHtml(imgDataUrl.trim())}" alt="${escapeHtml(heading)}" />
+        <figcaption>
+          <strong>${escapeHtml(dateLabel)} · Clear-Sky Daily Solar Potential with Clearing Overlays</strong>
+          <span>${escapeHtml(seasonNote)}</span>
+        </figcaption>
+      </figure>
+      <div class="potential-legend-box">
+        <div class="potential-scale-header">
+          <strong>Daily Solar Potential Color Scale (0% – 100%)</strong>
+          <span>${isRainbow ? 'Rainbow Spectrum' : 'Colorblind-Safe RdBu Scale'}</span>
+        </div>
+        <div class="potential-scale-bar" style="background:${gradientCss};"></div>
+        <div class="potential-scale-ticks">
+          <span>0% (Deep Blue · Heavily Shaded)</span>
+          <span>${midLabel}</span>
+          <span>100% (Red · Full Unimpeded Sun)</span>
+        </div>
+        <div class="potential-overlay-legend">
+          <span><i class="swatch-poly" style="background:rgba(20,184,166,0.22);border-color:#14b8a6;"></i><strong>Already Cleared</strong> (trees already removed since LiDAR scan)</span>
+          <span><i class="swatch-poly" style="background:rgba(239,68,68,0.20);border-color:#ef4444;"></i><strong>Planned Clearings</strong> (Remove Canopy zones)</span>
+        </div>
+        <div class="potential-explain">
+          <p><strong>What the colors show:</strong> Each 1 m² ground pixel represents the percentage (0%–100%) of total daily clear-sky solar energy (direct sunlight + diffuse sky light) reaching that location after accounting for 3D terrain elevation, tree canopy height and seasonal leaf transmittance, buildings, and your already-cleared and planned clearing zones.</p>
+          <p><strong>What it is relative to:</strong> 100% is normalized to an unobstructed, completely unshaded clear-sky day on <strong>${escapeHtml(dateLabel)}</strong> at this site's latitude${escapeHtml(refClause)}. Values are relative to that solstice day's own maximum clear-sky potential (not to the opposite season).</p>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
 /**
  * Build the complete standalone HTML document for a LuxTerra profile report.
  */
@@ -595,11 +648,69 @@ export function buildProfileReportHtml({
       break-inside: avoid;
     }
     .page-break { page-break-before: always; }
+    .potential-page { break-inside: avoid; }
+    .potential-hero-snap { margin-bottom: 12px; }
+    .potential-hero-snap img { max-height: 460px; width: 100%; object-fit: cover; }
+    .potential-legend-box {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      background: var(--surface);
+      break-inside: avoid;
+    }
+    .potential-scale-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 0.82rem;
+      margin-bottom: 6px;
+    }
+    .potential-scale-header span { color: var(--subtle); font-size: 0.76rem; }
+    .potential-scale-bar {
+      height: 14px;
+      border-radius: 999px;
+      border: 1px solid rgba(15, 23, 42, 0.14);
+      margin-bottom: 4px;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .potential-scale-ticks {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.74rem;
+      color: var(--muted);
+      margin-bottom: 10px;
+    }
+    .potential-overlay-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 16px;
+      font-size: 0.78rem;
+      color: var(--ink);
+      padding: 8px 0;
+      border-top: 1px solid var(--border);
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 10px;
+    }
+    .potential-overlay-legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch-poly {
+      display: inline-block;
+      width: 14px;
+      height: 10px;
+      border-radius: 2px;
+      border: 2px solid;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+    .potential-explain { font-size: 0.8rem; color: var(--muted); display: flex; flex-direction: column; gap: 6px; }
+    .potential-explain p { margin: 0; }
+    .potential-explain strong { color: var(--ink); }
     @media print {
       .toolbar { display: none; }
       body { max-width: none; padding: 0; font-size: 11.5px; }
       .kpi-grid { gap: 8px; }
       .snap-card img { max-height: 230px; }
+      .potential-hero-snap img { max-height: 430px; }
     }
   </style>
 </head>
@@ -647,13 +758,33 @@ export function buildProfileReportHtml({
     </div>
   </section>
 
-  <h2>1. Site Overview, Solar Potential &amp; LiDAR Canopy</h2>
+  <h2>1. Site Overview &amp; LiDAR Canopy</h2>
   ${visuals.siteOverview ? `<div class="hero-snap">${renderSnapshotCard(visuals.siteOverview, 'Site Overview & Constraints', 'Satellite view with solar arrays, Home tie-in, 3D trench route, cadastre lot, wetlands, GRHQ streams, and 15 m buffers')}</div>` : ''}
-  <div class="snap-grid-2">
-    ${renderSnapshotCard(visuals.solarPotential, 'Daily Solar Potential Heatmap', 'Blue (0) = heavily shaded · Red (100) = peak unimpeded sun exposure')}
-    ${renderSnapshotCard(visuals.canopyGeology, 'LiDAR Canopy & Site Modifications', 'Green = tree canopy CHM · Amber = geology · Purple = buildings · Teal = already cleared · Red = remove canopy')}
-  </div>
+  ${visuals.canopyGeology || visuals.solarPotential ? `
+    <div class="${visuals.canopyGeology && visuals.solarPotential ? 'snap-grid-2' : 'hero-snap'}">
+      ${renderSnapshotCard(visuals.canopyGeology, 'LiDAR Canopy & Site Modifications', 'Green = tree canopy CHM · Amber = geology · Purple = buildings · Teal = already cleared · Red = planned clearings')}
+      ${!visuals.winterSolarPotential && !visuals.summerSolarPotential ? renderSnapshotCard(visuals.solarPotential, 'Daily Solar Potential Heatmap', 'Blue (0%) = heavily shaded · Red (100%) = peak unimpeded clear-sky sun exposure for the simulated date') : ''}
+    </div>
+  ` : ''}
   ${overridesRowsHtml}
+
+  ${renderSolsticePotentialPage({
+    imgDataUrl: visuals.winterSolarPotential,
+    heading: 'Winter Solstice Solar Potential (Dec 21)',
+    dateLabel: 'December 21 (Winter Solstice)',
+    seasonNote: 'Lowest sun angle of the year (~20.8° peak elevation in southern Québec) with winter deciduous canopy transmittance.',
+    refKwhM2: visuals.winterSolarPotentialRefKwhM2,
+    scale: visuals.potentialScale || 'colorblind'
+  })}
+
+  ${renderSolsticePotentialPage({
+    imgDataUrl: visuals.summerSolarPotential,
+    heading: 'Summer Solstice Solar Potential (Jun 21)',
+    dateLabel: 'June 21 (Summer Solstice)',
+    seasonNote: 'Highest sun angle and longest daylight duration of the year (~67.8° peak elevation in southern Québec) with full summer leaf-on canopy.',
+    refKwhM2: visuals.summerSolarPotentialRefKwhM2,
+    scale: visuals.potentialScale || 'colorblind'
+  })}
 
   <div class="page-break"></div>
   <h2>2. Solstice Shadow Study &amp; Production Curves</h2>
