@@ -1022,15 +1022,18 @@ if (appContainer) {
 
   function syncCostEstimatorContext(simData = currentSimulationData) {
     if (!costEstimatorPanel) return;
+    const hasPanels = hasUserPanelArea();
     const layout = simData?.layout || null;
     const summary = simData?.daily_summary || null;
-    const totalPanels = layout?.total_panels ?? summary?.total_panels ?? 0;
-    const installedDcKw = layout?.installed_dc_kw ?? summary?.installed_dc_kw ?? 0;
+    const totalPanels = hasPanels ? (layout?.total_panels ?? summary?.total_panels ?? 0) : 0;
+    const installedDcKw = hasPanels ? (layout?.installed_dc_kw ?? summary?.installed_dc_kw ?? 0) : 0;
     // Nominal AC inverter capacity (standard 1.25 DC/AC ratio), invariant to the active calendar date
     const acCapacityKw = installedDcKw > 0 ? Number((installedDcKw / 1.25).toFixed(2)) : 0;
-    const panelPolygons = Array.isArray(currentPolygons) && currentPolygons.length > 0
-      ? currentPolygons
-      : (currentPolygon ? [currentPolygon] : []);
+    const panelPolygons = hasPanels
+      ? (Array.isArray(currentPolygons) && currentPolygons.length > 0
+          ? currentPolygons
+          : (currentPolygon ? [currentPolygon] : []))
+      : [];
     const pvCfg = pvConfigPanel?.getConfig?.() || {};
     costEstimatorPanel.setSimulationContext({
       panelCount: totalPanels,
@@ -1038,12 +1041,12 @@ if (appContainer) {
       acCapacityKw,
       deploymentMode: simData?.metadata?.deployment_mode || pvCfg.deploymentMode || 'ground_mount',
       panelPolygons,
-      polygon: currentPolygon || null,
+      polygon: hasPanels ? (currentPolygon || null) : null,
       contextPolygon: currentContextPolygon || null,
-      solarBbox: currentBbox || null,
-      bbox: currentContextBbox || currentBbox || null,
+      solarBbox: hasPanels ? (currentBbox || null) : null,
+      bbox: currentContextBbox || (hasPanels ? currentBbox : null) || null,
       shadeOverrides: currentOverrides || [],
-      dailyEnergyKwh: summary?.total_daily_kwh || summary?.total_energy_kwh || 0,
+      dailyEnergyKwh: hasPanels ? (summary?.total_daily_kwh || summary?.total_energy_kwh || 0) : 0,
       pvConfig: {
         moduleEfficiency: simData?.metadata?.module_efficiency ?? pvCfg.moduleEfficiency,
         systemDerate: simData?.metadata?.system_derate ?? pvCfg.systemDerate,

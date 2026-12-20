@@ -1117,15 +1117,31 @@ export class CostEstimatorPanel {
   }
 
   async _refreshAnnualIfNeeded(force = false) {
-    const solarBbox = this.context.solarBbox || this.context.bbox;
-    if (!Array.isArray(solarBbox) || solarBbox.length < 4 || !(this.context.installedDcKw > 0)) {
+    const panelPolygons = Array.isArray(this.context.panelPolygons) && this.context.panelPolygons.length > 0
+      ? this.context.panelPolygons
+      : (this.context.polygon ? [this.context.polygon] : []);
+    const solarBbox = this.context.solarBbox;
+    if (
+      panelPolygons.length === 0 ||
+      !Array.isArray(solarBbox) ||
+      solarBbox.length < 4 ||
+      !(this.context.installedDcKw > 0)
+    ) {
+      if (this._annualAbort) {
+        this._annualAbort.abort();
+        this._annualAbort = null;
+      }
+      if (this.annualSimulation || this.isLoadingAnnual || this.annualError) {
+        this.annualSimulation = null;
+        this.isLoadingAnnual = false;
+        this.annualError = null;
+        this._lastAnnualKey = null;
+        this.recomputeAndRender();
+      }
       return;
     }
 
     const pv = this.context.pvConfig || {};
-    const panelPolygons = Array.isArray(this.context.panelPolygons) && this.context.panelPolygons.length > 0
-      ? this.context.panelPolygons
-      : (this.context.polygon ? [this.context.polygon] : []);
     const overrides = (this.context.shadeOverrides || []).map((ov) => ({
       type: ov.type,
       ...(ov.polygon ? { polygon: ov.polygon } : { center: ov.center, radius_m: ov.radius_m }),
