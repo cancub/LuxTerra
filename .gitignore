@@ -57,9 +57,6 @@ data/profiles/
 k8s/luxterra.yaml
 scripts/deploy.sh
 
-# Local planning notes
-plans/
-
 # IDE & OS
 .vscode/
 .idea/
