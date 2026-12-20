@@ -172,7 +172,7 @@ export class Building3DLayer {
   }
 
   setHiddenBuildingIds(ids) {
-    this.hiddenBuildingIds = new Set(Array.isArray(ids) ? ids : []);
+    this.hiddenBuildingIds = new Set(ids ? Array.from(ids) : []);
     this._rebuildGeometry();
   }
 

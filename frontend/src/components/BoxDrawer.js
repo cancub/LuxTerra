@@ -1041,7 +1041,7 @@ export class BoxDrawer {
   }
 
   setHiddenPanelIndices(indices) {
-    this.hiddenPanelIndices = new Set(Array.isArray(indices) ? indices : []);
+    this.hiddenPanelIndices = new Set(indices ? Array.from(indices) : []);
     if (this.currentPolygon) {
       this.renderFinalShape(this.currentPolygon, this.isClamped || false);
     }
@@ -1049,7 +1049,7 @@ export class BoxDrawer {
   }
 
   setHiddenOverrideIds(ids) {
-    this.hiddenOverrideIds = new Set(Array.isArray(ids) ? ids : []);
+    this.hiddenOverrideIds = new Set(ids ? Array.from(ids) : []);
     this.renderOverrideCircles();
   }
 
