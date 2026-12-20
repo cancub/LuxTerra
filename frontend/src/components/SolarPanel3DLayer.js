@@ -101,6 +101,7 @@ export class SolarPanel3DLayer {
     this.anchorMerc = { x: 0, y: 0, z: 0 };
     this.layout = null;
     this.pendingLayout = null;
+    this.hiddenPanelPolygons = [];
 
     // Cached raw arrays for testing and inspection
     this.faceVertices = null;
@@ -458,8 +459,49 @@ export class SolarPanel3DLayer {
    * - Pre-sized Float32Array for 72-cell panel face vertices with static XYZ positions
    * - Precomputed per-cell geographic coordinates for fast per-frame color updates
    */
+  setHiddenPanelPolygons(polygons) {
+    this.hiddenPanelPolygons = Array.isArray(polygons)
+      ? polygons.filter((p) => Array.isArray(p) && p.length >= 3)
+      : [];
+    if (this.layout) {
+      this.buildGeometry(this.layout, this.currentSun, this.currentMasks);
+      if (this.map) this.map.triggerRepaint();
+    }
+  }
+
+  _isTableHidden(tbl) {
+    if (!this.hiddenPanelPolygons || this.hiddenPanelPolygons.length === 0) return false;
+    let lon = null;
+    let lat = null;
+    if (Array.isArray(tbl.center_wgs84) && tbl.center_wgs84.length >= 2) {
+      lon = Number(tbl.center_wgs84[0]);
+      lat = Number(tbl.center_wgs84[1]);
+    } else if (Array.isArray(tbl.corners_wgs84) && tbl.corners_wgs84.length >= 4) {
+      let sx = 0, sy = 0;
+      for (let i = 0; i < 4; i++) {
+        sx += Number(tbl.corners_wgs84[i][0]) || 0;
+        sy += Number(tbl.corners_wgs84[i][1]) || 0;
+      }
+      lon = sx / 4;
+      lat = sy / 4;
+    }
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return false;
+    for (const ring of this.hiddenPanelPolygons) {
+      let inside = false;
+      for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = Number(ring[i][0]), yi = Number(ring[i][1]);
+        const xj = Number(ring[j][0]), yj = Number(ring[j][1]);
+        const intersect = ((yi > lat) !== (yj > lat)) && (lon < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-18) + xi);
+        if (intersect) inside = !inside;
+      }
+      if (inside) return true;
+    }
+    return false;
+  }
+
   buildStaticLayoutCache(layout) {
-    const tables = layout && layout.tables;
+    const rawTables = layout && layout.tables;
+    const tables = rawTables ? rawTables.filter((tbl) => !this._isTableHidden(tbl)) : [];
     if (!tables || tables.length === 0) {
       this._cachedLayout = null;
       this._panelRenderSpecs = [];

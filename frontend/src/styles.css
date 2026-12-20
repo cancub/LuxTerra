@@ -5805,3 +5805,14 @@ body.wizard-active .wand-preview-bar {
     top: 62px !important;
   }
 }
+
+/* Per-item visual visibility toggle (hides map rendering only, keeps calculations intact) */
+.override-item.is-visual-hidden .override-item-title,
+.override-item.is-visual-hidden .view-item-thumb {
+  opacity: 0.45;
+}
+.btn-toggle-visibility.is-hidden-active {
+  color: var(--accent, #ea580c);
+  background: rgba(234, 88, 12, 0.12);
+  border-color: rgba(234, 88, 12, 0.35);
+}

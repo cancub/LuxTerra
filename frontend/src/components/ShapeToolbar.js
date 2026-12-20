@@ -277,6 +277,7 @@ export class ShapeToolbar {
     onGenerateFullReport,
     onGetSuggestedName,
     onSessionUpdate,
+    onVisualVisibilityChange,
     initialOverrides,
     showToast
   }) {
@@ -306,7 +307,10 @@ export class ShapeToolbar {
     this.onGenerateFullReport = onGenerateFullReport || null;
     this.onGetSuggestedName = onGetSuggestedName || (() => '');
     this.onSessionUpdate = onSessionUpdate || (() => {});
+    this.onVisualVisibilityChange = onVisualVisibilityChange || (() => {});
     this.showToast = showToast || console.log;
+    this.hiddenPanelIndices = new Set();
+    this.hiddenBuildingIds = new Set();
 
     this.savedViews = this.loadSavedViews();
     this.sessionEmail = null;
@@ -1757,6 +1761,7 @@ export class ShapeToolbar {
     this.loadedViewSnapshot = null;
     this.currentOverrides = [];
     this.loadedOverridesSnapshot = [];
+    this.resetVisualVisibility();
     if (this.shapeNameInput) this.shapeNameInput.value = '';
     this.boxDrawer?.setShadeOverrides?.([]);
     this.renderOverrideList();
@@ -2166,6 +2171,7 @@ export class ShapeToolbar {
     this.loadedDateSnapshot = view.date || null;
     this.currentOverrides = this.cloneOverrides(view.shadeOverrides || []);
     this.loadedOverridesSnapshot = this.cloneOverrides(view.shadeOverrides || []);
+    this.resetVisualVisibility();
     this.boxDrawer?.setShadeOverrides?.(this.currentOverrides);
     this.renderOverrideList();
     this.shapeHistory.reset(this.loadedShapeSnapshot);
@@ -3018,12 +3024,74 @@ export class ShapeToolbar {
     });
   }
 
+  resetVisualVisibility() {
+    this.hiddenPanelIndices = new Set();
+    this.hiddenBuildingIds = new Set();
+    this._syncVisualVisibility();
+  }
+
+  _syncVisualVisibility() {
+    const selection = this.boxDrawer?.getSelection?.();
+    const panelPolys = Array.isArray(selection?.polygons) ? selection.polygons : [];
+    const prunedPanels = new Set();
+    const hiddenPanelPolygons = [];
+    for (const idx of this.hiddenPanelIndices) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < panelPolys.length) {
+        prunedPanels.add(idx);
+        hiddenPanelPolygons.push(panelPolys[idx]);
+      }
+    }
+    this.hiddenPanelIndices = prunedPanels;
+
+    const validBuildingIds = new Set(
+      (this.currentOverrides || []).filter((ov) => ov && ov.type === 'building').map((ov) => ov.id)
+    );
+    const prunedBuildings = new Set();
+    for (const id of this.hiddenBuildingIds) {
+      if (validBuildingIds.has(id)) {
+        prunedBuildings.add(id);
+      }
+    }
+    this.hiddenBuildingIds = prunedBuildings;
+
+    this.boxDrawer?.setHiddenPanelIndices?.(this.hiddenPanelIndices);
+    this.boxDrawer?.setHiddenOverrideIds?.(this.hiddenBuildingIds);
+    this.building3DLayer?.setHiddenBuildingIds?.(this.hiddenBuildingIds);
+    this.onVisualVisibilityChange({
+      hiddenPanelIndices: new Set(this.hiddenPanelIndices),
+      hiddenPanelPolygons,
+      hiddenBuildingIds: new Set(this.hiddenBuildingIds)
+    });
+  }
+
+  togglePanelVisibility(index) {
+    if (this.hiddenPanelIndices.has(index)) {
+      this.hiddenPanelIndices.delete(index);
+    } else {
+      this.hiddenPanelIndices.add(index);
+    }
+    this._syncVisualVisibility();
+    this.renderOverrideList();
+  }
+
+  toggleBuildingVisibility(overrideId) {
+    if (this.hiddenBuildingIds.has(overrideId)) {
+      this.hiddenBuildingIds.delete(overrideId);
+    } else {
+      this.hiddenBuildingIds.add(overrideId);
+    }
+    this._syncVisualVisibility();
+    this.renderOverrideList();
+  }
+
   deleteOverride(overrideId) {
     this.closeOverlapMergePrompt();
     recordClientAction('override_delete');
     this.boxDrawer?.setHoveredOverrideId?.(null);
+    this.hiddenBuildingIds.delete(overrideId);
     this.currentOverrides = this.currentOverrides.filter((ov) => ov.id !== overrideId);
     this.boxDrawer?.setShadeOverrides?.(this.currentOverrides);
+    this._syncVisualVisibility();
     this.renderOverrideList();
     this.refreshModificationState();
     this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
@@ -3038,7 +3106,14 @@ export class ShapeToolbar {
     if (polys.length <= 1) {
       this.isBlankEditSession = true;
     }
+    const nextHidden = new Set();
+    for (const idx of this.hiddenPanelIndices) {
+      if (idx < index) nextHidden.add(idx);
+      else if (idx > index) nextHidden.add(idx - 1);
+    }
+    this.hiddenPanelIndices = nextHidden;
     this.boxDrawer?.removePolygonAt?.(index);
+    this._syncVisualVisibility();
     this.renderOverrideList();
     this.refreshModificationState();
     this.newProfileWizard?.refresh?.();
@@ -3322,7 +3397,8 @@ export class ShapeToolbar {
         const item = document.createElement('div');
         const highlightKey = `panel:${pIdx}`;
         const isSelected = this._selectedHighlightKey === highlightKey;
-        item.className = `override-item panel-area-item${isSelected ? ' is-selected-highlight' : ''}`;
+        const isHidden = this.hiddenPanelIndices.has(pIdx);
+        item.className = `override-item panel-area-item${isSelected ? ' is-selected-highlight' : ''}${isHidden ? ' is-visual-hidden' : ''}`;
         const title = panelPolys.length > 1 ? `Panels ${pIdx + 1}` : 'Panels';
         const polyKey = JSON.stringify(normalizePolygon(poly));
         const thumbUrl = this._panelAreaThumbs.get(polyKey) || null;
@@ -3330,6 +3406,9 @@ export class ShapeToolbar {
           this._ensurePanelAreaThumb(poly, polyKey);
         }
         const areaM2 = computePolygonDimensions(poly)?.areaM2 || 0;
+        const eyeIcon = isHidden
+          ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`
+          : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
 
         item.innerHTML = `
           <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove panel area">
@@ -3338,10 +3417,13 @@ export class ShapeToolbar {
               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
             </svg>
           </button>
+          <button class="btn btn-sm btn-square-icon btn-toggle-visibility${isHidden ? ' is-hidden-active' : ''}" title="${isHidden ? 'Show panel area on map' : 'Hide panel area on map (calculations unchanged)'}" aria-pressed="${isHidden ? 'true' : 'false'}">
+            ${eyeIcon}
+          </button>
           <div class="override-item-title">
             <span class="override-item-name"></span>
             <span class="subscreen-item-meta">
-              ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²</span>` : ''}
+              ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²${isHidden ? ' · Hidden' : ''}</span>` : (isHidden ? '<span class="subscreen-item-area">Hidden</span>' : '')}
               <span class="mobile-tap-locate-hint">${isSelected ? 'Highlighted' : 'Tap to locate'}</span>
             </span>
           </div>
@@ -3371,11 +3453,16 @@ export class ShapeToolbar {
           }
         });
         item.addEventListener('click', (e) => {
-          if (e.target.closest('.btn-delete-override')) return;
+          if (e.target.closest('.btn-delete-override') || e.target.closest('.btn-toggle-visibility')) return;
           e.stopPropagation();
           this._selectedHighlightKey = isSelected ? null : highlightKey;
           this.boxDrawer?.setHoveredPanelIndex?.(this._selectedHighlightKey ? pIdx : null);
           this.renderOverrideList();
+        });
+
+        item.querySelector('.btn-toggle-visibility').addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.togglePanelVisibility(pIdx);
         });
 
         item.querySelector('.btn-delete-override').addEventListener('click', (e) => {
@@ -3404,7 +3491,9 @@ export class ShapeToolbar {
       const item = document.createElement('div');
       const highlightKey = `ov:${ov.id}`;
       const isSelected = this._selectedHighlightKey === highlightKey;
-      item.className = `override-item${isSelected ? ' is-selected-highlight' : ''}`;
+      const isBuilding = ov.type === 'building';
+      const isHidden = isBuilding && this.hiddenBuildingIds.has(ov.id);
+      item.className = `override-item${isSelected ? ' is-selected-highlight' : ''}${isHidden ? ' is-visual-hidden' : ''}`;
 
       const baseTitle = ov.type === 'to_geology'
         ? 'Geology'
@@ -3428,6 +3517,9 @@ export class ShapeToolbar {
       } else if (isSimBuilding && Array.isArray(ov.polygon)) {
         peakStr = ` · ${computeBuildingMetrics(ov.polygon, ov.building).peakHeightM.toFixed(1)} m`;
       }
+      const eyeIcon = isHidden
+        ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>`
+        : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle></svg>`;
 
       item.innerHTML = `
         <button class="btn btn-sm btn-square-icon btn-delete-override" title="Remove modification">
@@ -3436,6 +3528,11 @@ export class ShapeToolbar {
             <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
           </svg>
         </button>
+        ${isBuilding ? `
+          <button class="btn btn-sm btn-square-icon btn-toggle-visibility${isHidden ? ' is-hidden-active' : ''}" title="${isHidden ? 'Show building on map' : 'Hide building on map (calculations unchanged)'}" aria-pressed="${isHidden ? 'true' : 'false'}">
+            ${eyeIcon}
+          </button>
+        ` : ''}
         ${isSimBuilding ? `
           <button class="btn btn-sm btn-square-icon btn-edit-building-3d" title="Edit 3D building shape">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -3447,7 +3544,7 @@ export class ShapeToolbar {
         <div class="override-item-title">
           <span class="override-item-name"></span>
           <span class="subscreen-item-meta">
-            ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²${peakStr}</span>` : ''}
+            ${areaM2 > 0 ? `<span class="subscreen-item-area">${Math.round(areaM2).toLocaleString('en-US')} m²${peakStr}${isHidden ? ' · Hidden' : ''}</span>` : (isHidden ? '<span class="subscreen-item-area">Hidden</span>' : '')}
             <span class="mobile-tap-locate-hint">${isSelected ? ((ov.type === 'remove_canopy' || ov.type === 'already_cleared') ? 'Editing shape' : 'Highlighted') : ((ov.type === 'remove_canopy' || ov.type === 'already_cleared') ? 'Tap to edit' : 'Tap to locate')}</span>
           </span>
         </div>
@@ -3455,6 +3552,13 @@ export class ShapeToolbar {
       `;
 
       item.querySelector('.override-item-name').textContent = title;
+      const toggleVisBtn = item.querySelector('.btn-toggle-visibility');
+      if (toggleVisBtn) {
+        toggleVisBtn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.toggleBuildingVisibility(ov.id);
+        });
+      }
       const editBtn = item.querySelector('.btn-edit-building-3d');
       if (editBtn) {
         editBtn.addEventListener('click', (e) => {
@@ -3484,7 +3588,7 @@ export class ShapeToolbar {
         }
       });
       item.addEventListener('click', (e) => {
-        if (e.target.closest('.btn-delete-override') || e.target.closest('.btn-edit-building-3d')) return;
+        if (e.target.closest('.btn-delete-override') || e.target.closest('.btn-edit-building-3d') || e.target.closest('.btn-toggle-visibility')) return;
         e.stopPropagation();
         this._selectedHighlightKey = isSelected ? null : highlightKey;
         const nextId = this._selectedHighlightKey ? ov.id : null;

@@ -60,6 +60,8 @@ export class BoxDrawer {
     this.visibleOverrideType = null;
     this.hoveredSelectionType = null;
     this.hoveredPanelIndex = null;
+    this.hiddenPanelIndices = new Set();
+    this.hiddenOverrideIds = new Set();
     this.onPanelPolygonCommitted = null;
 
     // Multi-point polygon drawing state
@@ -1038,6 +1040,19 @@ export class BoxDrawer {
     this.renderOverlapHighlight();
   }
 
+  setHiddenPanelIndices(indices) {
+    this.hiddenPanelIndices = new Set(Array.isArray(indices) ? indices : []);
+    if (this.currentPolygon) {
+      this.renderFinalShape(this.currentPolygon, this.isClamped || false);
+    }
+    this.renderOverlapHighlight();
+  }
+
+  setHiddenOverrideIds(ids) {
+    this.hiddenOverrideIds = new Set(Array.isArray(ids) ? ids : []);
+    this.renderOverrideCircles();
+  }
+
   setVisibleOverrideType(type) {
     const next = type || null;
     if (this.visibleOverrideType === next) return;
@@ -1133,6 +1148,7 @@ export class BoxDrawer {
     const showAllOverrides = this.visibleOverrideType === '__all__';
     const visibleOverrides = this.overrideCircles.filter((ov) => {
       if (!ov) return false;
+      if (this.hiddenOverrideIds && this.hiddenOverrideIds.has(ov.id)) return false;
       if (showAllOverrides) return true;
       if (showClearedWithCanopy && ov.type === 'already_cleared') return true;
       if (this.hoveredOverrideId) return ov.id === this.hoveredOverrideId;
@@ -2772,8 +2788,9 @@ export class BoxDrawer {
       ? this.currentPolygons
       : [coordinates];
     const features = polys
-      .filter((p) => Array.isArray(p) && p.length >= 3)
-      .map((p, idx) => {
+      .map((p, idx) => ({ p, idx }))
+      .filter(({ p, idx }) => Array.isArray(p) && p.length >= 3 && !(this.hiddenPanelIndices && this.hiddenPanelIndices.has(idx)))
+      .map(({ p, idx }) => {
         const f = polygonToGeoJSON(p);
         f.id = idx + 1;
         return f;

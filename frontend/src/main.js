@@ -1654,6 +1654,9 @@ if (appContainer) {
     onCheckRoadBufferOverlap: (polygon) => costEstimatorPanel?.checkClearingRoadBufferOverlap?.(polygon) || { overlaps: false, roadName: null },
     onGenerateFullReport: () => void generateFullProfileReport(),
     onGetSuggestedName: () => costEstimatorPanel?.selectedLocation?.name || '',
+    onVisualVisibilityChange: ({ hiddenPanelPolygons }) => {
+      solarPanel3DLayer?.setHiddenPanelPolygons?.(hiddenPanelPolygons || []);
+    },
     onRestoreView: (view) => {
       currentOverrides = Array.isArray(view.shadeOverrides) ? view.shadeOverrides : [];
       updateShadeOverridesState(currentOverrides);

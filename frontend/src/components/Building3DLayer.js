@@ -59,6 +59,7 @@ export class Building3DLayer {
     this.anchorMerc = { x: 0, y: 0, z: 0 };
     this.buildings = [];
     this.previewBuilding = null;
+    this.hiddenBuildingIds = new Set();
   }
 
   _initGLResources(gl) {
@@ -170,6 +171,11 @@ export class Building3DLayer {
     this._rebuildGeometry();
   }
 
+  setHiddenBuildingIds(ids) {
+    this.hiddenBuildingIds = new Set(Array.isArray(ids) ? ids : []);
+    this._rebuildGeometry();
+  }
+
   setVisible(visible) {
     this.visible = Boolean(visible);
     if (this.map) this.map.triggerRepaint();
@@ -180,6 +186,7 @@ export class Building3DLayer {
     const excludeId = this.previewBuilding?.id || null;
     for (const b of this.buildings) {
       if (excludeId && b.id === excludeId) continue;
+      if (this.hiddenBuildingIds && this.hiddenBuildingIds.has(b.id)) continue;
       items.push({ polygon: b.polygon, spec: b.building, isPreview: false });
     }
     if (this.previewBuilding) {
