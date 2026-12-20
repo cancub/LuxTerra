@@ -693,10 +693,18 @@ if (appContainer) {
   const mobileDatePillBtn = document.getElementById('mobile-date-pill-btn');
   const mobileDockExpandBtn = document.getElementById('mobile-dock-expand-btn');
   const mobileDockHeader = document.getElementById('mobile-dock-header');
+  const toggleMobileDock = () => {
+    if (!bottomDock) return;
+    const expanded = bottomDock.classList.toggle('mobile-expanded');
+    if (mobileDockExpandBtn) {
+      mobileDockExpandBtn.setAttribute('aria-expanded', String(expanded));
+      mobileDockExpandBtn.textContent = expanded ? '⌄' : '⌃';
+    }
+  };
   if (mobileDockHeader && bottomDock) {
     mobileDockHeader.addEventListener('click', (e) => {
       if (e.target.closest('button')) return;
-      bottomDock.classList.toggle('mobile-expanded');
+      toggleMobileDock();
     });
   }
 
@@ -714,9 +722,7 @@ if (appContainer) {
   if (mobileDockExpandBtn && bottomDock) {
     mobileDockExpandBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const expanded = bottomDock.classList.toggle('mobile-expanded');
-      mobileDockExpandBtn.setAttribute('aria-expanded', String(expanded));
-      mobileDockExpandBtn.textContent = expanded ? '⌄' : '⌃';
+      toggleMobileDock();
     });
   }
 
@@ -1301,7 +1307,7 @@ if (appContainer) {
           meta.patch_bounds_wgs84,
           meta.grid_rows,
           meta.grid_cols,
-          activeBaseLayer === 'satellite' ? currentChmBytes : null,
+          isSatellite ? currentChmBytes : null,
           currentOutsideMaskBytes,
           scratchPanelShadowBytes
         );

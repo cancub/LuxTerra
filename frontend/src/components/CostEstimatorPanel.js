@@ -535,7 +535,7 @@ export class CostEstimatorPanel {
       typeLabel: place.typeLabel || 'Location'
     } : null;
     if (this.isOpen) {
-      this.render();
+      this.recomputeAndRender();
     }
   }
 
