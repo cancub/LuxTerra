@@ -4874,6 +4874,36 @@ body.wizard-active .wand-preview-bar {
   width: 100%;
 }
 
+.building-edit-opacity-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.04);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.building-edit-opacity-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.building-edit-opacity-val {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.building-edit-opacity-slider {
+  width: 100%;
+  accent-color: var(--accent, #e07a32);
+  cursor: pointer;
+}
+
 .btn-building-simulate {
   width: 100%;
   justify-content: center;

@@ -53,6 +53,10 @@ export class BuildingBuilderModal {
       this.element = null;
     }
     this.building3DLayer?.setPreviewBuilding?.(null);
+    if (this._restoreOpacity !== null && this._restoreOpacity !== undefined) {
+      this.building3DLayer?.setOpacity?.(this._restoreOpacity);
+      this._restoreOpacity = null;
+    }
 
     if (restoreCamera && this.previousCamera && this.map && typeof this.map.flyTo === 'function') {
       const prev = this.previousCamera;
@@ -85,6 +89,8 @@ export class BuildingBuilderModal {
     if (typeof document === 'undefined' || !document.body || !Array.isArray(polygon) || polygon.length < 3) {
       return;
     }
+
+    this._restoreOpacity = this.building3DLayer?.opacity ?? 1.0;
 
     if (initialSpec?.mode === 'custom_mesh' && Array.isArray(initialSpec.mesh_vertices) && initialSpec.mesh_vertices.length >= 3) {
       this._openCustomMeshAligner({ id, polygon, initialSpec, onSave, onCancel });
@@ -197,6 +203,14 @@ export class BuildingBuilderModal {
         <input type="range" class="building-slider building-ridge-slider" min="0" max="355" step="5" value="${Math.round(spec.ridge_azimuth_deg)}" />
       </div>
 
+      <div class="building-section">
+        <div class="building-slider-header">
+          <span class="building-section-label">Building Opacity</span>
+          <span class="building-slider-val building-opacity-val">${Math.round((this._restoreOpacity ?? 1.0) * 100)}%</span>
+        </div>
+        <input type="range" class="building-slider building-opacity-slider" min="10" max="100" step="5" value="${Math.round((this._restoreOpacity ?? 1.0) * 100)}" />
+      </div>
+
       <div class="building-builder-actions">
         <button type="button" class="btn btn-sm building-btn-cancel">Cancel</button>
         <button type="button" class="btn btn-sm btn-accent building-btn-save">Save Building</button>
@@ -217,6 +231,15 @@ export class BuildingBuilderModal {
     const ridgeSection = panel.querySelector('.building-ridge-section');
     const ridgeVal = panel.querySelector('.building-ridge-val');
     const ridgeSlider = panel.querySelector('.building-ridge-slider');
+    const opacityVal = panel.querySelector('.building-opacity-val');
+    const opacitySlider = panel.querySelector('.building-opacity-slider');
+    if (opacitySlider) {
+      opacitySlider.addEventListener('input', () => {
+        const pct = Math.max(10, Math.min(100, Number(opacitySlider.value) || 100));
+        if (opacityVal) opacityVal.textContent = `${pct}%`;
+        this.building3DLayer?.setOpacity?.(pct / 100);
+      });
+    }
     const storeyBtns = Array.from(panel.querySelectorAll('[data-storeys]'));
     const roofBtns = Array.from(panel.querySelectorAll('[data-roof]'));
 
@@ -474,6 +497,14 @@ export class BuildingBuilderModal {
         <input id="bb-cm-zoff" class="bb-slider bb-cm-zoff-slider" type="range" min="-5" max="10" step="0.1" value="${spec.eave_offset_m.toFixed(1)}" />
       </div>
 
+      <div class="building-builder-section">
+        <div class="bb-label-row">
+          <label class="bb-label" for="bb-cm-opacity">Building Opacity</label>
+          <span class="bb-value-pill bb-cm-opacity-pill">${Math.round((this._restoreOpacity ?? 1.0) * 100)}%</span>
+        </div>
+        <input id="bb-cm-opacity" class="bb-slider bb-cm-opacity-slider" type="range" min="10" max="100" step="5" value="${Math.round((this._restoreOpacity ?? 1.0) * 100)}" />
+      </div>
+
       <div class="building-builder-actions">
         <button type="button" class="btn btn-sm bb-cancel">Cancel</button>
         <button type="button" class="btn btn-sm btn-accent bb-save">Save Alignment</button>
@@ -489,6 +520,15 @@ export class BuildingBuilderModal {
     const scaleSlider = panel.querySelector('.bb-cm-scale-slider');
     const scaleZCheckbox = panel.querySelector('.bb-cm-scale-z');
     const zoffSlider = panel.querySelector('.bb-cm-zoff-slider');
+    const opacitySlider = panel.querySelector('.bb-cm-opacity-slider');
+    const opacityPillEl = panel.querySelector('.bb-cm-opacity-pill');
+    if (opacitySlider) {
+      opacitySlider.addEventListener('input', () => {
+        const pct = Math.max(10, Math.min(100, Number(opacitySlider.value) || 100));
+        if (opacityPillEl) opacityPillEl.textContent = `${pct}%`;
+        this.building3DLayer?.setOpacity?.(pct / 100);
+      });
+    }
     const dragBtn = panel.querySelector('.bb-cm-drag-btn');
     const viewToggleBtn = panel.querySelector('.bb-cm-view-toggle');
 

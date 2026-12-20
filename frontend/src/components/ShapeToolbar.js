@@ -311,6 +311,7 @@ export class ShapeToolbar {
     this.showToast = showToast || console.log;
     this.hiddenPanelIndices = new Set();
     this.hiddenBuildingIds = new Set();
+    this.buildingEditOpacity = 1.0;
 
     this.savedViews = this.loadSavedViews();
     this.sessionEmail = null;
@@ -898,6 +899,13 @@ export class ShapeToolbar {
                     </svg>
                   </button>
                 </div>
+                <div class="building-edit-opacity-row">
+                  <div class="building-edit-opacity-header">
+                    <span class="building-edit-opacity-label">Building Opacity</span>
+                    <span class="building-edit-opacity-val">100%</span>
+                  </div>
+                  <input type="range" class="building-edit-opacity-slider" min="10" max="100" step="5" value="100" title="Adjust building opacity while in Add Buildings edit mode" />
+                </div>
               </div>
               <div class="override-list" style="display: none;"></div>
             </div>
@@ -1009,6 +1017,8 @@ export class ShapeToolbar {
     this.btnBuildingSimulate = this.element.querySelector('.btn-building-simulate');
     this.btnBuildingCanopyShape = this.element.querySelector('.btn-building-canopy-shape');
     this.btnBuildingCanopyWand = this.element.querySelector('.btn-building-canopy-wand');
+    this.buildingEditOpacitySlider = this.element.querySelector('.building-edit-opacity-slider');
+    this.buildingEditOpacityVal = this.element.querySelector('.building-edit-opacity-val');
     this.overrideList = this.element.querySelector('.override-list');
     this.btnHistoryBack = this.element.querySelector('.btn-history-back');
     this.btnHistoryForward = this.element.querySelector('.btn-history-forward');
@@ -1565,6 +1575,19 @@ export class ShapeToolbar {
         e.stopPropagation();
         this.collapseMobileEdit();
         this.startOverrideObjectPick('building');
+      });
+    }
+    if (this.buildingEditOpacitySlider) {
+      this.buildingEditOpacitySlider.addEventListener('input', (e) => {
+        e.stopPropagation();
+        const pct = Math.max(10, Math.min(100, Number(this.buildingEditOpacitySlider.value) || 100));
+        this.buildingEditOpacity = pct / 100;
+        if (this.buildingEditOpacityVal) {
+          this.buildingEditOpacityVal.textContent = `${pct}%`;
+        }
+        if (this.editSubView === 'building') {
+          this.building3DLayer?.setOpacity?.(this.buildingEditOpacity);
+        }
       });
     }
 
@@ -3032,6 +3055,7 @@ export class ShapeToolbar {
   resetVisualVisibility() {
     this.hiddenPanelIndices = new Set();
     this.hiddenBuildingIds = new Set();
+    this.buildingEditOpacity = 1.0;
     this._syncVisualVisibility();
   }
 
@@ -3187,6 +3211,11 @@ export class ShapeToolbar {
       : null;
     this.boxDrawer?.setVisibleOverrideType?.(visibleOverrideType);
     this.onSetRoadOverlayVisible(next === 'remove_canopy');
+    if (next === 'building') {
+      this.building3DLayer?.setOpacity?.(this.buildingEditOpacity);
+    } else {
+      this.building3DLayer?.setOpacity?.(1.0);
+    }
 
     this.renderOverrideList();
   }

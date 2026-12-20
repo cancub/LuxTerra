@@ -28,10 +28,11 @@ void main() {
 const FRAGMENT_SHADER_SRC = `
 precision mediump float;
 
+uniform float u_opacity;
 varying vec4 v_color;
 
 void main() {
-    gl_FragColor = v_color;
+    gl_FragColor = vec4(v_color.rgb, v_color.a * u_opacity);
 }
 `;
 
@@ -50,6 +51,8 @@ export class Building3DLayer {
     this.aPosLocation = null;
     this.aColorLocation = null;
     this.uMatrixLocation = null;
+    this.uOpacityLocation = null;
+    this.opacity = 1.0;
 
     this.faceBuffer = null;
     this.lineBuffer = null;
@@ -103,6 +106,7 @@ export class Building3DLayer {
     this.aPosLocation = gl.getAttribLocation(this.program, 'a_pos');
     this.aColorLocation = gl.getAttribLocation(this.program, 'a_color');
     this.uMatrixLocation = gl.getUniformLocation(this.program, 'u_matrix');
+    this.uOpacityLocation = gl.getUniformLocation(this.program, 'u_opacity');
 
     this.faceBuffer = gl.createBuffer();
     this.lineBuffer = gl.createBuffer();
@@ -178,6 +182,14 @@ export class Building3DLayer {
 
   setVisible(visible) {
     this.visible = Boolean(visible);
+    if (this.map) this.map.triggerRepaint();
+  }
+
+  setOpacity(opacity) {
+    const num = Number(opacity);
+    const next = Number.isFinite(num) ? Math.max(0.05, Math.min(1.0, num)) : 1.0;
+    if (Math.abs(next - this.opacity) < 1e-4) return;
+    this.opacity = next;
     if (this.map) this.map.triggerRepaint();
   }
 
@@ -301,6 +313,9 @@ export class Building3DLayer {
 
     gl.useProgram(this.program);
     gl.uniformMatrix4fv(this.uMatrixLocation, false, rtcMatrix32);
+    if (this.uOpacityLocation) {
+      gl.uniform1f(this.uOpacityLocation, this.opacity);
+    }
 
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
