@@ -33,6 +33,25 @@ class BuildingSpec(BaseModel):
         default=False, description="When mode='from_canopy', bake clean fitted LiDAR roof planes instead of raw DSM"
     )
 
+    @field_validator("ridge_line")
+    @classmethod
+    def validate_ridge_line(cls, v: Optional[List[List[float]]]) -> Optional[List[List[float]]]:
+        if v is None:
+            return None
+        if len(v) < 2:
+            raise ValueError("ridge_line must have at least 2 vertices.")
+        cleaned: List[List[float]] = []
+        for pt in v:
+            if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                raise ValueError("Each ridge_line vertex must be [lon, lat].")
+            lon, lat = float(pt[0]), float(pt[1])
+            if not (math.isfinite(lon) and math.isfinite(lat)):
+                raise ValueError("ridge_line coordinates must be finite numbers.")
+            if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+                raise ValueError("ridge_line coordinate out of WGS84 range.")
+            cleaned.append([lon, lat])
+        return cleaned
+
 
 class ShadeOverride(BaseModel):
     """Spatial override (polygon or legacy circle) to reclassify canopy as opaque geology, pre-cleared land, new tree clearing, or a 3D building."""
@@ -185,6 +204,8 @@ class SimulateRequest(BaseModel):
         for ring in v:
             if not isinstance(ring, (list, tuple)):
                 raise ValueError("Each entry in polygons must be a list of [lon, lat] vertices.")
+            if len(ring) < 3 or len(ring) > 2000:
+                raise ValueError("Each polygon in polygons must have between 3 and 2000 vertices.")
             cls.validate_polygon_coords(list(ring))
         return v
 

@@ -274,7 +274,15 @@ class RoadEdgesRequest(BaseModel):
     def validate_road_context_polygon(cls, v: List[List[float]]) -> List[List[float]]:
         if len(v) < 3 or len(v) > 2000:
             raise ValueError("context_polygon must have between 3 and 2000 vertices.")
-        return [_validate_wgs84_point(pt, "context_polygon vertex") for pt in v]
+        pts = [_validate_wgs84_point(pt, "context_polygon vertex") for pt in v]
+        lons = [p[0] for p in pts]
+        lats = [p[1] for p in pts]
+        area = calculate_bbox_area_meters(min(lons), min(lats), max(lons), max(lats))
+        if area > MAX_CONSTRAINTS_BBOX_AREA_M2:
+            raise ValueError(
+                f"Road detection polygon extent ({area:,.0f} m²) exceeds maximum allowed ({MAX_CONSTRAINTS_BBOX_AREA_M2:,.0f} m²)."
+            )
+        return pts
 
 
 class DetectedRoadEdge(BaseModel):

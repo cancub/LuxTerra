@@ -2,8 +2,12 @@
 Pydantic schemas for elevation metadata and location presets.
 """
 
+import math
 from typing import List, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+from ..services.elevation.geo_utils import calculate_bbox_area_meters
+
+MAX_ROOF_ANALYZE_AREA_M2 = 100_000.0
 
 
 class LocationPreset(BaseModel):
@@ -111,6 +115,47 @@ class RoofAnalyzeRequest(BaseModel):
         max_length=20,
         description="Optional user-drawn ridge polyline [[lon, lat], ...] for per-facet fitting"
     )
+
+    @field_validator("polygon")
+    @classmethod
+    def validate_polygon(cls, v: List[List[float]]) -> List[List[float]]:
+        cleaned: List[List[float]] = []
+        lons: List[float] = []
+        lats: List[float] = []
+        for pt in v:
+            if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                raise ValueError("Each polygon vertex must be [lon, lat].")
+            lon, lat = float(pt[0]), float(pt[1])
+            if not (math.isfinite(lon) and math.isfinite(lat)):
+                raise ValueError("Polygon coordinates must be finite numbers.")
+            if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+                raise ValueError("Polygon coordinate out of WGS84 range.")
+            cleaned.append([lon, lat])
+            lons.append(lon)
+            lats.append(lat)
+        area = calculate_bbox_area_meters(min(lons), min(lats), max(lons), max(lats))
+        if area > MAX_ROOF_ANALYZE_AREA_M2:
+            raise ValueError(
+                f"Roof analysis footprint bounding box ({area:,.0f} m²) exceeds maximum allowed ({MAX_ROOF_ANALYZE_AREA_M2:,.0f} m²)."
+            )
+        return cleaned
+
+    @field_validator("ridge_line")
+    @classmethod
+    def validate_ridge_line(cls, v: Optional[List[List[float]]]) -> Optional[List[List[float]]]:
+        if v is None:
+            return None
+        cleaned: List[List[float]] = []
+        for pt in v:
+            if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                raise ValueError("Each ridge_line vertex must be [lon, lat].")
+            lon, lat = float(pt[0]), float(pt[1])
+            if not (math.isfinite(lon) and math.isfinite(lat)):
+                raise ValueError("ridge_line coordinates must be finite numbers.")
+            if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+                raise ValueError("ridge_line coordinate out of WGS84 range.")
+            cleaned.append([lon, lat])
+        return cleaned
 
 
 class RoofAnalyzeResponse(BaseModel):

@@ -484,8 +484,8 @@ export class NewProfileWizard {
                   <span>${escapeHtml(item.title)}</span>
                   ${areaText ? `<span class="subscreen-item-area">${areaText}</span>` : ''}
                 </div>
-                <div class="view-item-thumb ${item.thumbnail ? '' : 'is-placeholder'}">
-                  ${item.thumbnail ? `<img src="${item.thumbnail}" alt="${escapeHtml(item.title)}" />` : ''}
+                <div class="view-item-thumb ${/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(String(item.thumbnail || '')) ? '' : 'is-placeholder'}">
+                  ${/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(String(item.thumbnail || '')) ? `<img src="${escapeHtml(item.thumbnail)}" alt="${escapeHtml(item.title)}" />` : ''}
                 </div>
               </div>
             `;
@@ -526,8 +526,8 @@ export class NewProfileWizard {
                 <span>${escapeHtml(itemTitle)}</span>
                 ${areaText ? `<span class="subscreen-item-area">${areaText}${subText}</span>` : ''}
               </div>
-              <div class="view-item-thumb ${ov.thumbnail ? '' : 'is-placeholder'}">
-                ${ov.thumbnail ? `<img src="${ov.thumbnail}" alt="${escapeHtml(itemTitle)}" />` : ''}
+              <div class="view-item-thumb ${/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(String(ov.thumbnail || '')) ? '' : 'is-placeholder'}">
+                ${/^data:image\/(png|jpeg|jpg|webp);base64,/i.test(String(ov.thumbnail || '')) ? `<img src="${escapeHtml(ov.thumbnail)}" alt="${escapeHtml(itemTitle)}" />` : ''}
               </div>
             </div>
           `;

@@ -2,8 +2,9 @@
 FastAPI router for email-linked user sessions and saved site profiles.
 """
 
+import json
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Path as FastAPIPath, Request
 from pydantic import BaseModel, Field
 
 from ..services.profile_store import ProfileStore, get_profile_store
@@ -11,16 +12,33 @@ from ..services.profile_store import ProfileStore, get_profile_store
 
 router = APIRouter(prefix="/api/profiles", tags=["Profiles"])
 
+MAX_PROFILE_JSON_BYTES = 512 * 1024       # 512 KB per profile
+MAX_STATE_JSON_BYTES = 1024 * 1024        # 1 MB for app_state
+MAX_MERGE_JSON_BYTES = 4 * 1024 * 1024    # 4 MB for full merge payload
+
+
+def _enforce_json_size(obj: Any, max_bytes: int, label: str) -> None:
+    if obj is None:
+        return
+    try:
+        raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=f"{label} must be JSON-serializable.") from exc
+    if len(raw) > max_bytes:
+        raise HTTPException(
+            status_code=413,
+            detail=f"{label} exceeds maximum allowed size ({max_bytes // 1024} KB).",
+        )
+
 
 def get_request_email(request: Request) -> str:
     """
-    Resolve the authenticated user's email from Traefik / oauth2-proxy headers,
-    falling back to 'local@localhost' for local unauthenticated development.
+    Resolve the authenticated user's email from the canonical oauth2-proxy header
+    (X-Auth-Request-Email), falling back to 'local@localhost' for local development.
     """
-    for header in ("X-Auth-Request-Email", "X-Forwarded-Email", "X-Auth-Request-User"):
-        val = request.headers.get(header)
-        if val and val.strip():
-            return val.strip().lower()
+    val = request.headers.get("X-Auth-Request-Email")
+    if val and val.strip():
+        return val.strip().lower()
     return "local@localhost"
 
 
@@ -58,6 +76,8 @@ def merge_profiles_session(
     store: ProfileStore = Depends(get_profile_store),
 ) -> SessionResponse:
     email = get_request_email(request)
+    _enforce_json_size(payload.profiles, MAX_MERGE_JSON_BYTES, "profiles")
+    _enforce_json_size(payload.app_state, MAX_STATE_JSON_BYTES, "app_state")
     merged = store.merge_session(
         email=email,
         incoming_profiles=payload.profiles,
@@ -74,6 +94,7 @@ def update_session_state(
     store: ProfileStore = Depends(get_profile_store),
 ) -> SessionResponse:
     email = get_request_email(request)
+    _enforce_json_size(payload.app_state, MAX_STATE_JSON_BYTES, "app_state")
     fields_set = payload.model_fields_set
     updated = store.update_state(
         email=email,
@@ -87,15 +108,21 @@ def update_session_state(
 
 @router.put("/{profile_id}", summary="Upsert Saved Site Profile")
 def upsert_profile(
-    profile_id: str,
-    profile: Dict[str, Any],
-    request: Request,
+    profile_id: str = FastAPIPath(..., min_length=1, max_length=128),
+    profile: Dict[str, Any] = ...,
+    request: Request = ...,
     store: ProfileStore = Depends(get_profile_store),
 ) -> Dict[str, Any]:
+    if not profile_id.strip():
+        raise HTTPException(status_code=422, detail="profile_id must be a non-empty string.")
+    _enforce_json_size(profile, MAX_PROFILE_JSON_BYTES, "profile")
     email = get_request_email(request)
     clean = dict(profile)
-    clean["id"] = profile_id
-    saved = store.upsert_profile(email, clean)
+    clean["id"] = profile_id.strip()
+    try:
+        saved = store.upsert_profile(email, clean)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"email": email, "profile": saved}
 
 

@@ -151,3 +151,5 @@ def analyze_roof(
             model_type="none",
             summary=str(exc),
         )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
