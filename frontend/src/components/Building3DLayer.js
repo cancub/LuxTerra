@@ -104,6 +104,7 @@ export class Building3DLayer {
     this.previewBuilding = null;
     this.hiddenBuildingIds = new Set();
     this.highlightedRoofFace = null;
+    this.highlightedRooftopPanels = [];
     this.rooftopPanelPolygons = [];
     this.hiddenPanelIndices = new Set();
     this.rooftopDrawPreview = null;
@@ -261,6 +262,17 @@ export class Building3DLayer {
     const next = face && face.kind === '3d_roof_face' && Array.isArray(face.tris3D) ? face : null;
     if (next === this.highlightedRoofFace) return;
     this.highlightedRoofFace = next;
+    this._rebuildGeometry();
+  }
+
+  /**
+   * Highlights hovered/selected rooftop panel polygons directly on the 3D roof plane
+   * slightly outset (~0.18 m) under the panels so the golden border peeks out around them.
+   */
+  setHighlightedRooftopPanels(polygons) {
+    const next = Array.isArray(polygons) ? polygons.filter((p) => Array.isArray(p) && p.length >= 3) : [];
+    if (next.length === 0 && this.highlightedRooftopPanels.length === 0) return;
+    this.highlightedRooftopPanels = next;
     this._rebuildGeometry();
   }
 
@@ -565,6 +577,89 @@ export class Building3DLayer {
         const w1 = toHighlightWorld(edge.p1, 0.12);
         pushVert(lineArr, w0.merc, strokeCol, w0.dLon, w0.dLat, 0.0);
         pushVert(lineArr, w1.merc, strokeCol, w1.dLon, w1.dLat, 0.0);
+      }
+    }
+
+    // Emit hovered/selected rooftop panel highlights directly on the 3D roof plane under the panels
+    if (this.highlightedRooftopPanels.length > 0 && this.buildings.length > 0) {
+      const visibleBuildings = this.buildings.filter((b) => !(this.hiddenBuildingIds && this.hiddenBuildingIds.has(b.id)));
+      const roofFaces = extractBuildingRoofFaces(visibleBuildings);
+      const hlFillCol = [0.98, 0.76, 0.16, 0.42];
+      const hlStrokeCol = [1.0, 0.94, 0.48, 0.98];
+
+      for (const poly of this.highlightedRooftopPanels) {
+        let cx = 0;
+        let cy = 0;
+        for (const pt of poly) {
+          cx += pt[0];
+          cy += pt[1];
+        }
+        cx /= poly.length;
+        cy /= poly.length;
+        const face = findRoofFaceAtPoint([cx, cy], roofFaces);
+        if (!face || face.kind !== '3d_roof_face' || !Array.isArray(face.center)) continue;
+
+        const [fLon, fLat] = face.center;
+        const fMPerLon = face.mPerLon || 1;
+        const evalZ = (x, y) => {
+          if (typeof face.evalRoofZ === 'function') return face.evalRoofZ(x, y);
+          const [nx, ny, nz] = face.normal || [0, 0, 1];
+          return Math.max(0, ((face.planeD || 0) - nx * x - ny * y) / Math.max(0.05, nz));
+        };
+
+        // Strip closing vertex if present
+        const open = (poly.length > 3 && poly[0][0] === poly[poly.length - 1][0] && poly[0][1] === poly[poly.length - 1][1])
+          ? poly.slice(0, -1)
+          : poly.slice();
+        if (open.length < 3) continue;
+
+        const local = open.map(([lon, lat]) => [(lon - fLon) * fMPerLon, (lat - fLat) * METERS_PER_DEG_LAT]);
+        let lcx = 0;
+        let lcy = 0;
+        for (const [x, y] of local) {
+          lcx += x;
+          lcy += y;
+        }
+        lcx /= local.length;
+        lcy /= local.length;
+
+        // Outset each vertex ~0.18 m radially from the panel centroid so a crisp golden rim
+        // peeks out just beyond the panels while staying on the roof plane
+        const outsetM = 0.18;
+        const expanded = local.map(([x, y]) => {
+          const dx = x - lcx;
+          const dy = y - lcy;
+          const d = Math.hypot(dx, dy);
+          if (d < 1e-4) return [x, y];
+          return [x + (dx / d) * outsetM, y + (dy / d) * outsetM];
+        });
+
+        const toHlWorld = ([x, y], zLift) => {
+          const lon = fLon + x / fMPerLon;
+          const lat = fLat + y / METERS_PER_DEG_LAT;
+          return {
+            merc: MercatorCoordinate.fromLngLat([lon, lat], evalZ(x, y) + zLift),
+            dLon: lon - this.anchorLonLat[0],
+            dLat: lat - this.anchorLonLat[1]
+          };
+        };
+
+        // Fan fill under the panels (z + 0.08m, beneath panels at z + 0.13m)
+        const cW = toHlWorld([lcx, lcy], 0.08);
+        for (let i = 0; i < expanded.length; i++) {
+          const pA = expanded[i];
+          const pB = expanded[(i + 1) % expanded.length];
+          const wA = toHlWorld(pA, 0.08);
+          const wB = toHlWorld(pB, 0.08);
+          pushVert(faceArr, cW.merc, hlFillCol, cW.dLon, cW.dLat, 0.0);
+          pushVert(faceArr, wA.merc, hlFillCol, wA.dLon, wA.dLat, 0.0);
+          pushVert(faceArr, wB.merc, hlFillCol, wB.dLon, wB.dLat, 0.0);
+
+          const eA = toHlWorld(pA, 0.16);
+          const eB = toHlWorld(pB, 0.16);
+          pushVert(lineArr, eA.merc, hlStrokeCol, eA.dLon, eA.dLat, 0.0);
+          pushVert(lineArr, eB.merc, hlStrokeCol, eB.dLon, eB.dLat, 0.0);
+        }
       }
     }
 

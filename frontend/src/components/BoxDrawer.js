@@ -72,6 +72,7 @@ export class BoxDrawer {
     this.onPanelPolygonCommitted = null;
     this.onDeploymentModeDetected = null;
     this.onHighlightRoofFace = null;
+    this.onHighlightRooftopPanels = null;
     this.pick3DRoofFace = null;
     this.projectScreenTo3DRoofFace = null;
     this.project3DRoofPointToScreen = null;
@@ -1131,6 +1132,7 @@ export class BoxDrawer {
     let rings = this.overlapHighlightPolygons || [];
     const activeFace = this.activeRoofFaceConstraint || this.hoveredRoofFace || null;
     this.onHighlightRoofFace?.(activeFace?.kind === '3d_roof_face' ? activeFace : null);
+    let rooftopPanelHighlights = [];
     if (rings.length === 0) {
       if (activeFace && activeFace.kind !== '3d_roof_face' && activeFace.polygon) {
         rings = [activeFace.polygon];
@@ -1160,6 +1162,33 @@ export class BoxDrawer {
           .filter(Boolean);
       }
     }
+
+    // Route panel highlights sitting on a 3D roof face to Building3DLayer (on-roof 3D highlight)
+    // instead of projecting them onto the z = 0 ground plane.
+    if (rings.length > 0 && (this.hoveredPanelIndex !== null || this.hoveredSelectionType === 'panels')) {
+      const roofFaces3D = extractBuildingRoofFaces(this.overrideCircles).filter((f) => f.kind === '3d_roof_face');
+      if (roofFaces3D.length > 0) {
+        const groundRings = [];
+        for (const ring of rings) {
+          if (!Array.isArray(ring) || ring.length < 3) continue;
+          let cx = 0;
+          let cy = 0;
+          for (const pt of ring) {
+            cx += pt[0];
+            cy += pt[1];
+          }
+          cx /= ring.length;
+          cy /= ring.length;
+          if (findRoofFaceAtPoint([cx, cy], roofFaces3D)) {
+            rooftopPanelHighlights.push(ring);
+          } else {
+            groundRings.push(ring);
+          }
+        }
+        rings = groundRings;
+      }
+    }
+    this.onHighlightRooftopPanels?.(rooftopPanelHighlights);
     const features = rings.map((ring, idx) => {
       const closed = ring.slice();
       const first = closed[0];

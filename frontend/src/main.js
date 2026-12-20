@@ -1589,6 +1589,9 @@ if (appContainer) {
   boxDrawer.onHighlightRoofFace = (face) => {
     building3DLayer?.setHighlightedRoofFace?.(face);
   };
+  boxDrawer.onHighlightRooftopPanels = (polygons) => {
+    building3DLayer?.setHighlightedRooftopPanels?.(polygons);
+  };
   boxDrawer.pick3DRoofFace = (screenPoint, roofFaces) =>
     building3DLayer?.pickRoofFaceAtScreenPoint?.(screenPoint, roofFaces) || null;
   boxDrawer.projectScreenTo3DRoofFace = (screenPoint, face) =>
