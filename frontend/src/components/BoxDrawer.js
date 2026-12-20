@@ -1156,6 +1156,7 @@ export class BoxDrawer {
     const showAllOverrides = this.visibleOverrideType === '__all__';
     const visibleOverrides = this.overrideCircles.filter((ov) => {
       if (!ov) return false;
+      if (ov.type === 'building') return false;
       if (this.hiddenOverrideIds && this.hiddenOverrideIds.has(ov.id)) return false;
       if (showAllOverrides) return true;
       if (showClearedWithCanopy && ov.type === 'already_cleared') return true;
