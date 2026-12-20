@@ -445,12 +445,29 @@ export function buildBuilding3DMesh(polygon, spec, options = {}) {
     const edges = [];
 
     const faces = Array.isArray(spec.mesh_faces) ? spec.mesh_faces : [];
+    // Count undirected edge usage across all roof triangles so we only extrude
+    // walls and draw perimeter outlines on true boundary edges (count === 1),
+    // never on internal triangle diagonals or convex-hull shortcuts.
+    const edgeCounts = new Map();
+    const edgePairs = new Map();
+    const countEdge = (u, v) => {
+      const a = Math.min(u, v);
+      const b = Math.max(u, v);
+      const key = `${a}:${b}`;
+      edgeCounts.set(key, (edgeCounts.get(key) || 0) + 1);
+      if (!edgePairs.has(key)) edgePairs.set(key, [u, v]);
+    };
+
     for (const tri of faces) {
       if (!Array.isArray(tri) || tri.length < 3) continue;
-      const p0 = transformed[tri[0]];
-      const p1 = transformed[tri[1]];
-      const p2 = transformed[tri[2]];
+      const [i0, i1, i2] = tri;
+      const p0 = transformed[i0];
+      const p1 = transformed[i1];
+      const p2 = transformed[i2];
       if (!p0 || !p1 || !p2) continue;
+      countEdge(i0, i1);
+      countEdge(i1, i2);
+      countEdge(i2, i0);
       let [nx, ny, nz] = computeTriNormal(p0, p1, p2);
       if (nz < 0) {
         nx = -nx;
@@ -458,27 +475,39 @@ export function buildBuilding3DMesh(polygon, spec, options = {}) {
         nz = -nz;
       }
       triangles.push({ p0, p1, p2, color: shadeColor(roofBaseColor, nx, ny, nz) });
-      edges.push({ p0: [p0[0], p0[1], p0[2] + 0.03], p1: [p1[0], p1[1], p1[2] + 0.03], color: edgeColor });
-      edges.push({ p0: [p1[0], p1[1], p1[2] + 0.03], p1: [p2[0], p2[1], p2[2] + 0.03], color: edgeColor });
-      edges.push({ p0: [p2[0], p2[1], p2[2] + 0.03], p1: [p0[0], p0[1], p0[2] + 0.03], color: edgeColor });
     }
 
-    // Extrude vertical exterior walls down from the 2D outer hull to z = 0
-    const hullIdx = Array.isArray(spec.mesh_hull_indices) && spec.mesh_hull_indices.length >= 3
-      ? spec.mesh_hull_indices
-      : [];
-    for (let i = 0; i < hullIdx.length; i++) {
-      const a = transformed[hullIdx[i]];
-      const b = transformed[hullIdx[(i + 1) % hullIdx.length]];
+    // Extrude vertical walls straight down to z = 0 along every true boundary edge
+    const extrudedVerts = new Set();
+    for (const [key, count] of edgeCounts.entries()) {
+      if (count !== 1) continue;
+      const [u, v] = edgePairs.get(key);
+      const a = transformed[u];
+      const b = transformed[v];
       if (!a || !b) continue;
-      const g0 = [a[0], a[1], 0];
-      const g1 = [b[0], b[1], 0];
-      const edx = b[0] - a[0];
-      const edy = b[1] - a[1];
-      const wCol = shadeColor(wallBaseColor, edy, -edx, 0);
-      triangles.push({ p0: g0, p1: g1, p2: b, color: wCol });
-      triangles.push({ p0: g0, p1: b, p2: a, color: wCol });
-      edges.push({ p0: g0, p1: a, color: edgeColor });
+
+      // Top roof perimeter edge
+      edges.push({ p0: [a[0], a[1], a[2] + 0.03], p1: [b[0], b[1], b[2] + 0.03], color: edgeColor });
+
+      // Vertical wall quad straight down from edge (a -> b) to ground (z = 0)
+      if (a[2] > 0.01 || b[2] > 0.01) {
+        const g0 = [a[0], a[1], 0];
+        const g1 = [b[0], b[1], 0];
+        const edx = b[0] - a[0];
+        const edy = b[1] - a[1];
+        const wCol = shadeColor(wallBaseColor, edy, -edx, 0);
+        triangles.push({ p0: g0, p1: g1, p2: b, color: wCol });
+        triangles.push({ p0: g0, p1: b, p2: a, color: wCol });
+
+        if (!extrudedVerts.has(u) && a[2] > 0.05) {
+          extrudedVerts.add(u);
+          edges.push({ p0: g0, p1: a, color: edgeColor });
+        }
+        if (!extrudedVerts.has(v) && b[2] > 0.05) {
+          extrudedVerts.add(v);
+          edges.push({ p0: g1, p1: b, color: edgeColor });
+        }
+      }
     }
 
     return { center, mPerLon, triangles, edges };

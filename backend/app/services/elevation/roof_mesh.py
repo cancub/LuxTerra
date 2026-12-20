@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from shapely.geometry import MultiPoint, Polygon as ShapelyPolygon
 from shapely import delaunay_triangles
+from shapely.ops import unary_union
 
 MAX_ROOF_MESH_VERTICES = 2000
 MAX_ROOF_MESH_TRIANGLES = 4000
@@ -236,23 +237,49 @@ def compute_mesh_footprint_wgs84(
     rotation_deg: float = 0.0,
     scale: float = 1.0,
     hull_indices: Optional[Sequence[int]] = None,
+    faces: Optional[Sequence[Sequence[int]]] = None,
 ) -> Tuple[List[List[float]], List[float]]:
     """
-    Project the transformed 2D hull of a custom roof mesh into a closed WGS84 polygon
+    Project the transformed 2D footprint of a custom roof mesh into a closed WGS84 polygon
     and [min_lon, min_lat, max_lon, max_lat] bounding box centered at `anchor_lng_lat`.
+    When `faces` are provided, computes the exact concave 2D union of the roof triangles
+    instead of a convex hull.
     """
     lon0 = float(anchor_lng_lat[0])
     lat0 = float(anchor_lng_lat[1])
     transformed = transform_mesh_vertices_local(vertices, rotation_deg=rotation_deg, scale=scale, scale_z=False)
-
-    indices = list(hull_indices) if hull_indices and len(hull_indices) >= 3 else _compute_hull_indices(vertices)
     m_per_lon = _meters_per_deg_lon(lat0)
 
     ring: List[List[float]] = []
-    for idx in indices:
-        if 0 <= idx < len(transformed):
-            ex, ny = float(transformed[idx, 0]), float(transformed[idx, 1])
-            ring.append([round(lon0 + ex / m_per_lon, 7), round(lat0 + ny / METERS_PER_DEG_LAT, 7)])
+    if faces and len(faces) > 0:
+        tri_polys = []
+        n_v = len(transformed)
+        for tri in faces:
+            if len(tri) < 3:
+                continue
+            i0, i1, i2 = int(tri[0]), int(tri[1]), int(tri[2])
+            if 0 <= i0 < n_v and 0 <= i1 < n_v and 0 <= i2 < n_v:
+                p = ShapelyPolygon([
+                    (float(transformed[i0, 0]), float(transformed[i0, 1])),
+                    (float(transformed[i1, 0]), float(transformed[i1, 1])),
+                    (float(transformed[i2, 0]), float(transformed[i2, 1])),
+                ])
+                if p.is_valid and p.area > 1e-6:
+                    tri_polys.append(p)
+        if tri_polys:
+            merged = unary_union(tri_polys)
+            if merged.geom_type == "MultiPolygon":
+                merged = max(merged.geoms, key=lambda g: g.area)
+            if isinstance(merged, ShapelyPolygon) and not merged.is_empty:
+                for ex, ny in merged.exterior.coords:
+                    ring.append([round(lon0 + float(ex) / m_per_lon, 7), round(lat0 + float(ny) / METERS_PER_DEG_LAT, 7)])
+
+    if len(ring) < 3:
+        indices = list(hull_indices) if hull_indices and len(hull_indices) >= 3 else _compute_hull_indices(vertices)
+        for idx in indices:
+            if 0 <= idx < len(transformed):
+                ex, ny = float(transformed[idx, 0]), float(transformed[idx, 1])
+                ring.append([round(lon0 + ex / m_per_lon, 7), round(lat0 + ny / METERS_PER_DEG_LAT, 7)])
 
     if len(ring) >= 3 and (ring[0][0] != ring[-1][0] or ring[0][1] != ring[-1][1]):
         ring.append([ring[0][0], ring[0][1]])

@@ -270,6 +270,7 @@ def add_custom_roof_to_profile(
         rotation_deg=payload.rotation_deg,
         scale=payload.scale,
         hull_indices=mesh["mesh_hull_indices"],
+        faces=mesh["mesh_faces"],
     )
 
     building_id = (payload.building_id or "").strip() or f"ov_{int(time.time() * 1000)}_{uuid.uuid4().hex[:4]}"
@@ -383,6 +384,7 @@ def update_custom_roof_transform(
         rotation_deg=spec.get("rotation_deg", 0.0),
         scale=spec.get("scale", 1.0),
         hull_indices=spec.get("mesh_hull_indices"),
+        faces=spec.get("mesh_faces"),
     )
     ov["polygon"] = ring
     ov["bbox"] = bbox
