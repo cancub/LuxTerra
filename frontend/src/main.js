@@ -1164,6 +1164,7 @@ if (appContainer) {
 
     // Abort any older in-flight simulation immediately and coalesce rapid clicks
     if (activeSimulationAbort && inFlightSimulationKey !== simKey) {
+      latestSimulationSeqId++;
       activeSimulationAbort.abort();
       activeSimulationAbort = null;
       inFlightSimulationKey = null;
@@ -1186,7 +1187,16 @@ if (appContainer) {
     const simKey = buildSimulationKey(effectiveBbox, date, pvConfig, currentOverrides);
 
     if (lastSimulationKey === simKey && currentSimulationData) {
+      // Cancel any in-flight request for a different shape (e.g. A -> B in-flight -> back to A)
+      // so the stale B response cannot overwrite A when it resolves.
+      if (activeSimulationAbort) {
+        latestSimulationSeqId++;
+        activeSimulationAbort.abort();
+        activeSimulationAbort = null;
+        inFlightSimulationKey = null;
+      }
       clearSimulationLoadingUI();
+      syncPowerCurveVisibility();
       return;
     }
 
