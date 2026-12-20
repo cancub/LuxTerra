@@ -831,14 +831,13 @@ def _compute_min_lot_setback_m(
         ext = [tr.transform(x, y) for x, y in poly.exterior.coords]
         return Polygon(ext)
 
-    lot_boundary = _to_utm(lot_polys[0]).boundary
+    lot_utm = _to_utm(lot_polys[0])
+    lot_boundary = lot_utm.boundary
     min_dist = float("inf")
     for tp in target_polys:
         utp = _to_utm(tp)
         # If target extends outside lot, distance to boundary is 0.0
-        if not _to_utm(lot_polys[0]).contains(utp):
-            d = 0.0 if not lot_boundary.intersects(utp) else 0.0
-            # Check if centroid is outside; if touching/outside, setback is 0
+        if not lot_utm.contains(utp):
             min_dist = min(min_dist, 0.0)
         else:
             d = float(utp.distance(lot_boundary))
@@ -1002,8 +1001,14 @@ async def _query_wetlands(
             - {""}
         )
         # Check 15 m riparian/wetland buffer around MELCCFP wetlands for clearing & direct intersection for panels/trench
-        direct_conflict, targets = _check_feature_conflicts(
-            features, panel_polygons, trench_segments or [], clearing_polygons=clearing_polygons, buffer_meters=15.0, already_cleared_polygons=already_cleared_polygons
+        direct_conflict, targets = await asyncio.to_thread(
+            _check_feature_conflicts,
+            features,
+            panel_polygons,
+            trench_segments or [],
+            clearing_polygons,
+            15.0,
+            already_cleared_polygons,
         )
         geojson = {"type": "FeatureCollection", "features": features} if features else None
         return WetlandCheckResult(
@@ -1015,7 +1020,8 @@ async def _query_wetlands(
             available=True,
             geojson=geojson,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("MELCCFP wetland query failed: %s", exc)
         return WetlandCheckResult(detected=False, count=0, classes=[], available=False, geojson=None)
 
 
@@ -1055,8 +1061,14 @@ async def _query_hydrography(
             if isinstance(f, dict)
         )
         # Check 15 m bande riveraine riparian buffer around GRHQ watercourses
-        direct_conflict, targets = _check_feature_conflicts(
-            features, panel_polygons, trench_segments or [], clearing_polygons=clearing_polygons, buffer_meters=15.0, already_cleared_polygons=already_cleared_polygons
+        direct_conflict, targets = await asyncio.to_thread(
+            _check_feature_conflicts,
+            features,
+            panel_polygons,
+            trench_segments or [],
+            clearing_polygons,
+            15.0,
+            already_cleared_polygons,
         )
         geojson = {"type": "FeatureCollection", "features": features} if features else None
         return HydrographyCheckResult(
@@ -1068,7 +1080,8 @@ async def _query_hydrography(
             available=True,
             geojson=geojson,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("MRNF GRHQ hydrography query failed: %s", exc)
         return HydrographyCheckResult(stream_detected=False, count=0, perennial=False, available=False, geojson=None)
 
 
@@ -1147,7 +1160,8 @@ async def _query_mrnf_ecoforestry(
             slope_class=eco_kv.get("cl_pent") or None,
             drainage_class=eco_kv.get("cl_drai") or None,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("MRNF ecoforestry query failed: %s", exc)
         return EcoforestryResult(available=False)
 
 
@@ -1187,15 +1201,15 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
         simplified_polygon: Optional[List[List[float]]] = None
         geom_raw = first.get("geometry")
         if geom_raw:
-            try:
+            def _process_cadastre_geom():
                 geom = shape(geom_raw)
                 if not geom.is_valid:
                     geom = geom.buffer(0)
                 tr_to_utm, tr_to_wgs = _resolve_utm_transformers(fallback=(lon, lat))
                 utm_geom = shapely_transform(tr_to_utm.transform, geom)
-                area_m2 = float(utm_geom.area)
-                perimeter_m = float(utm_geom.length)
-                # Simplify in UTM meters so curved/dense cadastre parcels stay editable as a Shadow Region
+                a_m2 = float(utm_geom.area)
+                p_m = float(utm_geom.length)
+                simp_poly = None
                 parts = _extract_polygon_parts(utm_geom)
                 if parts:
                     largest = max(parts, key=lambda p: p.area)
@@ -1205,8 +1219,13 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
                     wgs_simp = shapely_transform(tr_to_wgs.transform, simp)
                     coords = [[round(float(x), 6), round(float(y), 6)] for x, y in wgs_simp.exterior.coords]
                     if len(coords) >= 4:
-                        simplified_polygon = coords
-            except Exception:
+                        simp_poly = coords
+                return a_m2, p_m, simp_poly
+
+            try:
+                area_m2, perimeter_m, simplified_polygon = await asyncio.to_thread(_process_cadastre_geom)
+            except Exception as exc:
+                logger.warning("Cadastre geometry processing failed: %s", exc)
                 area_m2 = 0.0
                 perimeter_m = 0.0
 
@@ -1220,7 +1239,8 @@ async def _query_cadastre(lon: float, lat: float) -> CadastreResult:
             geojson=geojson,
             simplified_polygon=simplified_polygon,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("MRNF cadastre query failed: %s", exc)
         return CadastreResult(detected=False, available=False)
 
 
@@ -1308,70 +1328,72 @@ async def _query_rqrr_roads(
     if not raw_features:
         return RoadEdgesResponse(detected=False, available=True, roads=[])
 
-    tr_to_utm, tr_to_wgs = _resolve_utm_transformers([context_polygon], fallback=((minx + maxx) / 2.0, mid_lat))
-    lot_utm = shapely_transform(tr_to_utm.transform, lot_wgs)
-    lot_ring_utm = [tr_to_utm.transform(float(pt[0]), float(pt[1])) for pt in context_polygon]
-    clip_zone = lot_utm.buffer(float(search_radius_m))
+    def _process_rqrr_features() -> List[DetectedRoadEdge]:
+        tr_to_utm, tr_to_wgs = _resolve_utm_transformers([context_polygon], fallback=((minx + maxx) / 2.0, mid_lat))
+        lot_utm = shapely_transform(tr_to_utm.transform, lot_wgs)
+        lot_ring_utm = [tr_to_utm.transform(float(pt[0]), float(pt[1])) for pt in context_polygon]
+        clip_zone = lot_utm.buffer(float(search_radius_m))
 
-    grouped: Dict[Tuple[str, Optional[str]], List[LineString]] = {}
-    for feat in raw_features:
-        geom_raw = feat.get("geometry")
-        if not geom_raw:
-            continue
-        try:
-            geom = shape(geom_raw)
-        except Exception:
-            continue
-        if geom.is_empty:
-            continue
-        utm_geom = shapely_transform(tr_to_utm.transform, geom)
-        dist = float(lot_utm.distance(utm_geom))
-        if dist > search_radius_m:
-            continue
-        clipped = utm_geom.intersection(clip_zone)
-        parts = _extract_line_parts(clipped)
-        if not parts:
-            continue
-        props = feat.get("properties") or feat.get("attributes") or {}
-        name = str(
-            props.get("ODONYME")
-            or props.get("ODONYME_RECOMPOSE_NORMAL_DROITE")
-            or "Unnamed Road"
-        ).strip() or "Unnamed Road"
-        classification = str(props.get("CLASSIFICATION_ROUTIERE") or "").strip() or None
-        grouped.setdefault((name, classification), []).extend(parts)
-
-    roads: List[DetectedRoadEdge] = []
-    for (name, classification), parts in grouped.items():
-        merged = linemerge(parts) if len(parts) > 1 else parts[0]
-        for line in _extract_line_parts(merged):
-            dist = float(lot_utm.distance(line))
+        grouped: Dict[Tuple[str, Optional[str]], List[LineString]] = {}
+        for feat in raw_features:
+            geom_raw = feat.get("geometry")
+            if not geom_raw:
+                continue
+            try:
+                geom = shape(geom_raw)
+            except Exception:
+                continue
+            if geom.is_empty:
+                continue
+            utm_geom = shapely_transform(tr_to_utm.transform, geom)
+            dist = float(lot_utm.distance(utm_geom))
             if dist > search_radius_m:
                 continue
-            # Also clip tightly to the frontage span (distance + 25 m buffer) so long rural roads stay near the plot
-            frontage_clip = lot_utm.buffer(min(float(search_radius_m), dist + 25.0))
-            frontage_geom = line.intersection(frontage_clip)
-            for seg in _extract_line_parts(frontage_geom):
-                if seg.length < 3.0:
-                    continue
-                simp = seg.simplify(1.0, preserve_topology=True)
-                wgs_line = shapely_transform(tr_to_wgs.transform, simp)
-                coords = [[round(float(x), 7), round(float(y), 7)] for x, y in wgs_line.coords]
-                if len(coords) < 2:
-                    continue
-                roads.append(
-                    DetectedRoadEdge(
-                        name=name,
-                        classification=classification,
-                        distance_m=round(dist, 1),
-                        length_m=round(float(seg.length), 1),
-                        coords=coords,
-                        nearest_edge_index=_nearest_lot_edge_index(lot_ring_utm, seg),
-                    )
-                )
+            clipped = utm_geom.intersection(clip_zone)
+            parts = _extract_line_parts(clipped)
+            if not parts:
+                continue
+            props = feat.get("properties") or feat.get("attributes") or {}
+            name = str(
+                props.get("ODONYME")
+                or props.get("ODONYME_RECOMPOSE_NORMAL_DROITE")
+                or "Unnamed Road"
+            ).strip() or "Unnamed Road"
+            classification = str(props.get("CLASSIFICATION_ROUTIERE") or "").strip() or None
+            grouped.setdefault((name, classification), []).extend(parts)
 
-    roads.sort(key=lambda r: (r.distance_m, -r.length_m))
-    return RoadEdgesResponse(detected=len(roads) > 0, available=True, roads=roads[:12])
+        found: List[DetectedRoadEdge] = []
+        for (name, classification), parts in grouped.items():
+            merged = linemerge(parts) if len(parts) > 1 else parts[0]
+            for line in _extract_line_parts(merged):
+                dist = float(lot_utm.distance(line))
+                if dist > search_radius_m:
+                    continue
+                frontage_clip = lot_utm.buffer(min(float(search_radius_m), dist + 25.0))
+                frontage_geom = line.intersection(frontage_clip)
+                for seg in _extract_line_parts(frontage_geom):
+                    if seg.length < 3.0:
+                        continue
+                    simp = seg.simplify(1.0, preserve_topology=True)
+                    wgs_line = shapely_transform(tr_to_wgs.transform, simp)
+                    coords = [[round(float(x), 7), round(float(y), 7)] for x, y in wgs_line.coords]
+                    if len(coords) < 2:
+                        continue
+                    found.append(
+                        DetectedRoadEdge(
+                            name=name,
+                            classification=classification,
+                            distance_m=round(dist, 1),
+                            length_m=round(float(seg.length), 1),
+                            coords=coords,
+                            nearest_edge_index=_nearest_lot_edge_index(lot_ring_utm, seg),
+                        )
+                    )
+        found.sort(key=lambda r: (r.distance_m, -r.length_m))
+        return found[:12]
+
+    roads = await asyncio.to_thread(_process_rqrr_features)
+    return RoadEdgesResponse(detected=len(roads) > 0, available=True, roads=roads)
 
 
 @router.post("/roads", response_model=RoadEdgesResponse)
@@ -1493,7 +1515,9 @@ async def get_site_constraints(
         _load_dem_and_trench(),
     )
     geology_estimate = estimate_quebec_geology_and_snow(sample_lon, sample_lat, ecoforestry)
-    permit_profile = _build_permit_profile(request, wetlands, hydrography, terrain_profile, cadastre=cadastre)
+    permit_profile = await asyncio.to_thread(
+        _build_permit_profile, request, wetlands, hydrography, terrain_profile, cadastre
+    )
 
     return SiteConstraintsResponse(
         wetlands=wetlands,
