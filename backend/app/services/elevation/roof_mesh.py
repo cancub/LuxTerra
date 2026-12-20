@@ -108,6 +108,91 @@ def _compute_hull_indices(verts: List[List[float]]) -> List[int]:
     return hull_indices
 
 
+def _triangulate_ngon_face(
+    vertices: Sequence[Sequence[float]],
+    idxs: Sequence[int],
+) -> List[List[int]]:
+    """
+    Ear-clipping triangulation of a simple 2D (XY-projected) N-gon face.
+    Handles concave polygons cleanly (unlike fan triangulation from vertex 0,
+    which creates folded/overlapping triangles across concave notches).
+    """
+    ring = list(idxs)
+    if len(ring) >= 2 and ring[0] == ring[-1]:
+        ring.pop()
+    if len(ring) < 3:
+        return []
+    if len(ring) == 3:
+        return [ring] if len(set(ring)) == 3 else []
+
+    signed_area = 0.0
+    n = len(ring)
+    for i in range(n):
+        x1, y1 = vertices[ring[i]][0], vertices[ring[i]][1]
+        x2, y2 = vertices[ring[(i + 1) % n]][0], vertices[ring[(i + 1) % n]][1]
+        signed_area += x1 * y2 - x2 * y1
+    if abs(signed_area) < 1e-9:
+        return []
+    if signed_area < 0.0:
+        ring.reverse()
+
+    def _cross2d(a: int, b: int, c: int) -> float:
+        ax, ay = vertices[a][0], vertices[a][1]
+        bx, by = vertices[b][0], vertices[b][1]
+        cx, cy = vertices[c][0], vertices[c][1]
+        return (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+    def _point_in_tri(p: int, a: int, b: int, c: int) -> bool:
+        c1 = _cross2d(a, b, p)
+        c2 = _cross2d(b, c, p)
+        c3 = _cross2d(c, a, p)
+        return c1 >= -1e-9 and c2 >= -1e-9 and c3 >= -1e-9
+
+    tris: List[List[int]] = []
+    remaining = list(ring)
+    guard = 0
+    max_iters = len(remaining) * len(remaining) + 16
+    while len(remaining) > 3 and guard < max_iters:
+        guard += 1
+        ear_found = False
+        m = len(remaining)
+        for i in range(m):
+            prev_i = remaining[(i - 1) % m]
+            curr_i = remaining[i]
+            next_i = remaining[(i + 1) % m]
+            if _cross2d(prev_i, curr_i, next_i) <= 1e-9:
+                continue
+            contains_other = False
+            for j in range(m):
+                test_i = remaining[j]
+                if test_i in (prev_i, curr_i, next_i):
+                    continue
+                if _point_in_tri(test_i, prev_i, curr_i, next_i):
+                    contains_other = True
+                    break
+            if not contains_other:
+                tris.append([prev_i, curr_i, next_i])
+                remaining.pop(i)
+                ear_found = True
+                break
+        if not ear_found:
+            dropped = False
+            for i in range(m):
+                prev_i = remaining[(i - 1) % m]
+                curr_i = remaining[i]
+                next_i = remaining[(i + 1) % m]
+                if abs(_cross2d(prev_i, curr_i, next_i)) <= 1e-7:
+                    remaining.pop(i)
+                    dropped = True
+                    break
+            if not dropped:
+                break
+
+    if len(remaining) == 3 and abs(_cross2d(remaining[0], remaining[1], remaining[2])) > 1e-9:
+        tris.append(remaining)
+    return tris
+
+
 def normalize_roof_mesh(
     vertices: Sequence[Sequence[float]],
     faces: Optional[Sequence[Sequence[int]]] = None,
@@ -169,9 +254,8 @@ def normalize_roof_mesh(
             for vi in idxs:
                 if vi < 0 or vi >= n_verts:
                     raise ValueError(f"Face {f_idx} references out-of-range vertex index {vi}.")
-            # Fan N-gon into triangles
-            for k in range(1, len(idxs) - 1):
-                tri = [idxs[0], idxs[k], idxs[k + 1]]
+            # Ear-clipping triangulation for N-gon faces (handles concave roofs cleanly)
+            for tri in _triangulate_ngon_face(centered, idxs):
                 if len(set(tri)) == 3:
                     triangles.append(tri)
                     if len(triangles) > MAX_ROOF_MESH_TRIANGLES:
