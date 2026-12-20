@@ -700,3 +700,315 @@ export function computeBuildingBuilderCamera(polygon, ridgeAzimuthDeg = 0) {
     bearing: ((Number(ridgeAzimuthDeg) || 0) + 35) % 360
   };
 }
+
+function compassDirectionFromAzimuth(azDeg) {
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const idx = Math.round((((azDeg % 360) + 360) % 360) / 45) % 8;
+  return dirs[idx];
+}
+
+/**
+ * Ray-casting point-in-polygon test for a WGS84 [lon, lat] point and ring.
+ */
+export function isPointInPolygonRing(pt, ring) {
+  if (!Array.isArray(pt) || pt.length < 2 || !Array.isArray(ring) || ring.length < 3) return false;
+  const x = pt[0];
+  const y = pt[1];
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0];
+    const yi = ring[i][1];
+    const xj = ring[j][0];
+    const yj = ring[j][1];
+    const intersect = ((yi > y) !== (yj > y)) &&
+      (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-18) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Clamps a WGS84 [lon, lat] point to stay inside `ring`.
+ * If already inside, returns `[lon, lat]` unchanged; otherwise projects onto the nearest edge of `ring`.
+ */
+export function clampPointToPolygon(pt, ring) {
+  if (!Array.isArray(pt) || pt.length < 2 || !Array.isArray(ring) || ring.length < 3) return pt;
+  if (isPointInPolygonRing(pt, ring)) return [pt[0], pt[1]];
+
+  const open = openPolygonRing(ring);
+  const n = open.length;
+  if (n < 3) return [pt[0], pt[1]];
+
+  const px = pt[0];
+  const py = pt[1];
+  let bestDistSq = Infinity;
+  let bestPt = [px, py];
+
+  for (let i = 0; i < n; i++) {
+    const a = open[i];
+    const b = open[(i + 1) % n];
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const lenSq = dx * dx + dy * dy;
+    const t = lenSq > 1e-18 ? Math.max(0, Math.min(1, ((px - a[0]) * dx + (py - a[1]) * dy) / lenSq)) : 0;
+    const qx = a[0] + t * dx;
+    const qy = a[1] + t * dy;
+    const dSq = (px - qx) * (px - qx) + (py - qy) * (py - qy);
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestPt = [qx, qy];
+    }
+  }
+  return bestPt;
+}
+
+/**
+ * Extracts selectable rooftop drawing surfaces from `shadeOverrides`:
+ *  - For 3D buildings (`simulated` or `custom_mesh`), groups coplanar upward-facing
+ *    roof triangles (`nz > 0.05`) into individual selectable 2D WGS84 roof face polygons.
+ *  - For designated geology / scanned building spaces (`to_geology` or `building` from_canopy),
+ *    returns the designated footprint polygon.
+ */
+export function extractBuildingRoofFaces(overrides) {
+  if (!Array.isArray(overrides) || overrides.length === 0) return [];
+  const faces = [];
+
+  for (const ov of overrides) {
+    if (!ov) continue;
+    const is3DBuilding =
+      ov.type === 'building' &&
+      Array.isArray(ov.polygon) &&
+      ov.polygon.length >= 3 &&
+      ov.building &&
+      (ov.building.mode === 'simulated' || ov.building.mode === 'custom_mesh');
+
+    if (is3DBuilding) {
+      const mesh = buildBuilding3DMesh(ov.polygon, ov.building);
+      if (!mesh || !Array.isArray(mesh.triangles)) continue;
+      const roofTris = mesh.triangles.filter((t) => t && t.isRoof);
+      if (roofTris.length === 0) continue;
+
+      // Group coplanar roof triangles by unit upward normal and plane offset
+      const groups = [];
+      for (const tri of roofTris) {
+        let [nx, ny, nz] = computeTriNormal(tri.p0, tri.p1, tri.p2);
+        const nLen = Math.hypot(nx, ny, nz);
+        if (nLen < 1e-9) continue;
+        nx /= nLen;
+        ny /= nLen;
+        nz /= nLen;
+        if (nz < 0) {
+          nx = -nx;
+          ny = -ny;
+          nz = -nz;
+        }
+        if (nz <= 0.05) continue;
+        const d = nx * tri.p0[0] + ny * tri.p0[1] + nz * tri.p0[2];
+        let matched = null;
+        for (const g of groups) {
+          const dot = nx * g.normal[0] + ny * g.normal[1] + nz * g.normal[2];
+          if (dot > 0.996 && Math.abs(d - g.d) < 0.25) {
+            matched = g;
+            break;
+          }
+        }
+        if (matched) {
+          matched.tris.push(tri);
+        } else {
+          groups.push({ normal: [nx, ny, nz], d, tris: [tri] });
+        }
+      }
+
+      const [cLon, cLat] = mesh.center;
+      const mPerLon = mesh.mPerLon;
+
+      groups.forEach((g, faceIndex) => {
+        // Cancel internal shared edges to extract the exact outer boundary loop(s) of this roof face
+        const keyOf = (p) => `${Math.round(p[0] * 200)}:${Math.round(p[1] * 200)}`;
+        const ptByKey = new Map();
+        const directed = new Map(); // "u->v" => { u, v }
+
+        for (const tri of g.tris) {
+          let a = tri.p0;
+          let b = tri.p1;
+          let c = tri.p2;
+          const area2 = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+          if (area2 < 0) {
+            const tmp = b;
+            b = c;
+            c = tmp;
+          }
+          const verts = [a, b, c];
+          const keys = verts.map((p) => {
+            const k = keyOf(p);
+            if (!ptByKey.has(k)) ptByKey.set(k, [p[0], p[1]]);
+            return k;
+          });
+          for (let i = 0; i < 3; i++) {
+            const u = keys[i];
+            const v = keys[(i + 1) % 3];
+            if (u === v) continue;
+            const revKey = `${v}->${u}`;
+            if (directed.has(revKey)) {
+              directed.delete(revKey);
+            } else {
+              directed.set(`${u}->${v}`, { u, v });
+            }
+          }
+        }
+
+        // Chain remaining boundary edges into closed loops
+        const nextMap = new Map();
+        for (const { u, v } of directed.values()) {
+          if (!nextMap.has(u)) nextMap.set(u, []);
+          nextMap.get(u).push(v);
+        }
+
+        const usedEdges = new Set();
+        let bestLoop = null;
+        let bestArea = 0;
+
+        for (const { u, v } of directed.values()) {
+          const startEdge = `${u}->${v}`;
+          if (usedEdges.has(startEdge)) continue;
+          const loopKeys = [u];
+          let currU = u;
+          let currV = v;
+          let guard = 0;
+          while (guard++ < 500) {
+            usedEdges.add(`${currU}->${currV}`);
+            if (currV === u) break;
+            loopKeys.push(currV);
+            const candidates = nextMap.get(currV) || [];
+            const nextV = candidates.find((cand) => !usedEdges.has(`${currV}->${cand}`));
+            if (!nextV) break;
+            currU = currV;
+            currV = nextV;
+          }
+          if (loopKeys.length >= 3) {
+            const pts = loopKeys.map((k) => ptByKey.get(k));
+            let sArea = 0;
+            for (let i = 0; i < pts.length; i++) {
+              const p1 = pts[i];
+              const p2 = pts[(i + 1) % pts.length];
+              sArea += p1[0] * p2[1] - p2[0] * p1[1];
+            }
+            const absA = Math.abs(sArea) * 0.5;
+            if (absA > bestArea) {
+              bestArea = absA;
+              bestLoop = pts;
+            }
+          }
+        }
+
+        if (!bestLoop || bestLoop.length < 3 || bestArea < 0.5) return;
+
+        const ring = bestLoop.map(([x, y]) => [
+          Number((cLon + x / mPerLon).toFixed(7)),
+          Number((cLat + y / METERS_PER_DEG_LAT).toFixed(7))
+        ]);
+        ring.push([ring[0][0], ring[0][1]]);
+
+        const [nx, ny, nz] = g.normal;
+        const tiltDeg = (Math.acos(Math.max(-1, Math.min(1, nz))) * 180) / Math.PI;
+        const azimuthDeg = ((Math.atan2(nx, ny) * 180) / Math.PI + 360) % 360;
+        const faceLabel =
+          tiltDeg < 2.0
+            ? 'Flat Roof'
+            : `Roof Face · ${Math.round(tiltDeg)}° ${compassDirectionFromAzimuth(azimuthDeg)}`;
+        const dims = computePolygonDimensions(ring);
+
+        faces.push({
+          kind: '3d_roof_face',
+          buildingId: ov.id,
+          faceIndex,
+          polygon: ring,
+          bbox: dims.bbox,
+          areaM2: bestArea,
+          tiltDeg: Number(tiltDeg.toFixed(1)),
+          azimuthDeg: Number(azimuthDeg.toFixed(1)),
+          normal: [nx, ny, nz],
+          label: faceLabel
+        });
+      });
+      continue;
+    }
+
+    const isGeologyOrScannedBuilding =
+      (ov.type === 'to_geology' || ov.type === 'building') &&
+      Array.isArray(ov.polygon) &&
+      ov.polygon.length >= 3;
+
+    if (isGeologyOrScannedBuilding) {
+      const ring = ov.polygon.map((p) => [p[0], p[1]]);
+      if (ring[0][0] !== ring[ring.length - 1][0] || ring[0][1] !== ring[ring.length - 1][1]) {
+        ring.push([ring[0][0], ring[0][1]]);
+      }
+      const dims = computePolygonDimensions(ring);
+      faces.push({
+        kind: 'geology_building',
+        buildingId: ov.id,
+        faceIndex: 0,
+        polygon: ring,
+        bbox: dims.bbox,
+        areaM2: dims.areaM2 || 0,
+        tiltDeg: null,
+        azimuthDeg: null,
+        normal: [0, 0, 1],
+        label: ov.label || (ov.type === 'to_geology' ? 'Geology Building' : 'Scanned Building')
+      });
+    }
+  }
+
+  return faces;
+}
+
+/**
+ * Returns the designated roof face / building polygon containing `[lon, lat]`, or null.
+ * Prefers 3D roof faces over geology polygons if overlapping.
+ */
+export function findRoofFaceAtPoint(lngLat, roofFaces) {
+  if (!Array.isArray(lngLat) || lngLat.length < 2 || !Array.isArray(roofFaces) || roofFaces.length === 0) {
+    return null;
+  }
+  let fallback = null;
+  for (const face of roofFaces) {
+    if (!face?.polygon) continue;
+    if (face.bbox) {
+      const [w, s, e, n] = face.bbox;
+      if (lngLat[0] < w || lngLat[0] > e || lngLat[1] < s || lngLat[1] > n) continue;
+    }
+    if (isPointInPolygonRing(lngLat, face.polygon)) {
+      if (face.kind === '3d_roof_face') return face;
+      if (!fallback) fallback = face;
+    }
+  }
+  return fallback;
+}
+
+/**
+ * Auto-detects whether panel polygons sit on a designated building roof ('rooftop')
+ * or on open ground ('ground_mount').
+ */
+export function detectDeploymentModeForPolygons(polygons, overrides) {
+  if (!Array.isArray(polygons) || polygons.length === 0) return 'ground_mount';
+  const roofFaces = extractBuildingRoofFaces(overrides);
+  if (roofFaces.length === 0) return 'ground_mount';
+
+  for (const poly of polygons) {
+    const open = openPolygonRing(poly);
+    if (open.length < 3) continue;
+    let cx = 0;
+    let cy = 0;
+    for (const [lon, lat] of open) {
+      cx += lon;
+      cy += lat;
+    }
+    cx /= open.length;
+    cy /= open.length;
+    if (findRoofFaceAtPoint([cx, cy], roofFaces)) {
+      return 'rooftop';
+    }
+  }
+  return 'ground_mount';
+}

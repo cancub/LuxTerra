@@ -23,6 +23,7 @@ import { PVConfigPanel } from './components/PVConfigPanel.js';
 import { SolarDashboard } from './components/SolarDashboard.js';
 import { SolarPanel3DLayer } from './components/SolarPanel3DLayer.js';
 import { Building3DLayer } from './components/Building3DLayer.js';
+import { detectDeploymentModeForPolygons } from './utils/buildingGeometry.js';
 import { rasterizePanelShadowMask, base64ToBytes, decodeBitmask } from './utils/maskDecoder.js';
 import { computePolygonDimensions, normalizeBboxCoords as normalizeBboxKey, normalizePolygonCoords as normalizePolygonKey } from './utils/geometry.js';
 import { runSimulation } from './services/api.js';
@@ -1516,6 +1517,10 @@ if (appContainer) {
       currentBbox = selection.bbox || null;
       currentPolygon = selection.polygon || null;
       currentPolygons = selection.polygons || (selection.polygon ? [selection.polygon] : null);
+      if (currentPolygons && currentPolygons.length > 0 && pvConfigPanel) {
+        const autoMode = detectDeploymentModeForPolygons(currentPolygons, currentOverrides);
+        pvConfigPanel.setMode(autoMode, { silent: true });
+      }
       if (!currentPolygons || currentPolygons.length === 0) {
         solarPanel3DLayer.clear();
       }
@@ -1575,6 +1580,19 @@ if (appContainer) {
       syncCostEstimatorContext(null);
     }
   });
+
+  boxDrawer.onDeploymentModeDetected = (mode, face) => {
+    if (!pvConfigPanel) return;
+    const prev = pvConfigPanel.deploymentMode;
+    pvConfigPanel.setMode(mode, { silent: true });
+    if (prev !== mode) {
+      if (mode === 'rooftop') {
+        showToast(`Rooftop mode (${face?.label || 'Building roof'})`, 'info');
+      } else {
+        showToast('Ground-Mount mode', 'info');
+      }
+    }
+  };
 
   boxDrawer.onOverrideModeChange = (active, type) => {
     if (typeof document !== 'undefined' && document.body?.classList?.contains('wizard-active')) {

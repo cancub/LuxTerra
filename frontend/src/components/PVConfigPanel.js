@@ -64,24 +64,6 @@ export class PVConfigPanel {
 
       <!-- Body -->
       <div class="pv-config-body" style="display: ${this.isCollapsed ? 'none' : 'flex'}; flex-direction: column; gap: 10px; margin-top: 4px;">
-        <!-- Deployment Mode Toggle -->
-        <div class="pv-mode-selector" style="display: flex; background: rgba(0, 0, 0, 0.3); padding: 3px; border-radius: 8px; border: 1px solid var(--border-card);">
-          <button class="btn btn-sm mode-btn mode-rooftop ${this.deploymentMode === 'rooftop' ? 'active' : ''}" data-mode="rooftop" style="flex: 1; justify-content: center; font-size: 0.76rem; padding: 5px 8px;">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-            </svg>
-            <span>Rooftop (100% GCR)</span>
-          </button>
-          <button class="btn btn-sm mode-btn mode-ground ${this.deploymentMode === 'ground_mount' ? 'active' : ''}" data-mode="ground_mount" style="flex: 1; justify-content: center; font-size: 0.76rem; padding: 5px 8px;">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-              <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-              <line x1="8" y1="21" x2="16" y2="21"></line>
-              <line x1="12" y1="17" x2="12" y2="21"></line>
-            </svg>
-            <span>Ground-Mount (45% GCR)</span>
-          </button>
-        </div>
-
         <!-- Efficiency & PR Sliders -->
         <div class="pv-accordion" style="display: flex; flex-direction: column; gap: 6px; font-size: 0.78rem;">
           <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -144,7 +126,6 @@ export class PVConfigPanel {
       this.body.style.display = this.isCollapsed ? 'none' : 'flex';
     }
 
-    this.modeButtons = this.element.querySelectorAll('.mode-btn');
     this.efficiencySlider = this.element.querySelector('.efficiency-slider');
     this.efficiencyVal = this.element.querySelector('.efficiency-val');
     this.derateSlider = this.element.querySelector('.derate-slider');
@@ -153,13 +134,6 @@ export class PVConfigPanel {
     this.canopyModeSelect = this.element.querySelector('.canopy-mode-select');
     this.canopyModeContainer = this.element.querySelector('.canopy-mode-container');
     this.potentialScaleSelect = this.element.querySelector('.potential-scale-select');
-
-    this.modeButtons.forEach(btn => {
-      btn.addEventListener('click', (e) => {
-        const mode = e.currentTarget.dataset.mode;
-        this.setMode(mode);
-      });
-    });
 
     this.efficiencySlider.addEventListener('input', (e) => {
       this.moduleEfficiency = parseFloat(e.target.value) / 100.0;
@@ -228,26 +202,21 @@ export class PVConfigPanel {
     }
   }
 
-  setMode(mode) {
-    if (this.deploymentMode === mode) return;
-    this.deploymentMode = mode;
+  setMode(mode, { silent = false } = {}) {
+    const normalized = mode === 'rooftop' ? 'rooftop' : 'ground_mount';
+    if (this.deploymentMode === normalized) return;
+    this.deploymentMode = normalized;
     this.gcr = this.effectiveGCR;
 
     try {
       if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(PV_DEPLOYMENT_MODE_KEY, mode);
+        localStorage.setItem(PV_DEPLOYMENT_MODE_KEY, normalized);
       }
     } catch (e) {}
 
-    this.modeButtons.forEach(b => {
-      if (b.dataset.mode === mode) {
-        b.classList.add('active');
-      } else {
-        b.classList.remove('active');
-      }
-    });
-
-    this.notifyChange();
+    if (!silent) {
+      this.notifyChange();
+    }
   }
 
   notifyChange() {

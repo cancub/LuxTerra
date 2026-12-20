@@ -7,7 +7,12 @@ import {
   estimateFootprintRidgeAzimuth,
   computeBuildingMetrics,
   buildBuilding3DMesh,
-  computeBuildingBuilderCamera
+  computeBuildingBuilderCamera,
+  extractBuildingRoofFaces,
+  findRoofFaceAtPoint,
+  clampPointToPolygon,
+  detectDeploymentModeForPolygons,
+  isPointInPolygonRing
 } from '../src/utils/buildingGeometry.js';
 import { APP_STATE_STORAGE_KEY, saveAppState, loadAppState } from '../src/utils/stateStorage.js';
 
@@ -108,4 +113,72 @@ test('stateStorage persists and restores building overrides with 3D building spe
     roof_pitch_deg: 30,
     ridge_azimuth_deg: 90
   });
+});
+
+test('extractBuildingRoofFaces splits 3D gable roof into selectable faces and detects rooftop vs ground mount', () => {
+  const overrides = [
+    {
+      id: 'bld_gable',
+      type: 'building',
+      label: '2-storey Gable',
+      polygon: HOUSE_RECT,
+      building: {
+        mode: 'simulated',
+        storeys: 2,
+        eave_height_m: 6.0,
+        roof_type: 'gable',
+        roof_pitch_deg: 30,
+        ridge_azimuth_deg: 90
+      }
+    },
+    {
+      id: 'geo_shed',
+      type: 'to_geology',
+      label: 'Geology Shed',
+      polygon: [
+        [-74.241, 45.751],
+        [-74.2408, 45.751],
+        [-74.2408, 45.7511],
+        [-74.241, 45.7511],
+        [-74.241, 45.751]
+      ]
+    }
+  ];
+
+  const faces = extractBuildingRoofFaces(overrides);
+  const roof3DFaces = faces.filter((f) => f.kind === '3d_roof_face');
+  const geoFaces = faces.filter((f) => f.kind === 'geology_building');
+  assert.equal(roof3DFaces.length, 2, 'Expected 2 selectable roof faces for gable roof');
+  assert.equal(geoFaces.length, 1, 'Expected 1 designated geology building face');
+
+  // Point inside the southern half of the gable roof hits a 3D roof face
+  const southFace = findRoofFaceAtPoint([-74.2400, 45.75002], faces);
+  assert.ok(southFace && southFace.kind === '3d_roof_face');
+
+  // Point outside any building returns null -> ground_mount
+  assert.equal(findRoofFaceAtPoint([-74.235, 45.755], faces), null);
+
+  // Clamping an outside point onto the selected roof face keeps it within the face bounds
+  const clamped = clampPointToPolygon([-74.235, 45.755], southFace.polygon);
+  assert.ok(clamped[0] <= southFace.bbox[2] + 1e-6 && clamped[0] >= southFace.bbox[0] - 1e-6);
+  assert.ok(clamped[1] <= southFace.bbox[3] + 1e-6 && clamped[1] >= southFace.bbox[1] - 1e-6);
+
+  // Auto-detect deployment mode for panel polygons
+  const onRoofPoly = [
+    [-74.24005, 45.75001],
+    [-74.23995, 45.75001],
+    [-74.23995, 45.75003],
+    [-74.24005, 45.75003],
+    [-74.24005, 45.75001]
+  ];
+  const onGroundPoly = [
+    [-74.235, 45.755],
+    [-74.2348, 45.755],
+    [-74.2348, 45.7552],
+    [-74.235, 45.7552],
+    [-74.235, 45.755]
+  ];
+  assert.equal(detectDeploymentModeForPolygons([onRoofPoly], overrides), 'rooftop');
+  assert.equal(detectDeploymentModeForPolygons([onGroundPoly], overrides), 'ground_mount');
+  assert.equal(isPointInPolygonRing([-74.2409, 45.75105], geoFaces[0].polygon), true);
 });

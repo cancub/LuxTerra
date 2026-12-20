@@ -33,6 +33,11 @@ import {
   MAX_SHADOW_REGION_AREA_M2,
   MAX_CONTEXT_AREA_M2
 } from '../utils/geometry.js';
+import {
+  extractBuildingRoofFaces,
+  findRoofFaceAtPoint,
+  clampPointToPolygon
+} from '../utils/buildingGeometry.js';
 
 export class BoxDrawer {
   constructor(map, container, onSelectionComplete, onStateChange) {
@@ -65,6 +70,10 @@ export class BoxDrawer {
     this.previewOverrideId = null;
     this.previewOverridePolygon = null;
     this.onPanelPolygonCommitted = null;
+    this.onDeploymentModeDetected = null;
+    this.activeRoofFaceConstraint = null;
+    this.hoveredRoofFace = null;
+    this._cachedRoofFaces = null;
 
     // Multi-point polygon drawing state
     this.points = []; // Array of [lon, lat]
@@ -689,6 +698,11 @@ export class BoxDrawer {
     this.appendDragPolygon = null;
     this.points = [];
     this.isSnapToStart = false;
+    this.activeRoofFaceConstraint = null;
+    this.hoveredRoofFace = null;
+    this._cachedRoofFaces = (mode !== 'override-polygon' && mode !== 'override-pick')
+      ? extractBuildingRoofFaces(this.overrideCircles)
+      : null;
 
     // Reset rectangle interaction state
     this.rectState = 'idle'; // 'idle' | 'dragging' | 'expanding'
@@ -756,6 +770,10 @@ export class BoxDrawer {
     this.isDragging = false;
     this.points = [];
     this.isSnapToStart = false;
+    this.activeRoofFaceConstraint = null;
+    this.hoveredRoofFace = null;
+    this._cachedRoofFaces = null;
+    this.renderOverlapHighlight();
 
     this.rectState = 'idle';
     this.isRectMouseDown = false;
@@ -1106,7 +1124,11 @@ export class BoxDrawer {
     if (!src) return;
     let rings = this.overlapHighlightPolygons || [];
     if (rings.length === 0) {
-      if (this.hoveredPanelIndex !== null) {
+      if (this.activeRoofFaceConstraint?.polygon) {
+        rings = [this.activeRoofFaceConstraint.polygon];
+      } else if (this.hoveredRoofFace?.polygon) {
+        rings = [this.hoveredRoofFace.polygon];
+      } else if (this.hoveredPanelIndex !== null) {
         const panelPolys = this._getActivePolygonsList();
         const target = panelPolys[this.hoveredPanelIndex];
         if (Array.isArray(target) && target.length >= 3) {
@@ -1466,6 +1488,11 @@ export class BoxDrawer {
           this.rectMovedDuringDown = false;
           this.rectStartPoint = e.point;
           this.rectStartLngLat = e.lngLat;
+          const face = findRoofFaceAtPoint([e.lngLat.lng, e.lngLat.lat], this._cachedRoofFaces || []);
+          this.activeRoofFaceConstraint = face;
+          this.hoveredRoofFace = face;
+          this.renderOverlapHighlight();
+          this.onDeploymentModeDetected?.(face ? 'rooftop' : 'ground_mount', face);
         } else if (this.rectState === 'expanding') {
           // Second click completes the expanding rectangle!
           const rectData = this.computeScreenRectangle(this.rectStartLngLat, e.point);
@@ -1694,11 +1721,19 @@ export class BoxDrawer {
         return; // Ignore clicks if it was a drag gesture
       }
 
-      const clickLngLat = [e.lngLat.lng, e.lngLat.lat];
+      const rawClickLngLat = [e.lngLat.lng, e.lngLat.lat];
+      const isPanelDraw = this.drawMode !== 'override-polygon' && this.drawMode !== 'override-pick';
 
       if (this.points.length === 0) {
-        // First point
-        this.points.push(clickLngLat);
+        // First point: detect whether user clicked a designated building roof face or open ground
+        if (isPanelDraw) {
+          const face = findRoofFaceAtPoint(rawClickLngLat, this._cachedRoofFaces || []);
+          this.activeRoofFaceConstraint = face;
+          this.hoveredRoofFace = face;
+          this.renderOverlapHighlight();
+          this.onDeploymentModeDetected?.(face ? 'rooftop' : 'ground_mount', face);
+        }
+        this.points.push(rawClickLngLat);
         this.updateDrawingPreview(e.lngLat, e.point);
         return;
       }
@@ -1709,9 +1744,14 @@ export class BoxDrawer {
         return;
       }
 
+      // Constrain subsequent vertices to the selected roof face / building footprint when in rooftop draw
+      const clickLngLat = (isPanelDraw && this.activeRoofFaceConstraint?.polygon)
+        ? clampPointToPolygon(rawClickLngLat, this.activeRoofFaceConstraint.polygon)
+        : rawClickLngLat;
+
       // Add next point in sequence
       this.points.push(clickLngLat);
-      this.updateDrawingPreview(e.lngLat, e.point);
+      this.updateDrawingPreview({ lng: clickLngLat[0], lat: clickLngLat[1] }, e.point);
     });
 
     // 4. Mouse up: finalizes drag or transitions to expanding
@@ -2023,7 +2063,8 @@ export class BoxDrawer {
 
   updateDrawingPreview(curLngLat, screenPoint = null, clientX = null, clientY = null) {
     if (!curLngLat) return;
-    const currentCoord = [curLngLat.lng, curLngLat.lat];
+    const rawCoord = [curLngLat.lng, curLngLat.lat];
+    const isPanelDraw = this.drawMode !== 'override-polygon' && this.drawMode !== 'override-pick';
 
     if (this.points.length === 0) {
       this.isSnapToStart = false;
@@ -2033,11 +2074,28 @@ export class BoxDrawer {
         return;
       }
       this.clearDrawingSources();
+      let tipMsg = 'Ground-Mount — click map to place 1st point • Esc to cancel';
+      if (isPanelDraw && Array.isArray(this._cachedRoofFaces) && this._cachedRoofFaces.length > 0) {
+        const face = findRoofFaceAtPoint(rawCoord, this._cachedRoofFaces);
+        if (face !== this.hoveredRoofFace) {
+          this.hoveredRoofFace = face;
+          this.renderOverlapHighlight();
+        }
+        if (face) {
+          tipMsg = face.kind === '3d_roof_face'
+            ? `Rooftop · ${face.label} — click to select face & draw`
+            : `Rooftop · ${face.label} — click to draw on roof`;
+        }
+      }
       if (clientX !== null && clientY !== null) {
-        this.showTooltip(clientX, clientY, 'Click map to place 1st point • Esc to cancel');
+        this.showTooltip(clientX, clientY, tipMsg);
       }
       return;
     }
+
+    const currentCoord = (isPanelDraw && this.activeRoofFaceConstraint?.polygon)
+      ? clampPointToPolygon(rawCoord, this.activeRoofFaceConstraint.polygon)
+      : rawCoord;
 
     // Check snap to start point (Point 1)
     if (this.points.length >= 3) {
