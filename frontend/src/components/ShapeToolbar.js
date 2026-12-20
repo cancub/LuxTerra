@@ -1223,7 +1223,7 @@ export class ShapeToolbar {
           this.showToast('Maximum total panel area (100,000 m²) already reached.', 'warning');
           return;
         }
-        this.boxDrawer.startDrawing('polygon', { append: true });
+        this.boxDrawer.startDrawing('polygon', { append: true, preserveContext: true });
       });
     }
 

@@ -1053,6 +1053,11 @@ class SimulationOrchestrator:
         if daylight_angle_pairs:
             is_rooftop = (request.deployment_mode == DeploymentMode.ROOFTOP)
             stand_height = 0.0 if is_rooftop else 1.5
+            # When a Shadow Border (context_expansion) is active, designated building roofs are
+            # already elevated into dtm_grid via shade overrides. Passing is_rooftop=False to
+            # the ray-marcher keeps non-building forest pixels at ground elevation (under canopy)
+            # instead of lifting treetops to unshaded receivers in the Solar Potential heatmap.
+            ray_is_rooftop = is_rooftop and not has_context_expansion
 
             visual_daylight_masks = None
             visual_daylight_canopy_masks = None
@@ -1072,7 +1077,7 @@ class SimulationOrchestrator:
                     "has_canopy": has_canopy,
                 },
             ):
-                if has_canopy and not is_rooftop and hasattr(self.occlusion_engine, "compute_ground_and_top_sim_batch"):
+                if has_canopy and not ray_is_rooftop and hasattr(self.occlusion_engine, "compute_ground_and_top_sim_batch"):
                     (
                         daylight_masks,
                         daylight_canopy_masks,
@@ -1094,7 +1099,7 @@ class SimulationOrchestrator:
                         clip_mask=visual_clip_mask,
                     )
                     daylight_canopy_paths = []
-                elif has_canopy and not is_rooftop and hasattr(self.occlusion_engine, "compute_ground_and_top_shadow_masks_batch"):
+                elif has_canopy and not ray_is_rooftop and hasattr(self.occlusion_engine, "compute_ground_and_top_shadow_masks_batch"):
                     (
                         daylight_masks,
                         daylight_canopy_masks,
@@ -1121,7 +1126,7 @@ class SimulationOrchestrator:
                         sun_angles=daylight_angle_pairs,
                         resolution_m=request.resolution_m,
                         max_search_radius_m=request.buffer_meters,
-                        is_rooftop=is_rooftop,
+                        is_rooftop=ray_is_rooftop,
                         ground_stand_height_m=stand_height,
                         include_tree_canopy=has_canopy
                     )
@@ -1134,7 +1139,7 @@ class SimulationOrchestrator:
                         sun_angles=daylight_angle_pairs,
                         resolution_m=request.resolution_m,
                         max_search_radius_m=request.buffer_meters,
-                        is_rooftop=is_rooftop,
+                        is_rooftop=ray_is_rooftop,
                         ground_stand_height_m=stand_height,
                         include_tree_canopy=has_canopy
                     )
@@ -1146,9 +1151,9 @@ class SimulationOrchestrator:
                     for p in daylight_canopy_paths
                 ] if daylight_canopy_paths else []
 
-            if has_canopy and is_rooftop and daylight_canopy_paths and visual_daylight_paths is None:
+            if has_canopy and ray_is_rooftop and daylight_canopy_paths and visual_daylight_paths is None:
                 visual_daylight_paths = daylight_canopy_paths
-            elif has_canopy and not is_rooftop and visual_daylight_masks is None:
+            elif has_canopy and not ray_is_rooftop and visual_daylight_masks is None:
                 with _SIMULATION_SEMAPHORE:
                     if hasattr(self.occlusion_engine, "compute_dual_shadow_masks_with_path_batch"):
                         visual_daylight_masks, visual_daylight_canopy_masks, visual_daylight_paths = self.occlusion_engine.compute_dual_shadow_masks_with_path_batch(
@@ -1159,7 +1164,7 @@ class SimulationOrchestrator:
                             sun_angles=daylight_angle_pairs,
                             resolution_m=request.resolution_m,
                             max_search_radius_m=request.buffer_meters,
-                            is_rooftop=is_rooftop,
+                            is_rooftop=ray_is_rooftop,
                             ground_stand_height_m=stand_height,
                             include_tree_canopy=True,
                             top_of_canopy=True
@@ -1173,7 +1178,7 @@ class SimulationOrchestrator:
                             sun_angles=daylight_angle_pairs,
                             resolution_m=request.resolution_m,
                             max_search_radius_m=request.buffer_meters,
-                            is_rooftop=is_rooftop,
+                            is_rooftop=ray_is_rooftop,
                             ground_stand_height_m=stand_height,
                             include_tree_canopy=True,
                             top_of_canopy=True
@@ -1253,6 +1258,7 @@ class SimulationOrchestrator:
 
         # 5b. Precompute 360-degree 3D local Sky View Factor (SVF) grid for diffuse sky radiation
         is_rooftop_mode = (request.deployment_mode == DeploymentMode.ROOFTOP)
+        svf_is_rooftop = is_rooftop_mode and not has_context_expansion
         svf_roi_mask = visual_clip_mask if has_context_expansion else polygon_mask
         svf_grid = None
         if hasattr(self.occlusion_engine, "compute_sky_view_factor"):
@@ -1265,8 +1271,8 @@ class SimulationOrchestrator:
                     resolution_m=request.resolution_m,
                     max_search_radius_m=min(request.buffer_meters, 500.0),
                     num_azimuths=32,
-                    is_rooftop=is_rooftop_mode,
-                    ground_stand_height_m=1.5,
+                    is_rooftop=svf_is_rooftop,
+                    ground_stand_height_m=0.0 if is_rooftop_mode else 1.5,
                     include_tree_canopy=has_canopy,
                     canopy_transmittance=transmittance.diffuse,
                     roi_mask=svf_roi_mask,

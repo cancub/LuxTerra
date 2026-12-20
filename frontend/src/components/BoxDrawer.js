@@ -695,7 +695,7 @@ export class BoxDrawer {
     }
 
     this.appendOnDrawFinish = Boolean(append);
-    this.preserveContextOnDrawFinish = Boolean(preserveContext);
+    this.preserveContextOnDrawFinish = Boolean(preserveContext || append);
 
     this.drawMode = mode;
     this.shapeType = mode;
