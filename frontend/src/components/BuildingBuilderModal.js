@@ -84,7 +84,7 @@ export class BuildingBuilderModal {
    *   onCancel?: () => void
    * }} opts
    */
-  open({ id = null, polygon, initialSpec = null, onSave, onCancel }) {
+  open({ id = null, polygon, initialSpec = null, onSave, onCancel, onPreviewChange = null }) {
     this.close(false);
     if (typeof document === 'undefined' || !document.body || !Array.isArray(polygon) || polygon.length < 3) {
       return;
@@ -93,7 +93,7 @@ export class BuildingBuilderModal {
     this._restoreOpacity = this.building3DLayer?.opacity ?? 1.0;
 
     if (initialSpec?.mode === 'custom_mesh' && Array.isArray(initialSpec.mesh_vertices) && initialSpec.mesh_vertices.length >= 3) {
-      this._openCustomMeshAligner({ id, polygon, initialSpec, onSave, onCancel });
+      this._openCustomMeshAligner({ id, polygon, initialSpec, onSave, onCancel, onPreviewChange });
       return;
     }
 
@@ -374,7 +374,7 @@ export class BuildingBuilderModal {
     syncUIAndPreview();
   }
 
-  _openCustomMeshAligner({ id = null, polygon, initialSpec, onSave, onCancel }) {
+  _openCustomMeshAligner({ id = null, polygon, initialSpec, onSave, onCancel, onPreviewChange = null }) {
     const spec = {
       ...initialSpec,
       mode: 'custom_mesh',
@@ -533,7 +533,7 @@ export class BuildingBuilderModal {
     const viewToggleBtn = panel.querySelector('.bb-cm-view-toggle');
 
     const syncUI = () => {
-      const rotNorm = Math.round(((spec.rotation_deg % 360) + 360) % 360);
+      const rotNorm = Math.round(((spec.rotation_deg % 360) + 360) % 360) % 360;
       const scalePct = Math.round(spec.scale * 100);
       rotSlider.value = String(rotNorm);
       scaleSlider.value = String(Math.min(250, Math.max(25, scalePct)));
@@ -553,6 +553,7 @@ export class BuildingBuilderModal {
         polygon: previewPoly,
         building: { ...spec }
       });
+      onPreviewChange?.(previewPoly);
     };
 
     let isDragMode = false;

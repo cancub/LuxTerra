@@ -62,6 +62,8 @@ export class BoxDrawer {
     this.hoveredPanelIndex = null;
     this.hiddenPanelIndices = new Set();
     this.hiddenOverrideIds = new Set();
+    this.previewOverrideId = null;
+    this.previewOverridePolygon = null;
     this.onPanelPolygonCommitted = null;
 
     // Multi-point polygon drawing state
@@ -1053,6 +1055,12 @@ export class BoxDrawer {
     this.renderOverrideCircles();
   }
 
+  setOverridePreviewPolygon(overrideId, polygon) {
+    this.previewOverrideId = overrideId || null;
+    this.previewOverridePolygon = Array.isArray(polygon) && polygon.length >= 3 ? polygon : null;
+    this.renderOverrideCircles();
+  }
+
   setVisibleOverrideType(type) {
     const next = type || null;
     if (this.visibleOverrideType === next) return;
@@ -1158,7 +1166,9 @@ export class BoxDrawer {
     });
     const features = visibleOverrides
       .map((ov, idx) => {
-        const poly = this._getOverridePolygonRing(ov);
+        const poly = (this.previewOverrideId && ov.id === this.previewOverrideId && this.previewOverridePolygon)
+          ? this.previewOverridePolygon
+          : this._getOverridePolygonRing(ov);
         if (!poly) return null;
         return {
           type: 'Feature',

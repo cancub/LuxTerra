@@ -2407,7 +2407,11 @@ export class ShapeToolbar {
       id: existing.id,
       polygon: existing.polygon,
       initialSpec: existing.building || { mode: 'simulated' },
+      onPreviewChange: (previewPoly) => {
+        this.boxDrawer?.setOverridePreviewPolygon?.(existing.id, previewPoly);
+      },
       onSave: (finalSpec) => {
+        this.boxDrawer?.setOverridePreviewPolygon?.(null, null);
         const target = this.currentOverrides.find((ov) => ov && ov.id === existing.id);
         if (!target) return;
         target.building = finalSpec;
@@ -2425,6 +2429,9 @@ export class ShapeToolbar {
         this.onOverridesChange(this.cloneOverrides(this.currentOverrides));
         this.newProfileWizard?.refresh?.();
         this.showToast(`Updated building (${formatBuildingSummary(finalSpec)})`, 'success');
+      },
+      onCancel: () => {
+        this.boxDrawer?.setOverridePreviewPolygon?.(null, null);
       }
     });
   }
