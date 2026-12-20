@@ -895,4 +895,67 @@ test('BoxDrawer: setEditingOverrideId supports dragging, validating/reverting, a
   assert.ok(!renderedTypes.includes('to_geology'));
 });
 
+test('BoxDrawer: Shift+Click deletes panel vertex (disabling boxZoom) and togglePanelsMoveMode moves only panel shape', () => {
+  const map = createMockMap();
+  const container = document.createElement('div');
+  let boxZoomDisabled = false;
+  map.boxZoom = { disable: () => { boxZoomDisabled = true; } };
+  const drawer = new BoxDrawer(map, container, () => {});
+  assert.equal(boxZoomDisabled, true);
+
+  const panelPoly = [
+    [-73.619, 45.502],
+    [-73.618, 45.502],
+    [-73.618, 45.503],
+    [-73.619, 45.503],
+    [-73.619, 45.502],
+  ];
+  const ctxPoly = [
+    [-73.621, 45.500],
+    [-73.616, 45.500],
+    [-73.616, 45.505],
+    [-73.621, 45.505],
+    [-73.621, 45.500],
+  ];
+  drawer.setSelection({ polygon: panelPoly, contextPolygon: ctxPoly });
+  drawer.setHandlesVisible(true);
+  assert.equal(drawer.getUniqueVertexCount(), 4);
+
+  // Shift+Click via map mousedown near vertex 1 deletes it without needing layer hit-test
+  const v1Pt = map.project(panelPoly[1]);
+  map.trigger('mousedown', {
+    point: { x: v1Pt.x + 2, y: v1Pt.y - 2 },
+    lngLat: { lng: panelPoly[1][0], lat: panelPoly[1][1] },
+    originalEvent: { shiftKey: true, ctrlKey: false, preventDefault() {} },
+    preventDefault() {}
+  });
+  assert.equal(drawer.getUniqueVertexCount(), 3);
+
+  // togglePanelsMoveMode moves only the panel polygon, leaving shadow border stationary
+  const moved = drawer.togglePanelsMoveMode();
+  assert.equal(moved, true);
+  assert.equal(drawer.movePanelsOnly, true);
+  const startLngLat = { lng: -73.6187, lat: 45.5027 };
+  const endLngLat = { lng: -73.6177, lat: 45.5032 };
+  map.trigger('mousedown', {
+    point: map.project([startLngLat.lng, startLngLat.lat]),
+    lngLat: startLngLat,
+    originalEvent: { preventDefault() {} },
+    preventDefault() {}
+  });
+  map.trigger('mousemove', {
+    point: map.project([endLngLat.lng, endLngLat.lat]),
+    lngLat: endLngLat,
+    originalEvent: {}
+  });
+  drawer._finishShapeMove();
+
+  // Panel moved by (+0.001, +0.0005), context border did NOT move
+  assert.ok(Math.abs(drawer.currentPolygon[0][0] - (-73.618)) < 1e-6);
+  assert.ok(Math.abs(drawer.currentPolygon[0][1] - 45.5025) < 1e-6);
+  assert.equal(drawer.currentContextPolygon[0][0], ctxPoly[0][0]);
+  assert.equal(drawer.currentContextPolygon[0][1], ctxPoly[0][1]);
+});
+
+
 

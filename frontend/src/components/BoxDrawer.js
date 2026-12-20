@@ -661,6 +661,9 @@ export class BoxDrawer {
 
   startDrawing(mode = 'polygon', options = {}) {
     const { append = false, preserveContext = false } = options;
+    if (this.isMoveMode) {
+      this.stopMoveMode();
+    }
     if (this.isDrawingActive) {
       const wasSameMode = this.drawMode === mode && this.appendOnDrawFinish === Boolean(append);
       this.stopDrawing({ preserveHistory: !wasSameMode });
@@ -1283,6 +1286,10 @@ export class BoxDrawer {
   }
 
   bindKeyboardEvents() {
+    // Disable MapLibre's built-in Shift+Drag boxZoom so Shift+Click on vertex handles
+    // cleanly deletes polygon vertices without being intercepted.
+    this.map?.boxZoom?.disable?.();
+
     window.addEventListener('popstate', () => {
       if (this._hasDrawHistoryEntry && window.history?.state?.luxterraDrawToken !== this._drawHistoryToken) {
         this._hasDrawHistoryEntry = false;
@@ -1299,7 +1306,7 @@ export class BoxDrawer {
       }
       if (e.key === 'Shift') {
         this.isShiftHeld = true;
-        if (this.hoveredHandleId !== null && this.shapeType === 'polygon' && this.currentPolygon) {
+        if (this.hoveredHandleId !== null && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || Boolean(this.currentPolygon))) {
           this.map.setFeatureState(
             { source: 'draw-handles-source', id: this.hoveredHandleId },
             { deleteHover: true }
@@ -1386,6 +1393,38 @@ export class BoxDrawer {
         }
         this._beginShapeMove(e.lngLat, e.point, { viaShortcut: isShortcutMove });
         return;
+      }
+
+      // Fallback Shift+Click vertex deletion on map mousedown in case the pointer is
+      // within 16px of a visible vertex handle and the layer hit-test didn't fire.
+      const isShiftDeleteClick = !this.isDrawingActive && !this.isMoveMode && !this.isResizing &&
+        !e.originalEvent?.ctrlKey &&
+        Boolean(e.originalEvent?.shiftKey || this.isShiftHeld) &&
+        this.handlesVisible &&
+        e.point &&
+        e.originalEvent !== this._lastVertexDeleteEvent;
+      if (isShiftDeleteClick) {
+        const targetPoly = this._getActiveEditPolygon();
+        if (targetPoly && typeof this.map.project === 'function') {
+          const ring = openPolygonRing(targetPoly);
+          let bestIdx = -1;
+          let bestDist = 16;
+          for (let i = 0; i < ring.length; i++) {
+            const p = this.map.project(ring[i]);
+            const d = Math.hypot(p.x - e.point.x, p.y - e.point.y);
+            if (d <= bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+          if (bestIdx >= 0) {
+            this._lastVertexDeleteEvent = e.originalEvent;
+            e.preventDefault?.();
+            e.originalEvent?.preventDefault?.();
+            this.deletePolygonVertex(bestIdx);
+            return;
+          }
+        }
       }
 
       if (!this.isDrawingActive || this.drawMode === 'override-pick') return;
@@ -1808,18 +1847,18 @@ export class BoxDrawer {
         this.hoveredVertexIndex = feat.properties.vertexIndex;
         this.clearMidpoint();
 
-        const isDelete = this.isShiftHeld && this.shapeType === 'polygon';
+        const isEditablePoly = (
+          (this.activeEditTarget === 'override' && Boolean(this._getEditingOverridePolygon())) ||
+          (this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon)) ||
+          Boolean(this.currentPolygon)
+        );
+        const isDelete = this.isShiftHeld && isEditablePoly;
         this.map.getCanvas().style.cursor = isDelete ? 'pointer' : (feat.properties.cursor || 'pointer');
         this.map.setFeatureState(
           { source: 'draw-handles-source', id: this.hoveredHandleId },
           { hover: true, deleteHover: isDelete }
         );
 
-        const isEditablePoly = (
-          (this.activeEditTarget === 'override' && Boolean(this._getEditingOverridePolygon())) ||
-          (this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon)) ||
-          (this.shapeType === 'polygon' && Boolean(this.currentPolygon))
-        );
         if (isEditablePoly) {
           const clientX = e.originalEvent ? e.originalEvent.clientX : 0;
           const clientY = e.originalEvent ? e.originalEvent.clientY : 0;
@@ -1851,12 +1890,14 @@ export class BoxDrawer {
     this.map.on('mousedown', 'draw-handles-hit', (e) => {
       if (this.isDrawingActive) return;
       if (typeof e.preventDefault === 'function') e.preventDefault();
+      e.originalEvent?.preventDefault?.();
       if (!e.features || e.features.length === 0) return;
 
       const feat = e.features[0];
       const isShift = (e.originalEvent && e.originalEvent.shiftKey) || this.isShiftHeld;
 
-      if (isShift && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || (this.shapeType === 'polygon' && this.currentPolygon))) {
+      if (isShift && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || Boolean(this.currentPolygon))) {
+        this._lastVertexDeleteEvent = e.originalEvent;
         this.deletePolygonVertex(feat.properties.vertexIndex);
         return;
       }
@@ -1873,7 +1914,8 @@ export class BoxDrawer {
       const feat = e.features[0];
       const isShift = (e.originalEvent && e.originalEvent.shiftKey) || this.isShiftHeld;
 
-      if (isShift && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || (this.shapeType === 'polygon' && this.currentPolygon))) {
+      if (isShift && (this.activeEditTarget === 'override' || this.activeEditTarget === 'context' || Boolean(this.currentPolygon))) {
+        this._lastVertexDeleteEvent = e.originalEvent;
         this.deletePolygonVertex(feat.properties.vertexIndex);
         return;
       }
@@ -2208,7 +2250,7 @@ export class BoxDrawer {
     const isOv = this.activeEditTarget === 'override' && Boolean(this._getEditingOverridePolygon());
     const isCtx = !isOv && this.activeEditTarget === 'context' && Boolean(this.currentContextPolygon);
     const poly = isOv ? this._getEditingOverridePolygon() : (isCtx ? this.currentContextPolygon : this.currentPolygon);
-    if (!poly || (!isOv && !isCtx && this.shapeType !== 'polygon')) return;
+    if (!poly) return;
 
     let pts = openPolygonRing(poly);
 
@@ -3104,7 +3146,7 @@ export class BoxDrawer {
     });
   }
 
-  startMoveMode({ contextOnly = false } = {}) {
+  startMoveMode({ contextOnly = false, panelsOnly = false } = {}) {
     if (contextOnly) {
       if (!this.currentContextPolygon && !this.currentContextBbox) return false;
     } else if (!this.currentPolygon && !this.currentBbox) {
@@ -3116,9 +3158,10 @@ export class BoxDrawer {
     this.clearMidpoint();
     this.isMoveMode = true;
     this.moveContextOnly = Boolean(contextOnly);
+    this.movePanelsOnly = Boolean(panelsOnly && !contextOnly);
     this.map.dragPan.disable();
     this.map.getCanvas().style.cursor = 'grab';
-    this.onMoveModeChange?.(true, { contextOnly: this.moveContextOnly });
+    this.onMoveModeChange?.(true, { contextOnly: this.moveContextOnly, panelsOnly: this.movePanelsOnly });
     return true;
   }
 
@@ -3128,24 +3171,35 @@ export class BoxDrawer {
     }
     const wasActive = this.isMoveMode;
     const wasContextOnly = Boolean(this.moveContextOnly);
+    const wasPanelsOnly = Boolean(this.movePanelsOnly);
     this.isMoveMode = false;
     this.moveContextOnly = false;
+    this.movePanelsOnly = false;
     this.moveClickSticky = false;
     this.map.dragPan.enable();
     this.map.getCanvas().style.cursor = '';
     this.hideTooltip();
     if (wasActive) {
-      this.onMoveModeChange?.(false, { contextOnly: wasContextOnly });
+      this.onMoveModeChange?.(false, { contextOnly: wasContextOnly, panelsOnly: wasPanelsOnly });
     }
   }
 
   toggleMoveMode() {
-    if (this.isMoveMode && !this.moveContextOnly) {
+    if (this.isMoveMode && !this.moveContextOnly && !this.movePanelsOnly) {
       this.stopMoveMode();
       return false;
     }
     if (this.isMoveMode) this.stopMoveMode();
-    return this.startMoveMode({ contextOnly: false });
+    return this.startMoveMode({ contextOnly: false, panelsOnly: false });
+  }
+
+  togglePanelsMoveMode() {
+    if (this.isMoveMode && this.movePanelsOnly) {
+      this.stopMoveMode();
+      return false;
+    }
+    if (this.isMoveMode) this.stopMoveMode();
+    return this.startMoveMode({ contextOnly: false, panelsOnly: true });
   }
 
   toggleContextMoveMode() {
@@ -3154,7 +3208,7 @@ export class BoxDrawer {
       return false;
     }
     if (this.isMoveMode) this.stopMoveMode();
-    return this.startMoveMode({ contextOnly: true });
+    return this.startMoveMode({ contextOnly: true, panelsOnly: false });
   }
 
   _isPointInRing(x, y, poly) {
@@ -3289,6 +3343,9 @@ export class BoxDrawer {
           ];
         }
       }
+    } else if (this.movePanelsOnly) {
+      this.currentPolygons = movedPoly ? [movedPoly] : [];
+      this.currentBbox = this._translateBbox(this.moveOrigSnapshot.bbox, dLon, dLat);
     } else {
       this.currentPolygons = movedPoly ? [movedPoly] : [];
       this.currentBbox = this._translateBbox(this.moveOrigSnapshot.bbox, dLon, dLat);

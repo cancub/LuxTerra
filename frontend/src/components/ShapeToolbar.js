@@ -800,6 +800,17 @@ export class ShapeToolbar {
                 </button>
               </div>
               <div class="edit-subscreen-actions shape-panel-area-row" data-for="panels" style="display: none;">
+                <button class="btn btn-sm btn-move-panel-area" type="button" title="Move a panel area shape on the map without changing its shape">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <polyline points="5 9 2 12 5 15"></polyline>
+                    <polyline points="9 5 12 2 15 5"></polyline>
+                    <polyline points="15 19 12 22 9 19"></polyline>
+                    <polyline points="19 9 22 12 19 15"></polyline>
+                    <line x1="2" y1="12" x2="22" y2="12"></line>
+                    <line x1="12" y1="2" x2="12" y2="22"></line>
+                  </svg>
+                  <span>Move Panel</span>
+                </button>
                 <button class="btn btn-sm btn-add-panel-area" type="button" title="Draw a solar panel area (click &amp; drag for rectangle, or click points for custom polygon)">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
@@ -974,6 +985,7 @@ export class ShapeToolbar {
     this.btnEditSubscreenBack = this.element.querySelector('.btn-edit-subscreen-back');
     this.editHubButtons = Array.from(this.element.querySelectorAll('[data-edit-subview]'));
     this.editSubscreenActions = Array.from(this.element.querySelectorAll('.edit-subscreen-actions'));
+    this.btnMovePanelArea = this.element.querySelector('.btn-move-panel-area');
     this.btnAddPanelArea = this.element.querySelector('.btn-add-panel-area');
     this.btnMoveShadowBorder = this.element.querySelector('.btn-move-shadow-border');
     this.btnReplaceShadowBorder = this.element.querySelector('.btn-replace-shadow-border');
@@ -1195,6 +1207,22 @@ export class ShapeToolbar {
       });
     }
 
+    this.btnMovePanelArea?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.closeDropdowns();
+      this.closeWandPreviewAdjuster();
+      const active = this.boxDrawer?.togglePanelsMoveMode?.();
+      if (active) {
+        const isTouch = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+        this.showToast(
+          isTouch
+            ? 'Map locked: tap and drag inside a panel area to move, tap Move Panel again to unlock.'
+            : 'Map locked: drag or click inside a panel area to move (Esc or Move Panel to unlock).',
+          'info'
+        );
+      }
+    });
+
     // Shadow Border subscreen actions
     this.btnMoveShadowBorder?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -1389,6 +1417,11 @@ export class ShapeToolbar {
           const isCtxMove = Boolean(active && meta.contextOnly);
           this.btnMoveShadowBorder.classList.toggle('active', isCtxMove);
           this.btnMoveShadowBorder.classList.toggle('btn-accent', isCtxMove);
+        }
+        if (this.btnMovePanelArea) {
+          const isPanelsMove = Boolean(active && meta.panelsOnly);
+          this.btnMovePanelArea.classList.toggle('active', isPanelsMove);
+          this.btnMovePanelArea.classList.toggle('btn-accent', isPanelsMove);
         }
       };
       this.boxDrawer.onPanelPolygonCommitted = (polyIndex) => {
@@ -1790,6 +1823,9 @@ export class ShapeToolbar {
       if (this.btnMoveShadowBorder) {
         this.btnMoveShadowBorder.disabled = !state.hasContext;
       }
+      if (this.btnMovePanelArea) {
+        this.btnMovePanelArea.disabled = !state.hasShape;
+      }
       if (this.replaceShadowBorderLabel) {
         this.replaceShadowBorderLabel.textContent = state.hasContext ? 'Replace Border' : 'Draw Border';
       }
@@ -1804,6 +1840,9 @@ export class ShapeToolbar {
     } else {
       if (this.btnMoveShadowBorder) {
         this.btnMoveShadowBorder.disabled = true;
+      }
+      if (this.btnMovePanelArea) {
+        this.btnMovePanelArea.disabled = true;
       }
       if (this.replaceShadowBorderLabel) {
         this.replaceShadowBorderLabel.textContent = 'Draw Border';
