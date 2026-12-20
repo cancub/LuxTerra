@@ -1041,15 +1041,7 @@ export function buildFlushRooftopPanels3D(polygon, face) {
     return Math.max(0, ((face.planeD || 0) - nx * x - ny * y) / Math.max(0.05, nz));
   };
 
-  const tris2D = triangulatePolygon2D(local2D);
-  if (tris2D.length === 0) return null;
-
   const lift = ([x, y], dz) => [x, y, evalZ(x, y) + dz];
-  const triangles = tris2D.map(([a, b, c]) => ({
-    p0: lift(a, 0.13),
-    p1: lift(b, 0.13),
-    p2: lift(c, 0.13)
-  }));
 
   const perimeterEdges = [];
   for (let i = 0; i < local2D.length; i++) {
@@ -1059,7 +1051,7 @@ export function buildFlushRooftopPanels3D(polygon, face) {
     });
   }
 
-  // Generate module grid seam lines aligned with the longest edge of the panel polygon
+  // Align module grid with the longest edge of the drawn panel polygon
   let bestLenSq = 0;
   let uDir = [1, 0];
   for (let i = 0; i < local2D.length; i++) {
@@ -1085,37 +1077,89 @@ export function buildFlushRooftopPanels3D(polygon, face) {
     if (v > vMax) vMax = v;
   }
 
-  const gridEdges = [];
-  const uvToXY = (u, v) => [u * uDir[0] + v * vDir[0], u * uDir[1] + v * vDir[1]];
-  const clipLineAxis = (isU, val) => {
-    const hits = [];
-    for (let i = 0; i < uvPts.length; i++) {
-      const a = uvPts[i];
-      const b = uvPts[(i + 1) % uvPts.length];
-      const av = isU ? a[0] : a[1];
-      const bv = isU ? b[0] : b[1];
-      if ((av <= val && bv > val) || (bv <= val && av > val)) {
-        const t = (val - av) / (bv - av);
-        const other = isU ? a[1] + t * (b[1] - a[1]) : a[0] + t * (b[0] - a[0]);
-        hits.push(other);
-      }
+  const pointInUVPoly = (pu, pv) => {
+    let inside = false;
+    const n = uvPts.length;
+    for (let i = 0, j = n - 1; i < n; j = i++) {
+      const ui = uvPts[i][0], vi = uvPts[i][1];
+      const uj = uvPts[j][0], vj = uvPts[j][1];
+      const intersect = ((vi > pv) !== (vj > pv)) &&
+        (pu < ((uj - ui) * (pv - vi)) / ((vj - vi) || 1e-12) + ui);
+      if (intersect) inside = !inside;
     }
-    hits.sort((x, y) => x - y);
-    for (let k = 0; k + 1 < hits.length; k += 2) {
-      const p0 = isU ? uvToXY(val, hits[k]) : uvToXY(hits[k], val);
-      const p1 = isU ? uvToXY(val, hits[k + 1]) : uvToXY(hits[k + 1], val);
-      gridEdges.push({ p0: lift(p0, 0.145), p1: lift(p1, 0.145) });
-    }
+    return inside;
   };
 
+  // Pack only whole discrete solar modules (standard 550W: 1.134 m x 2.278 m, 0.03 m clamp gap)
+  // Testing both portrait and landscape orientations and centering the grid in the drawn polygon.
   const MODULE_W = 1.134;
-  const MODULE_H = 1.762;
-  for (let u = uMin + MODULE_W; u < uMax - 0.15; u += MODULE_W) clipLineAxis(true, u);
-  for (let v = vMin + MODULE_H; v < vMax - 0.15; v += MODULE_H) clipLineAxis(false, v);
+  const MODULE_L = 2.278;
+  const GAP = 0.03;
+
+  const packOrientation = (modU, modV) => {
+    const stepU = modU + GAP;
+    const stepV = modV + GAP;
+    const spanU = uMax - uMin;
+    const spanV = vMax - vMin;
+    const cols = Math.floor((spanU + GAP) / stepU);
+    const rows = Math.floor((spanV + GAP) / stepV);
+    if (cols <= 0 || rows <= 0) return [];
+    const totalU = cols * modU + (cols - 1) * GAP;
+    const totalV = rows * modV + (rows - 1) * GAP;
+    const startU = uMin + (spanU - totalU) * 0.5;
+    const startV = vMin + (spanV - totalV) * 0.5;
+    const rects = [];
+    for (let r = 0; r < rows; r++) {
+      const v0 = startV + r * stepV;
+      const v1 = v0 + modV;
+      for (let c = 0; c < cols; c++) {
+        const u0 = startU + c * stepU;
+        const u1 = u0 + modU;
+        // Require all 4 corners + center strictly inside the drawn polygon -> zero partial panels
+        if (
+          pointInUVPoly(u0, v0) &&
+          pointInUVPoly(u1, v0) &&
+          pointInUVPoly(u1, v1) &&
+          pointInUVPoly(u0, v1) &&
+          pointInUVPoly(0.5 * (u0 + u1), 0.5 * (v0 + v1))
+        ) {
+          rects.push([u0, v0, u1, v1]);
+        }
+      }
+    }
+    return rects;
+  };
+
+  const portraitRects = packOrientation(MODULE_W, MODULE_L);
+  const landscapeRects = packOrientation(MODULE_L, MODULE_W);
+  const chosenRects = landscapeRects.length > portraitRects.length ? landscapeRects : portraitRects;
+
+  const uvToXY = (u, v) => [u * uDir[0] + v * vDir[0], u * uDir[1] + v * vDir[1]];
+  const triangles = [];
+  const gridEdges = [];
+
+  for (const [u0, v0, u1, v1] of chosenRects) {
+    const c0 = lift(uvToXY(u0, v0), 0.13);
+    const c1 = lift(uvToXY(u1, v0), 0.13);
+    const c2 = lift(uvToXY(u1, v1), 0.13);
+    const c3 = lift(uvToXY(u0, v1), 0.13);
+    triangles.push({ p0: c0, p1: c1, p2: c2 });
+    triangles.push({ p0: c0, p1: c2, p2: c3 });
+
+    const e0 = lift(uvToXY(u0, v0), 0.145);
+    const e1 = lift(uvToXY(u1, v0), 0.145);
+    const e2 = lift(uvToXY(u1, v1), 0.145);
+    const e3 = lift(uvToXY(u0, v1), 0.145);
+    gridEdges.push({ p0: e0, p1: e1 });
+    gridEdges.push({ p0: e1, p1: e2 });
+    gridEdges.push({ p0: e2, p1: e3 });
+    gridEdges.push({ p0: e3, p1: e0 });
+  }
 
   return {
     center: [cLon, cLat],
     mPerLon,
+    panelCount: chosenRects.length,
     triangles,
     gridEdges,
     perimeterEdges

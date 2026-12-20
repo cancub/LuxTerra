@@ -608,9 +608,9 @@ export class Building3DLayer {
           const w0 = toFlushWorld(tri.p0);
           const w1 = toFlushWorld(tri.p1);
           const w2 = toFlushWorld(tri.p2);
-          pushVert(faceArr, w0.merc, panelFillCol, w0.dLon, w0.dLat, 0.0);
-          pushVert(faceArr, w1.merc, panelFillCol, w1.dLon, w1.dLat, 0.0);
-          pushVert(faceArr, w2.merc, panelFillCol, w2.dLon, w2.dLat, 0.0);
+          pushVert(faceArr, w0.merc, panelFillCol, w0.dLon, w0.dLat, 1.0);
+          pushVert(faceArr, w1.merc, panelFillCol, w1.dLon, w1.dLat, 1.0);
+          pushVert(faceArr, w2.merc, panelFillCol, w2.dLon, w2.dLat, 1.0);
         }
         for (const edge of flush.gridEdges) {
           const w0 = toFlushWorld(edge.p0);
