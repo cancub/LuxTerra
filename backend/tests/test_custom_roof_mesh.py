@@ -169,3 +169,41 @@ def test_mcp_stdio_server_lists_tools():
     assert "luxterra_list_profiles" in tool_names
     assert "luxterra_add_roof_mesh" in tool_names
     assert "luxterra_update_roof_transform" in tool_names
+
+
+def test_rasterize_custom_roof_returns_upward_normals_and_heightfield_normals():
+    from backend.app.services.simulator import _compute_heightfield_roof_normals
+
+    # South-facing 45° sloped roof plane: z = 5.0 + y (rises northward, faces South -> normal (0, -1/sqrt2, 1/sqrt2))
+    verts = [
+        [-4.0, -4.0, 1.0],
+        [4.0, -4.0, 1.0],
+        [4.0, 4.0, 9.0],
+        [-4.0, 4.0, 9.0],
+    ]
+    faces = [[0, 1, 2], [0, 2, 3]]
+    spec = SimpleNamespace(
+        mesh_vertices=verts,
+        mesh_faces=faces,
+        rotation_deg=0.0,
+        scale=1.0,
+        scale_z=True,
+        eave_offset_m=0.0,
+    )
+    xs = np.linspace(-5.0, 5.0, 21)
+    ys = np.linspace(5.0, -5.0, 21)
+    xs_2d, ys_2d = np.meshgrid(xs, ys)
+    mask, heights, normals = rasterize_custom_roof_heights(
+        xs_2d, ys_2d, spec, anchor_easting=0.0, anchor_northing=0.0, return_normals=True
+    )
+    assert np.any(mask)
+    inv_s2 = 1.0 / np.sqrt(2.0)
+    assert np.allclose(normals[mask, 0], 0.0, atol=1e-4)
+    assert np.allclose(normals[mask, 1], -inv_s2, atol=1e-4)
+    assert np.allclose(normals[mask, 2], inv_s2, atol=1e-4)
+
+    # Same slope via heightfield gradient normals
+    hf_normals = _compute_heightfield_roof_normals(heights, mask, dx=0.5, dy=0.5)
+    assert np.allclose(hf_normals[mask, 0], 0.0, atol=1e-3)
+    assert np.allclose(hf_normals[mask, 1], -inv_s2, atol=1e-3)
+    assert np.allclose(hf_normals[mask, 2], inv_s2, atol=1e-3)

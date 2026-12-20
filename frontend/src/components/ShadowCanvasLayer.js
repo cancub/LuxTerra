@@ -16,6 +16,22 @@ export class ShadowCanvasLayer {
     this.isLayerAttached = false;
     this._shadowOpacity = 1.0;
     this.visible = true;
+    this.onOverlayChange = null;
+  }
+
+  setOnOverlayChange(callback) {
+    this.onOverlayChange = typeof callback === 'function' ? callback : null;
+    this._notifyOverlayChange();
+  }
+
+  _notifyOverlayChange() {
+    if (typeof this.onOverlayChange !== 'function') return;
+    this.onOverlayChange({
+      canvas: this.shadowRenderer?.getCanvas?.() || null,
+      bounds: this.currentBounds,
+      visible: this.visible,
+      opacity: this._shadowOpacity
+    });
   }
 
   isVisible() {
@@ -32,6 +48,7 @@ export class ShadowCanvasLayer {
     if (typeof this.map.triggerRepaint === 'function') {
       this.map.triggerRepaint();
     }
+    this._notifyOverlayChange();
   }
 
   /**
@@ -47,6 +64,7 @@ export class ShadowCanvasLayer {
         this.map.setPaintProperty(this.layerId, 'raster-opacity', clamped);
       } catch (_) {}
     }
+    this._notifyOverlayChange();
   }
 
   /**
@@ -75,6 +93,7 @@ export class ShadowCanvasLayer {
     } else {
       this.attachLayer(coordinates);
     }
+    this._notifyOverlayChange();
   }
 
   attachLayer(coordinates) {
@@ -148,6 +167,7 @@ export class ShadowCanvasLayer {
     if (typeof this.map.triggerRepaint === 'function') {
       this.map.triggerRepaint();
     }
+    this._notifyOverlayChange();
   }
 
   /**

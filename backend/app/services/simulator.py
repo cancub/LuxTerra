@@ -152,12 +152,76 @@ def compute_building_roof_heights(
     return heights
 
 
+def _compute_heightfield_roof_normals(
+    roof_h: np.ndarray,
+    mask: np.ndarray,
+    dx: float,
+    dy: float,
+) -> np.ndarray:
+    """
+    Compute per-pixel upward unit normals (nx, ny, nz) with nz > 0 from a
+    2D roof heightfield `roof_h` inside `mask`, using only in-mask neighbors
+    so footprint boundary cliffs do not corrupt edge slopes.
+    """
+    h, w = roof_h.shape
+    normals = np.zeros((h, w, 3), dtype=np.float32)
+    normals[:, :, 2] = 1.0
+    if not np.any(mask) or dx <= 0 or dy <= 0:
+        return normals
+
+    dz_dx = np.zeros((h, w), dtype=np.float64)
+    dz_dy = np.zeros((h, w), dtype=np.float64)
+
+    # East-West gradient (+x = right / increasing col)
+    has_l = np.zeros((h, w), dtype=bool)
+    has_r = np.zeros((h, w), dtype=bool)
+    if w > 1:
+        has_l[:, 1:] = mask[:, :-1]
+        has_r[:, :-1] = mask[:, 1:]
+        both_x = mask & has_l & has_r
+        left_only = mask & has_l & (~has_r)
+        right_only = mask & (~has_l) & has_r
+        if np.any(both_x):
+            dz_dx[both_x] = (roof_h[:, 2:][both_x[:, 1:-1]] - roof_h[:, :-2][both_x[:, 1:-1]]) / (2.0 * dx)
+        if np.any(left_only):
+            dz_dx[left_only] = (roof_h[left_only] - np.roll(roof_h, 1, axis=1)[left_only]) / dx
+        if np.any(right_only):
+            dz_dx[right_only] = (np.roll(roof_h, -1, axis=1)[right_only] - roof_h[right_only]) / dx
+
+    # North-South gradient (+y = up / decreasing row)
+    has_u = np.zeros((h, w), dtype=bool)
+    has_d = np.zeros((h, w), dtype=bool)
+    if h > 1:
+        has_u[1:, :] = mask[:-1, :]
+        has_d[:-1, :] = mask[1:, :]
+        both_y = mask & has_u & has_d
+        up_only = mask & has_u & (~has_d)
+        down_only = mask & (~has_u) & has_d
+        if np.any(both_y):
+            dz_dy[both_y] = (roof_h[:-2, :][both_y[1:-1, :]] - roof_h[2:, :][both_y[1:-1, :]]) / (2.0 * dy)
+        if np.any(up_only):
+            dz_dy[up_only] = (np.roll(roof_h, 1, axis=0)[up_only] - roof_h[up_only]) / dy
+        if np.any(down_only):
+            dz_dy[down_only] = (roof_h[down_only] - np.roll(roof_h, -1, axis=0)[down_only]) / dy
+
+    nx = -dz_dx[mask]
+    ny = -dz_dy[mask]
+    nz = np.ones_like(nx)
+    norm = np.sqrt(nx * nx + ny * ny + nz * nz)
+    norm = np.maximum(norm, 1e-6)
+    normals[mask, 0] = (nx / norm).astype(np.float32)
+    normals[mask, 1] = (ny / norm).astype(np.float32)
+    normals[mask, 2] = (nz / norm).astype(np.float32)
+    return normals
+
+
 def _apply_shade_overrides(
     dtm_grid: np.ndarray,
     dsm_grid: np.ndarray,
     chm_grid: Optional[np.ndarray],
     geo_info: dict,
     overrides: list,
+    return_roof_normals: bool = False,
 ):
     """Apply polygon (or legacy circular) geology/canopy overrides onto writable copies of the elevation grids."""
     import rasterio
@@ -167,6 +231,10 @@ def _apply_shade_overrides(
     dtm = dtm_grid.copy()
     dsm = dsm_grid.copy()
     chm = chm_grid.copy() if chm_grid is not None else None
+    roof_mask_full = np.zeros(dtm.shape, dtype=bool) if return_roof_normals else None
+    roof_normals_full = np.zeros((*dtm.shape, 3), dtype=np.float32) if return_roof_normals else None
+    if roof_normals_full is not None:
+        roof_normals_full[:, :, 2] = 1.0
 
     h, w = dtm.shape
     b_min_x, b_min_y, b_max_x, b_max_y = geo_info["buffered_bounds_metric"]
@@ -237,12 +305,22 @@ def _apply_shade_overrides(
                 else:
                     ax_m = 0.5 * (min_x + max_x)
                     ay_m = 0.5 * (min_y + max_y)
-                roof_mask, roof_h = rasterize_custom_roof_heights(xs_2d, ys_2d, spec, ax_m, ay_m)
+                if return_roof_normals:
+                    roof_mask, roof_h, roof_n = rasterize_custom_roof_heights(
+                        xs_2d, ys_2d, spec, ax_m, ay_m, return_normals=True
+                    )
+                else:
+                    roof_mask, roof_h = rasterize_custom_roof_heights(xs_2d, ys_2d, spec, ax_m, ay_m)
+                    roof_n = None
                 eff_mask = roof_mask if np.any(roof_mask) else mask
                 base_z = float(np.median(dtm_sub[eff_mask]))
                 target_z = base_z + roof_h
                 dtm_sub[eff_mask] = np.maximum(dtm_sub[eff_mask], target_z[eff_mask])
                 dsm_sub[eff_mask] = np.maximum(dsm_sub[eff_mask], dtm_sub[eff_mask])
+                if roof_mask_full is not None and roof_normals_full is not None:
+                    roof_mask_full[r0:r1, c0:c1][eff_mask] = True
+                    if roof_n is not None and np.any(roof_mask):
+                        roof_normals_full[r0:r1, c0:c1][roof_mask] = roof_n[roof_mask]
             elif spec is not None and b_mode == "simulated":
                 xs_1d = b_min_x + (np.arange(c0, c1, dtype=np.float64) + 0.5) * dx
                 ys_1d = b_max_y - (np.arange(r0, r1, dtype=np.float64) + 0.5) * dy
@@ -252,6 +330,10 @@ def _apply_shade_overrides(
                 target_z = base_z + roof_h
                 dtm_sub[mask] = np.maximum(dtm_sub[mask], target_z[mask])
                 dsm_sub[mask] = dtm_sub[mask]
+                if roof_mask_full is not None and roof_normals_full is not None:
+                    roof_mask_full[r0:r1, c0:c1][mask] = True
+                    roof_n = _compute_heightfield_roof_normals(roof_h, mask, dx, dy)
+                    roof_normals_full[r0:r1, c0:c1][mask] = roof_n[mask]
             elif spec is not None and getattr(spec, "use_denoised_roof", False):
                 from .elevation.roof_analyzer import evaluate_denoised_roof_heights, _erode_mask_once, MIN_ERODED_PIXELS
                 ridge_xy = None
@@ -284,6 +366,8 @@ def _apply_shade_overrides(
         if chm is not None:
             chm[r0:r1, c0:c1][mask] = 0.0
 
+    if return_roof_normals:
+        return dtm, dsm, chm, roof_mask_full, roof_normals_full
     return dtm, dsm, chm
 
 
@@ -883,12 +967,17 @@ class SimulationOrchestrator:
         median_elev = elev_data["median_elevation_m"]
         geo_info = elev_data["geo_info"]
 
+        patch_roof_mask = None
+        patch_roof_normals = None
         if request.shade_overrides:
-            dtm_grid, dsm_grid, overridden_chm = _apply_shade_overrides(
-                dtm_grid, dsm_grid, elev_data.get("chm"), geo_info, request.shade_overrides
+            dtm_grid, dsm_grid, overridden_chm, roof_mask_full, roof_normals_full = _apply_shade_overrides(
+                dtm_grid, dsm_grid, elev_data.get("chm"), geo_info, request.shade_overrides, return_roof_normals=True
             )
             if overridden_chm is not None:
                 elev_data["chm"] = overridden_chm
+            if roof_mask_full is not None and np.any(roof_mask_full[patch_slice_y, patch_slice_x]):
+                patch_roof_mask = roof_mask_full[patch_slice_y, patch_slice_x]
+                patch_roof_normals = roof_normals_full[patch_slice_y, patch_slice_x]
 
         patch_h = patch_slice_y.stop - patch_slice_y.start
         patch_w = patch_slice_x.stop - patch_slice_x.start
@@ -1089,6 +1178,33 @@ class SimulationOrchestrator:
                             include_tree_canopy=True,
                             top_of_canopy=True
                         )
+
+            # Apply tilted-roof back-face self-shading (where dot(sun_dir, roof_normal) <= 0)
+            # onto upward-facing building roof pixels so sloped roofs accurately self-shade
+            # in both shadow masks and downstream solar potential calculations.
+            if patch_roof_mask is not None and patch_roof_normals is not None and daylight_angle_pairs:
+                rn_x = patch_roof_normals[patch_roof_mask, 0]
+                rn_y = patch_roof_normals[patch_roof_mask, 1]
+                rn_z = patch_roof_normals[patch_roof_mask, 2]
+                for k_idx, (az_deg, el_deg) in enumerate(daylight_angle_pairs):
+                    az_r = math.radians(az_deg)
+                    el_r = math.radians(el_deg)
+                    cos_el = math.cos(el_r)
+                    sx = cos_el * math.sin(az_r)
+                    sy = cos_el * math.cos(az_r)
+                    sz = math.sin(el_r)
+                    back_lit = (rn_x * sx + rn_y * sy + rn_z * sz) <= 0.0
+                    if np.any(back_lit):
+                        if k_idx < len(daylight_masks):
+                            dm = daylight_masks[k_idx]
+                            dm_roof = dm[patch_roof_mask]
+                            dm_roof[back_lit] = 0
+                            dm[patch_roof_mask] = dm_roof
+                        if visual_daylight_masks is not None and k_idx < len(visual_daylight_masks):
+                            vm = visual_daylight_masks[k_idx]
+                            vm_roof = vm[patch_roof_mask]
+                            vm_roof[back_lit] = 0
+                            vm[patch_roof_mask] = vm_roof
 
             # Vectorized calculation of irradiance (incorporating optional cloud cover) for all daytime frames
             daylight_times = timestamps[daylight_indices]
@@ -1830,11 +1946,18 @@ class SimulationOrchestrator:
                 cs_irradiance = cs_irr_for_tilts
 
                 sin_elev_arr = np.sin(np.radians([a.elevation_deg for a in daylight_angles])).astype(np.float32)
-                bhi_cs = np.array([ir.dni_w_m2 for ir in cs_irradiance], dtype=np.float32) * sin_elev_arr
+                dni_cs_arr = np.array([ir.dni_w_m2 for ir in cs_irradiance], dtype=np.float32)
+                bhi_cs = dni_cs_arr * sin_elev_arr
                 dhi_cs = np.array([ir.dhi_w_m2 for ir in cs_irradiance], dtype=np.float32)
                 step_hours = step_min / 60.0
                 cs_direct_wh_m2 = float(np.sum(bhi_cs) * step_hours)
                 cs_diffuse_wh_m2 = float(np.sum(dhi_cs) * step_hours)
+
+                has_roof_normals = patch_roof_mask is not None and patch_roof_normals is not None and np.any(patch_roof_mask)
+                if has_roof_normals:
+                    rn_x_sp = patch_roof_normals[patch_roof_mask, 0]
+                    rn_y_sp = patch_roof_normals[patch_roof_mask, 1]
+                    rn_z_sp = patch_roof_normals[patch_roof_mask, 2]
 
                 acc_direct = np.zeros((patch_h, patch_w), dtype=np.float32)
                 total_bhi_cs = float(np.sum(bhi_cs))
@@ -1848,12 +1971,31 @@ class SimulationOrchestrator:
                         elif has_canopy and daylight_canopy_masks and k < len(daylight_canopy_masks):
                             c_lit = daylight_canopy_masks[k] > 0
                             t_mask *= np.where(c_lit, 1.0, float(canopy_transmittance)).astype(np.float32)
-                        acc_direct += float(w_bhi) * t_mask
+                        if has_roof_normals:
+                            ang = daylight_angles[k]
+                            az_r = math.radians(ang.azimuth_deg)
+                            el_r = math.radians(ang.elevation_deg)
+                            cos_el = math.cos(el_r)
+                            sx = cos_el * math.sin(az_r)
+                            sy = cos_el * math.cos(az_r)
+                            sz = math.sin(el_r)
+                            cos_inc = np.maximum(0.0, rn_x_sp * sx + rn_y_sp * sy + rn_z_sp * sz).astype(np.float32)
+                            acc_direct += float(w_bhi) * t_mask
+                            # Replace horizontal BHI contribution on roof pixels with true tilted-plane POA direct beam
+                            acc_direct[patch_roof_mask] += (
+                                float(dni_cs_arr[k]) * cos_inc - float(w_bhi)
+                            ) * t_mask[patch_roof_mask]
+                        else:
+                            acc_direct += float(w_bhi) * t_mask
                     direct_ratio_grid = np.clip(acc_direct / total_bhi_cs, 0.0, 1.0)
                 else:
                     direct_ratio_grid = np.zeros((patch_h, patch_w), dtype=np.float32)
 
                 diffuse_svf_grid = np.clip(svf_grid, 0.0, 1.0).astype(np.float32)
+                if has_roof_normals:
+                    # Liu & Jordan tilted-plane sky view factor (1 + cos(tilt)) / 2
+                    diffuse_svf_grid = diffuse_svf_grid.copy()
+                    diffuse_svf_grid[patch_roof_mask] *= (0.5 * (1.0 + rn_z_sp)).astype(np.float32)
 
                 bhi_beam, dhi_circum, dhi_iso = decompose_anisotropic_cloud_irradiance(
                     [ir.dni_w_m2 for ir in cs_irradiance],
@@ -1954,12 +2096,17 @@ class SimulationOrchestrator:
         median_elev = elev_data["median_elevation_m"]
         geo_info = elev_data["geo_info"]
 
+        patch_roof_mask = None
+        patch_roof_normals = None
         if request.shade_overrides:
-            dtm_grid, dsm_grid, overridden_chm = _apply_shade_overrides(
-                dtm_grid, dsm_grid, elev_data.get("chm"), geo_info, request.shade_overrides
+            dtm_grid, dsm_grid, overridden_chm, roof_mask_full, roof_normals_full = _apply_shade_overrides(
+                dtm_grid, dsm_grid, elev_data.get("chm"), geo_info, request.shade_overrides, return_roof_normals=True
             )
             if overridden_chm is not None:
                 elev_data["chm"] = overridden_chm
+            if roof_mask_full is not None and np.any(roof_mask_full[patch_slice_y, patch_slice_x]):
+                patch_roof_mask = roof_mask_full[patch_slice_y, patch_slice_x]
+                patch_roof_normals = roof_normals_full[patch_slice_y, patch_slice_x]
 
         patch_h = patch_slice_y.stop - patch_slice_y.start
         patch_w = patch_slice_x.stop - patch_slice_x.start

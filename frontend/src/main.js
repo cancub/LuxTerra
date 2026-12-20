@@ -270,6 +270,9 @@ if (appContainer) {
   const shadowCanvasLayer = new ShadowCanvasLayer(map);
   const solarPanel3DLayer = new SolarPanel3DLayer();
   const building3DLayer = new Building3DLayer();
+  shadowCanvasLayer.setOnOverlayChange((info) => {
+    building3DLayer.setOverlaySource(info);
+  });
 
   let isReordering3DLayers = false;
   const addSolarPanelLayer = () => {

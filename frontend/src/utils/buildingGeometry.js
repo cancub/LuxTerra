@@ -474,7 +474,7 @@ export function buildBuilding3DMesh(polygon, spec, options = {}) {
         ny = -ny;
         nz = -nz;
       }
-      triangles.push({ p0, p1, p2, color: shadeColor(roofBaseColor, nx, ny, nz) });
+      triangles.push({ p0, p1, p2, color: shadeColor(roofBaseColor, nx, ny, nz), isRoof: nz > 0.05 });
     }
 
     // Extrude vertical walls straight down to z = 0 along every true boundary edge
@@ -496,8 +496,8 @@ export function buildBuilding3DMesh(polygon, spec, options = {}) {
         const edx = b[0] - a[0];
         const edy = b[1] - a[1];
         const wCol = shadeColor(wallBaseColor, edy, -edx, 0);
-        triangles.push({ p0: g0, p1: g1, p2: b, color: wCol });
-        triangles.push({ p0: g0, p1: b, p2: a, color: wCol });
+        triangles.push({ p0: g0, p1: g1, p2: b, color: wCol, isRoof: false });
+        triangles.push({ p0: g0, p1: b, p2: a, color: wCol, isRoof: false });
 
         if (!extrudedVerts.has(u) && a[2] > 0.05) {
           extrudedVerts.add(u);
@@ -602,7 +602,7 @@ export function buildBuilding3DMesh(polygon, spec, options = {}) {
         ny = -ny;
         nz = -nz;
       }
-      triangles.push({ p0, p1, p2, color: shadeColor(roofBaseColor, nx, ny, nz) });
+      triangles.push({ p0, p1, p2, color: shadeColor(roofBaseColor, nx, ny, nz), isRoof: nz > 0.05 });
     }
 
     for (let i = 0; i < facet.length; i++) {
@@ -654,8 +654,8 @@ export function buildBuilding3DMesh(polygon, spec, options = {}) {
       const edy = xy1[1] - xy0[1];
       const wCol = shadeColor(wallBaseColor, edy, -edx, 0);
 
-      triangles.push({ p0: g0, p1: g1, p2: r1, color: wCol });
-      triangles.push({ p0: g0, p1: r1, p2: r0, color: wCol });
+      triangles.push({ p0: g0, p1: g1, p2: r1, color: wCol, isRoof: false });
+      triangles.push({ p0: g0, p1: r1, p2: r0, color: wCol, isRoof: false });
     }
 
     // Vertical corner edge

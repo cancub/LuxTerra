@@ -296,19 +296,26 @@ def rasterize_custom_roof_heights(
     spec: Any,
     anchor_easting: float,
     anchor_northing: float,
-) -> Tuple[np.ndarray, np.ndarray]:
+    return_normals: bool = False,
+):
     """
     Rasterize a custom 3D roof mesh onto the metric grid `(xs_2d, ys_2d)` using
     vectorized barycentric interpolation per triangle, taking the upper envelope
     (`np.maximum`) when triangles overlap vertically.
 
-    Returns `(roof_mask, heights_above_ground_m)`.
+    Returns `(roof_mask, heights_above_ground_m)` by default, or
+    `(roof_mask, heights_above_ground_m, normals_xyz)` when `return_normals=True`.
     """
     raw_verts = getattr(spec, "mesh_vertices", None)
     raw_faces = getattr(spec, "mesh_faces", None)
     if not raw_verts or len(raw_verts) < 3:
         empty = np.zeros(xs_2d.shape, dtype=bool)
-        return empty, np.zeros(xs_2d.shape, dtype=np.float64)
+        zeros_h = np.zeros(xs_2d.shape, dtype=np.float64)
+        if return_normals:
+            norms = np.zeros((*xs_2d.shape, 3), dtype=np.float32)
+            norms[:, :, 2] = 1.0
+            return empty, zeros_h, norms
+        return empty, zeros_h
 
     rotation_deg = float(getattr(spec, "rotation_deg", 0.0) or 0.0)
     scale = float(getattr(spec, "scale", 1.0) or 1.0)
@@ -331,8 +338,11 @@ def rasterize_custom_roof_heights(
     h, w = xs_2d.shape
     roof_mask = np.zeros((h, w), dtype=bool)
     heights = np.zeros((h, w), dtype=np.float64)
+    normals = np.zeros((h, w, 3), dtype=np.float32) if return_normals else None
+    if normals is not None:
+        normals[:, :, 2] = 1.0
     if h == 0 or w == 0 or not faces:
-        return roof_mask, heights
+        return (roof_mask, heights, normals) if return_normals else (roof_mask, heights)
 
     xs_1d = xs_2d[0, :]
     ys_1d = ys_2d[:, 0]
@@ -341,7 +351,7 @@ def rasterize_custom_roof_heights(
     dx = (x_max_grid - x_min_grid) / max(1, w - 1) if w > 1 else 1.0
     dy = (y_top_grid - y_bot_grid) / max(1, h - 1) if h > 1 else 1.0
     if dx <= 0 or dy <= 0:
-        return roof_mask, heights
+        return (roof_mask, heights, normals) if return_normals else (roof_mask, heights)
 
     n_v = len(verts_x)
     eps = -1e-4
@@ -360,6 +370,21 @@ def rasterize_custom_roof_heights(
         denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
         if abs(denom) < 1e-9:
             continue
+
+        # Compute upward unit normal (nx, ny, nz) with nz > 0
+        ux, uy, uz = x1 - x0, y1 - y0, z1 - z0
+        vx, vy, vz = x2 - x0, y2 - y0, z2 - z0
+        nx = uy * vz - uz * vy
+        ny = uz * vx - ux * vz
+        nz = ux * vy - uy * vx
+        if nz < 0.0:
+            nx, ny, nz = -nx, -ny, -nz
+        n_len = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if n_len < 1e-9 or (nz / n_len) <= 1e-4:
+            continue
+        nx_u = float(nx / n_len)
+        ny_u = float(ny / n_len)
+        nz_u = float(nz / n_len)
 
         tx_min = min(x0, x1, x2)
         tx_max = max(x0, x1, x2)
@@ -388,7 +413,19 @@ def rasterize_custom_roof_heights(
         z_interp = w0[inside] * z0 + w1[inside] * z1 + w2[inside] * z2
         sub_h = heights[r0:r1, c0:c1]
         sub_m = roof_mask[r0:r1, c0:c1]
-        sub_h[inside] = np.where(sub_m[inside], np.maximum(sub_h[inside], z_interp), z_interp)
-        sub_m[inside] = True
+        prev_m = sub_m[inside]
+        prev_h = sub_h[inside]
+        take_new = (~prev_m) | (z_interp >= prev_h)
+        if np.any(take_new):
+            updated_h = np.where(take_new, z_interp, prev_h)
+            sub_h[inside] = updated_h
+            sub_m[inside] = True
+            if normals is not None:
+                sub_n = normals[r0:r1, c0:c1]
+                cur_n = sub_n[inside]
+                cur_n[take_new, 0] = nx_u
+                cur_n[take_new, 1] = ny_u
+                cur_n[take_new, 2] = nz_u
+                sub_n[inside] = cur_n
 
-    return roof_mask, heights
+    return (roof_mask, heights, normals) if return_normals else (roof_mask, heights)

@@ -14,14 +14,29 @@ const MercatorCoordinate =
 const VERTEX_SHADER_SRC = `
 attribute vec3 a_pos;
 attribute vec4 a_color;
+attribute vec3 a_overlay;
 
 uniform mat4 u_matrix;
+uniform vec4 u_overlayBoundsRel;
 
 varying vec4 v_color;
+varying vec2 v_uv;
+varying float v_isRoof;
 
 void main() {
     gl_Position = u_matrix * vec4(a_pos, 1.0);
     v_color = a_color;
+    float spanLon = u_overlayBoundsRel.z - u_overlayBoundsRel.x;
+    float spanLat = u_overlayBoundsRel.w - u_overlayBoundsRel.y;
+    if (spanLon > 1e-9 && spanLat > 1e-9) {
+        v_uv = vec2(
+            (a_overlay.x - u_overlayBoundsRel.x) / spanLon,
+            (u_overlayBoundsRel.w - a_overlay.y) / spanLat
+        );
+    } else {
+        v_uv = vec2(-1.0, -1.0);
+    }
+    v_isRoof = a_overlay.z;
 }
 `;
 
@@ -29,10 +44,24 @@ const FRAGMENT_SHADER_SRC = `
 precision mediump float;
 
 uniform float u_opacity;
+uniform float u_overlayEnabled;
+uniform float u_overlayOpacity;
+uniform sampler2D u_overlayTex;
+
 varying vec4 v_color;
+varying vec2 v_uv;
+varying float v_isRoof;
 
 void main() {
-    gl_FragColor = vec4(v_color.rgb, v_color.a * u_opacity);
+    vec3 rgb = v_color.rgb;
+    if (v_isRoof > 0.5 && u_overlayEnabled > 0.5 &&
+        v_uv.x >= 0.0 && v_uv.x <= 1.0 &&
+        v_uv.y >= 0.0 && v_uv.y <= 1.0) {
+        vec4 ov = texture2D(u_overlayTex, v_uv);
+        float ovA = clamp(ov.a * u_overlayOpacity, 0.0, 1.0);
+        rgb = mix(rgb, ov.rgb, ovA);
+    }
+    gl_FragColor = vec4(rgb, v_color.a * u_opacity);
 }
 `;
 
@@ -50,8 +79,13 @@ export class Building3DLayer {
     this.program = null;
     this.aPosLocation = null;
     this.aColorLocation = null;
+    this.aOverlayLocation = null;
     this.uMatrixLocation = null;
     this.uOpacityLocation = null;
+    this.uOverlayBoundsRelLocation = null;
+    this.uOverlayEnabledLocation = null;
+    this.uOverlayOpacityLocation = null;
+    this.uOverlayTexLocation = null;
     this.opacity = 1.0;
 
     this.faceBuffer = null;
@@ -60,9 +94,17 @@ export class Building3DLayer {
     this.lineVertexCount = 0;
 
     this.anchorMerc = { x: 0, y: 0, z: 0 };
+    this.anchorLonLat = [0, 0];
     this.buildings = [];
     this.previewBuilding = null;
     this.hiddenBuildingIds = new Set();
+
+    this._overlayCanvas = null;
+    this._overlayBounds = null; // [minLon, minLat, maxLon, maxLat]
+    this._overlayVisible = true;
+    this._overlayOpacity = 1.0;
+    this._overlayTexture = null;
+    this._overlayDirty = false;
   }
 
   _initGLResources(gl) {
@@ -105,11 +147,28 @@ export class Building3DLayer {
     this.program = program;
     this.aPosLocation = gl.getAttribLocation(this.program, 'a_pos');
     this.aColorLocation = gl.getAttribLocation(this.program, 'a_color');
+    this.aOverlayLocation = gl.getAttribLocation(this.program, 'a_overlay');
     this.uMatrixLocation = gl.getUniformLocation(this.program, 'u_matrix');
     this.uOpacityLocation = gl.getUniformLocation(this.program, 'u_opacity');
+    this.uOverlayBoundsRelLocation = gl.getUniformLocation(this.program, 'u_overlayBoundsRel');
+    this.uOverlayEnabledLocation = gl.getUniformLocation(this.program, 'u_overlayEnabled');
+    this.uOverlayOpacityLocation = gl.getUniformLocation(this.program, 'u_overlayOpacity');
+    this.uOverlayTexLocation = gl.getUniformLocation(this.program, 'u_overlayTex');
 
     this.faceBuffer = gl.createBuffer();
     this.lineBuffer = gl.createBuffer();
+    if (typeof gl.createTexture === 'function') {
+      this._overlayTexture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, this._overlayTexture);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      if (this._overlayCanvas) {
+        this._overlayDirty = true;
+      }
+    }
     this._rebuildGeometry();
   }
 
@@ -124,6 +183,7 @@ export class Building3DLayer {
         this.program = null;
         this.faceBuffer = null;
         this.lineBuffer = null;
+        this._overlayTexture = null;
       };
       this._onContextRestored = () => {
         if (this.gl) {
@@ -146,9 +206,13 @@ export class Building3DLayer {
     this._onContextRestored = null;
     if (this.faceBuffer) gl.deleteBuffer(this.faceBuffer);
     if (this.lineBuffer) gl.deleteBuffer(this.lineBuffer);
+    if (this._overlayTexture && typeof gl.deleteTexture === 'function') {
+      gl.deleteTexture(this._overlayTexture);
+    }
     if (this.program) gl.deleteProgram(this.program);
     this.faceBuffer = null;
     this.lineBuffer = null;
+    this._overlayTexture = null;
     this.program = null;
     this.gl = null;
     this.map = null;
@@ -193,6 +257,20 @@ export class Building3DLayer {
     if (this.map) this.map.triggerRepaint();
   }
 
+  /**
+   * Connects the live 2D ShadowCanvasLayer / Solar Potential offscreen canvas
+   * so upward-facing roof faces (nz > 0) drape real-time shadows and solar potential.
+   */
+  setOverlaySource({ canvas = null, bounds = null, visible = true, opacity = 1.0 } = {}) {
+    this._overlayCanvas = canvas || null;
+    this._overlayBounds = Array.isArray(bounds) && bounds.length === 4 ? bounds.slice() : null;
+    this._overlayVisible = Boolean(visible);
+    const op = Number(opacity);
+    this._overlayOpacity = Number.isFinite(op) ? Math.max(0.0, Math.min(1.0, op)) : 1.0;
+    this._overlayDirty = true;
+    if (this.map) this.map.triggerRepaint();
+  }
+
   _rebuildGeometry() {
     const items = [];
     const excludeId = this.previewBuilding?.id || null;
@@ -218,7 +296,8 @@ export class Building3DLayer {
 
     const meshes = items
       .map((it) => ({
-        mesh: buildBuilding3DMesh(it.polygon, it.spec, { isPreview: it.isPreview })
+        mesh: buildBuilding3DMesh(it.polygon, it.spec, { isPreview: it.isPreview }),
+        isPreview: it.isPreview
       }))
       .filter((m) => m.mesh && m.mesh.triangles.length > 0);
 
@@ -233,11 +312,12 @@ export class Building3DLayer {
     const anchorCenter = meshes[0].mesh.center;
     const anchor = MercatorCoordinate.fromLngLat(anchorCenter, 0);
     this.anchorMerc = { x: anchor.x, y: anchor.y, z: anchor.z || 0 };
+    this.anchorLonLat = [anchorCenter[0], anchorCenter[1]];
 
     const faceArr = [];
     const lineArr = [];
 
-    const pushVert = (arr, merc, color) => {
+    const pushVert = (arr, merc, color, dLon, dLat, isRoofFlag) => {
       arr.push(
         merc.x - this.anchorMerc.x,
         merc.y - this.anchorMerc.y,
@@ -245,34 +325,47 @@ export class Building3DLayer {
         color[0],
         color[1],
         color[2],
-        color[3]
+        color[3],
+        dLon,
+        dLat,
+        isRoofFlag
       );
     };
 
-    for (const { mesh } of meshes) {
+    for (const { mesh, isPreview } of meshes) {
       const [cLon, cLat] = mesh.center;
       const mPerLon = mesh.mPerLon;
-      const toMerc = (pt) => {
+      const toWorld = (pt) => {
         const lon = cLon + pt[0] / mPerLon;
         const lat = cLat + pt[1] / METERS_PER_DEG_LAT;
-        return MercatorCoordinate.fromLngLat([lon, lat], pt[2]);
+        return {
+          merc: MercatorCoordinate.fromLngLat([lon, lat], pt[2]),
+          dLon: lon - this.anchorLonLat[0],
+          dLat: lat - this.anchorLonLat[1]
+        };
       };
 
       for (const tri of mesh.triangles) {
-        pushVert(faceArr, toMerc(tri.p0), tri.color);
-        pushVert(faceArr, toMerc(tri.p1), tri.color);
-        pushVert(faceArr, toMerc(tri.p2), tri.color);
+        const w0 = toWorld(tri.p0);
+        const w1 = toWorld(tri.p1);
+        const w2 = toWorld(tri.p2);
+        const roofFlag = (!isPreview && tri.isRoof) ? 1.0 : 0.0;
+        pushVert(faceArr, w0.merc, tri.color, w0.dLon, w0.dLat, roofFlag);
+        pushVert(faceArr, w1.merc, tri.color, w1.dLon, w1.dLat, roofFlag);
+        pushVert(faceArr, w2.merc, tri.color, w2.dLon, w2.dLat, roofFlag);
       }
       for (const edge of mesh.edges) {
-        pushVert(lineArr, toMerc(edge.p0), edge.color);
-        pushVert(lineArr, toMerc(edge.p1), edge.color);
+        const w0 = toWorld(edge.p0);
+        const w1 = toWorld(edge.p1);
+        pushVert(lineArr, w0.merc, edge.color, w0.dLon, w0.dLat, 0.0);
+        pushVert(lineArr, w1.merc, edge.color, w1.dLon, w1.dLat, 0.0);
       }
     }
 
     const faceData = new Float32Array(faceArr);
     const lineData = new Float32Array(lineArr);
-    this.faceVertexCount = faceData.length / 7;
-    this.lineVertexCount = lineData.length / 7;
+    this.faceVertexCount = faceData.length / 10;
+    this.lineVertexCount = lineData.length / 10;
 
     if (this.gl && this.faceBuffer && this.lineBuffer) {
       const gl = this.gl;
@@ -317,6 +410,45 @@ export class Building3DLayer {
       gl.uniform1f(this.uOpacityLocation, this.opacity);
     }
 
+    const hasOverlay = Boolean(
+      this._overlayVisible &&
+      this._overlayCanvas &&
+      this._overlayCanvas.width > 0 &&
+      this._overlayCanvas.height > 0 &&
+      this._overlayBounds &&
+      this._overlayTexture &&
+      typeof gl.activeTexture === 'function'
+    );
+    if (hasOverlay) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this._overlayTexture);
+      if (this._overlayDirty && typeof gl.texImage2D === 'function') {
+        try {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, this._overlayCanvas);
+          this._overlayDirty = false;
+        } catch (_) {
+          // Ignore transient canvas upload errors
+        }
+      }
+      if (this.uOverlayTexLocation) gl.uniform1i(this.uOverlayTexLocation, 0);
+      if (this.uOverlayBoundsRelLocation) {
+        const [minLon, minLat, maxLon, maxLat] = this._overlayBounds;
+        gl.uniform4f(
+          this.uOverlayBoundsRelLocation,
+          minLon - this.anchorLonLat[0],
+          minLat - this.anchorLonLat[1],
+          maxLon - this.anchorLonLat[0],
+          maxLat - this.anchorLonLat[1]
+        );
+      }
+      if (this.uOverlayEnabledLocation) gl.uniform1f(this.uOverlayEnabledLocation, 1.0);
+      if (this.uOverlayOpacityLocation) gl.uniform1f(this.uOverlayOpacityLocation, this._overlayOpacity);
+    } else {
+      if (this.uOverlayBoundsRelLocation) gl.uniform4f(this.uOverlayBoundsRelLocation, 0, 0, 0, 0);
+      if (this.uOverlayEnabledLocation) gl.uniform1f(this.uOverlayEnabledLocation, 0.0);
+      if (this.uOverlayOpacityLocation) gl.uniform1f(this.uOverlayOpacityLocation, 0.0);
+    }
+
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     if (typeof gl.depthMask === 'function') gl.depthMask(true);
@@ -328,13 +460,17 @@ export class Building3DLayer {
     }
     gl.disable(gl.CULL_FACE);
 
-    const stride = 7 * 4;
+    const stride = 10 * 4;
     if (this.faceVertexCount > 0) {
       gl.bindBuffer(gl.ARRAY_BUFFER, this.faceBuffer);
       gl.enableVertexAttribArray(this.aPosLocation);
       gl.vertexAttribPointer(this.aPosLocation, 3, gl.FLOAT, false, stride, 0);
       gl.enableVertexAttribArray(this.aColorLocation);
       gl.vertexAttribPointer(this.aColorLocation, 4, gl.FLOAT, false, stride, 3 * 4);
+      if (this.aOverlayLocation !== null && this.aOverlayLocation >= 0) {
+        gl.enableVertexAttribArray(this.aOverlayLocation);
+        gl.vertexAttribPointer(this.aOverlayLocation, 3, gl.FLOAT, false, stride, 7 * 4);
+      }
       gl.drawArrays(gl.TRIANGLES, 0, this.faceVertexCount);
     }
 
@@ -344,7 +480,14 @@ export class Building3DLayer {
       gl.vertexAttribPointer(this.aPosLocation, 3, gl.FLOAT, false, stride, 0);
       gl.enableVertexAttribArray(this.aColorLocation);
       gl.vertexAttribPointer(this.aColorLocation, 4, gl.FLOAT, false, stride, 3 * 4);
+      if (this.aOverlayLocation !== null && this.aOverlayLocation >= 0) {
+        gl.enableVertexAttribArray(this.aOverlayLocation);
+        gl.vertexAttribPointer(this.aOverlayLocation, 3, gl.FLOAT, false, stride, 7 * 4);
+      }
       gl.drawArrays(gl.LINES, 0, this.lineVertexCount);
+    }
+    if (hasOverlay) {
+      gl.bindTexture(gl.TEXTURE_2D, null);
     }
   }
 }
